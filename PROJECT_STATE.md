@@ -1056,6 +1056,7 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - [x] [**`18-standardize-commit-sha-normalization.md`**](./.scratch/implement-spawn/issues/18-standardize-commit-sha-normalization.md) *(Resolved in `5990c16`)*: Standardize Commit SHA Normalization in resolve-ticket.sh and Task Graph (`[NORM-01]`, `[NORM-02]`).
 - [x] [**`19-cli-test-isolation-and-agentapi-boundary.md`**](./.scratch/implement-spawn/issues/19-cli-test-isolation-and-agentapi-boundary.md) *(Resolved in `5ffd836`)*: CLI Test Isolation & External AgentAPI Boundary Mocking (`[TEST-ISO-01]`, `[TEST-ISO-02]`).
 - [x] [**`20-skill-manifest-packaging.md`**](./.scratch/implement-spawn/issues/20-skill-manifest-packaging.md) *(Resolved in `31976b4`)*: Skill Manifest Packaging, Runbook & Routing Evals.
+- [x] **Post-PR Hotfix**: Command Center Spawn Disarm & Standby Isolation (`420a0b7`). Fixed Stop quality gate in `scripts/internal/adaptive_gate.py` to prevent blocking Command Center tab termination after spawning tickets. Enhanced `implement_spawn.py` to write `activeStage: "SPAWNED_STANDBY"`, `commandCenterStandby: true`, and `.spawn_disarm` marker token, disarming `_discover_active_ticket_verification` and allowing Command Center to conclude turn cleanly under Recommend-and-Stop while worker implements ticket. Verified 100% test pass and zero termination blocks.
 
 
 
