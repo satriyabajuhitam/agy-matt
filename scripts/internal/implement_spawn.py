@@ -132,7 +132,7 @@ class BlockerValidationResult:
     def __bool__(self) -> bool:
         return self.is_valid
 
-    def __iter__(self) -> Any:
+    def __iter__(self) -> Iterator[Any]:
         return iter((self.is_valid, self.diagnostic))
 
 
@@ -163,7 +163,7 @@ class ClaimConflictResult:
     def __bool__(self) -> bool:
         return self.has_conflict
 
-    def __iter__(self) -> Any:
+    def __iter__(self) -> Iterator[Any]:
         return iter((self.has_conflict, self.diagnostic))
 
 
@@ -208,7 +208,7 @@ class ClaimResult:
     def __bool__(self) -> bool:
         return self.success
 
-    def __iter__(self) -> Any:
+    def __iter__(self) -> Iterator[Any]:
         return iter((self.success, self.diagnostic))
 
 
@@ -263,7 +263,7 @@ class SeamCollisionResult:
     def __bool__(self) -> bool:
         return self.has_collision
 
-    def __iter__(self) -> Any:
+    def __iter__(self) -> Iterator[Any]:
         return iter((self.has_collision, self.diagnostic))
 
     def __eq__(self, other: object) -> bool:
@@ -362,7 +362,7 @@ class SpawnTabResult:
     def __bool__(self) -> bool:
         return self.success
 
-    def __iter__(self) -> Any:
+    def __iter__(self) -> Iterator[Any]:
         return iter((self.success, self.conversation_id))
 
     def __str__(self) -> str:
@@ -402,7 +402,7 @@ class OneWayContractResult:
     def __bool__(self) -> bool:
         return self.is_valid
 
-    def __iter__(self) -> Any:
+    def __iter__(self) -> Iterator[Any]:
         return iter((self.is_valid, self.diagnostic))
 
     def __eq__(self, other: Any) -> bool:
@@ -453,7 +453,7 @@ class ReactiveSignalResult:
     def __bool__(self) -> bool:
         return self.success
 
-    def __iter__(self) -> Any:
+    def __iter__(self) -> Iterator[Any]:
         return iter((self.success, self.diagnostic))
 
     def __str__(self) -> str:
@@ -485,7 +485,7 @@ def is_status_in_progress(status: str) -> bool:
     return "in-progress" in clean or "in progress" in clean or "claimed" in clean or "🟡" in clean
 
 
-def extract_seam_file_path(raw_seam: Any, root_dir: Path | str | None = None) -> str:
+def extract_seam_file_path(raw_seam: object, root_dir: Path | str | None = None) -> str:
     """
     Extracts and normalizes the physical source file path from a ticket's Seam metadata.
     Strips symbol anchors (#func, #L10), line numbers (:123), quotes, backticks, and markdown links.
@@ -1870,7 +1870,7 @@ def enforce_one_way_contract(
 
 
 
-def extract_conversation_id_from_payload(payload: Any) -> str | None:
+def extract_conversation_id_from_payload(payload: object) -> str | None:
     """
     [SPAWN-01]: Extracts the conversation UUID from agentapi stdout or JSON payload.
     Supports nested schema (response.newConversation.conversationId), flat schemas,
@@ -3086,7 +3086,6 @@ def handle_reactive_signal(
                 ):
                     commit_verified = True
                 else:
-                    # Check if commit_sha is an ancestor or verify existence
                     check_proc = subprocess.run(
                         ["git", "merge-base", "--is-ancestor", commit_sha, "HEAD"],
                         cwd=str(resolved_root),

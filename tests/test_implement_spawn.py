@@ -4720,6 +4720,95 @@ class TestCliTestIsolationAndAgentApiBoundary(unittest.TestCase):
         self.assertIn("mock-conv-isolated-01", proc.stdout)
 
 
+class TestCodeReviewStandardsRemediation(unittest.TestCase):
+    """
+    Regression tests verifying remediation of code review standards violations:
+    - [TYPE-01] & [ERR-POLY-RULE-03]: Sequence imported and get_type_hints runs without NameError in adaptive_gate.py.
+    - [TYPE-01] & [POLY-RULE-02]: All __iter__ methods return Iterator[Any] / Iterator[...] instead of Any.
+    - [TYPE-01] & [POLY-RULE-02]: extract_seam_file_path and extract_conversation_id_from_payload accept object instead of Any.
+    - Fowler Smell #13: Obvious comment removed from implement_spawn.py.
+    """
+
+    def test_adaptive_gate_get_type_hints_clean_without_name_error(self) -> None:
+        """
+        Verify that typing.get_type_hints succeeds without NameError on dispatch_pending_signal
+        and run_adaptive_gate in scripts.internal.adaptive_gate.
+        """
+        import inspect
+        import typing
+        import scripts.internal.adaptive_gate as ag
+
+        hints_dsp = typing.get_type_hints(ag.dispatch_pending_signal)
+        self.assertIn("executable", hints_dsp)
+        self.assertIn("return", hints_dsp)
+
+        hints_rag = typing.get_type_hints(ag.run_adaptive_gate)
+        self.assertIn("executable", hints_rag)
+        self.assertIn("return", hints_rag)
+
+        for name, obj in inspect.getmembers(ag):
+            if (inspect.isfunction(obj) or inspect.isclass(obj)) and not name.startswith("_"):
+                try:
+                    hints = typing.get_type_hints(obj)
+                    self.assertIsInstance(hints, dict)
+                except Exception as exc:
+                    self.fail(f"typing.get_type_hints({name}) failed with: {exc}")
+
+    def test_implement_spawn_public_helpers_typed_with_object(self) -> None:
+        """
+        Verify that extract_seam_file_path(raw_seam) and extract_conversation_id_from_payload(payload)
+        use object boundary types instead of unconstrained Any per [TYPE-01] and [POLY-RULE-02].
+        """
+        import typing
+        from scripts.internal.implement_spawn import (
+            extract_conversation_id_from_payload,
+            extract_seam_file_path,
+        )
+
+        hints_seam = typing.get_type_hints(extract_seam_file_path)
+        self.assertIs(hints_seam.get("raw_seam"), object)
+
+        hints_conv = typing.get_type_hints(extract_conversation_id_from_payload)
+        self.assertIs(hints_conv.get("payload"), object)
+
+    def test_implement_spawn_iter_methods_typed_with_iterator(self) -> None:
+        """
+        Verify that all __iter__ methods in result classes are annotated with Iterator[Any]
+        instead of bare Any per [TYPE-01] and [POLY-RULE-02].
+        """
+        import typing
+        from typing import Iterator, get_origin
+        import scripts.internal.implement_spawn as isp
+
+        classes = [
+            isp.BlockerValidationResult,
+            isp.ClaimConflictResult,
+            isp.ClaimResult,
+            isp.SeamCollisionResult,
+            isp.SpawnTabResult,
+            isp.OneWayContractResult,
+            isp.ReactiveSignalResult,
+        ]
+
+        for cls in classes:
+            with self.subTest(cls=cls.__name__):
+                hints = typing.get_type_hints(cls.__iter__)
+                ret = hints.get("return")
+                origin = get_origin(ret) or ret
+                self.assertTrue(
+                    origin is Iterator or (isinstance(origin, type) and issubclass(origin, Iterator)) or "Iterator" in str(ret),
+                    f"{cls.__name__}.__iter__ returned '{ret}', expected Iterator[Any]",
+                )
+
+    def test_fowler_smell_13_obvious_comment_removed(self) -> None:
+        """
+        Verify that the Fowler Smell #13 obvious comment at line 3089 is removed.
+        """
+        target_path = REPO_ROOT / "scripts" / "internal" / "implement_spawn.py"
+        content = target_path.read_text(encoding="utf-8")
+        self.assertNotIn("Check if commit_sha is an ancestor or verify existence", content)
+
+
 if __name__ == "__main__":
     unittest.main()
 
