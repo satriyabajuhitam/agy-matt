@@ -5041,8 +5041,247 @@ class TestHybridWatcher(unittest.TestCase):
         self.assertIn(expected_timeout, out_stream.getvalue())
 
 
+
+class TestSignalCorruptionAndRaceGuard(unittest.TestCase):
+    """
+    Ticket 04: Corrupt Signal Recovery & Unlinking Race Guard.
+    Validates [ERR-WATCH-CORRUPT-01] and [EDGE-SIGNAL-RACE-01].
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="test_signal_corruption_")
+        self.test_dir = Path(self.temp_dir)
+        self.feature_slug = "corrupt-recovery"
+        self.feature_dir = self.test_dir / ".scratch" / self.feature_slug
+        self.feature_dir.mkdir(parents=True, exist_ok=True)
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.watcher_log = self.feature_dir / ".watcher.log"
+        self.task_graph = self.feature_dir / "task-graph.md"
+        self.task_graph.write_text(
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "|---|---|---|---|---|\n"
+            "| [04](issues/04.md) | Corrupt Signal Recovery | - | in-progress | - |\n",
+            encoding="utf-8",
+        )
+        self.ticket_file = self.issues_dir / "04.md"
+        self.ticket_file.write_text(
+            "# 04: Corrupt Signal Recovery\n\n"
+            "**Status:** in-progress\n"
+            "**Blocked by:** -\n"
+            "**Seam:** scripts/internal/implement_spawn.py#watch_for_signals\n",
+            encoding="utf-8",
+        )
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_signal_corruption_zero_byte_token_isolated_and_fallback(self) -> None:
+        """
+        [ERR-WATCH-CORRUPT-01] GIVEN a 0-byte corrupt signal file,
+        WHEN watch_for_signals runs,
+        THEN it catches JSONDecodeError, logs warning to .watcher.log, isolates the bad file,
+        and safely falls back to inspecting task-graph.md for ticket resolution.
+        """
+        import io
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        corrupt_token = self.feature_dir / ".pending_signal_04.json"
+        corrupt_token.write_text("", encoding="utf-8")
+
+        # Mark ticket 04 as resolved in task-graph.md to test fallback resolution
+        self.task_graph.write_text(
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "|---|---|---|---|---|\n"
+            "| [04](issues/04.md) | Corrupt Signal Recovery | - | ✅ resolved | abc1234 |\n",
+            encoding="utf-8",
+        )
+
+        code, msg = watch_for_signals(
+            root_dir=self.test_dir,
+            feature_dir=self.feature_dir,
+            timeout=2.0,
+            poll_interval=0.01,
+            stream=out_stream,
+        )
+
+        self.assertEqual(code, 0)
+        self.assertFalse(corrupt_token.exists(), "Original corrupt token file must be removed/isolated")
+        isolated_file = self.feature_dir / f".corrupt_{corrupt_token.name}"
+        self.assertTrue(isolated_file.exists(), f"Isolated corrupt file must exist at {isolated_file}")
+
+        self.assertTrue(self.watcher_log.exists(), ".watcher.log must be created")
+        log_content = self.watcher_log.read_text(encoding="utf-8")
+        self.assertIn("[WARNING]", log_content)
+        self.assertIn(".pending_signal_04.json", log_content)
+        self.assertIn("JSONDecodeError", log_content)
+
+    def test_signal_corruption_malformed_syntax_isolated_and_fallback(self) -> None:
+        """
+        [ERR-WATCH-CORRUPT-01] GIVEN a token file with invalid JSON syntax,
+        WHEN watch_for_signals runs,
+        THEN it isolates the file, logs to .watcher.log, and falls back to ticket frontmatter.
+        """
+        import io
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        corrupt_token = self.feature_dir / ".pending_signal_04.json"
+        corrupt_token.write_text("{corrupt: json syntax without quotes", encoding="utf-8")
+
+        # Mark ticket 04 frontmatter as resolved
+        self.ticket_file.write_text(
+            "# 04: Corrupt Signal Recovery\n\n"
+            "**Status:** resolved\n"
+            "**Blocked by:** -\n"
+            "**Seam:** scripts/internal/implement_spawn.py#watch_for_signals\n",
+            encoding="utf-8",
+        )
+
+        code, msg = watch_for_signals(
+            root_dir=self.test_dir,
+            feature_dir=self.feature_dir,
+            timeout=2.0,
+            poll_interval=0.01,
+            stream=out_stream,
+        )
+
+        self.assertEqual(code, 0)
+        self.assertFalse(corrupt_token.exists())
+        isolated_file = self.feature_dir / f".corrupt_{corrupt_token.name}"
+        self.assertTrue(isolated_file.exists())
+
+        log_content = self.watcher_log.read_text(encoding="utf-8")
+        self.assertIn("[WARNING]", log_content)
+        self.assertIn("JSONDecodeError", log_content)
+
+    def test_signal_corruption_missing_keys_raises_key_error_and_recovers(self) -> None:
+        """
+        [ERR-WATCH-CORRUPT-01] GIVEN a token file missing ticketId or commitSha,
+        WHEN watch_for_signals runs,
+        THEN it catches KeyError safely, logs diagnostic warning, isolates the file, and recovers.
+        """
+        import io
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        corrupt_token = self.feature_dir / ".pending_signal_04.json"
+        # Valid JSON, but missing ticketId and commitSha
+        corrupt_token.write_text(json.dumps({"unknownField": True}), encoding="utf-8")
+
+        # Mark ticket 04 resolved in task-graph.md
+        self.task_graph.write_text(
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "|---|---|---|---|---|\n"
+            "| [04](issues/04.md) | Corrupt Signal Recovery | - | resolved | fedc987 |\n",
+            encoding="utf-8",
+        )
+
+        code, msg = watch_for_signals(
+            root_dir=self.test_dir,
+            feature_dir=self.feature_dir,
+            timeout=2.0,
+            poll_interval=0.01,
+            stream=out_stream,
+        )
+
+        self.assertEqual(code, 0)
+        self.assertFalse(corrupt_token.exists())
+        isolated_file = self.feature_dir / f".corrupt_{corrupt_token.name}"
+        self.assertTrue(isolated_file.exists())
+
+        log_content = self.watcher_log.read_text(encoding="utf-8")
+        self.assertIn("[WARNING]", log_content)
+        self.assertIn("KeyError", log_content)
+
+    def test_signal_corruption_concurrent_unlink_race_guard(self) -> None:
+        """
+        [EDGE-SIGNAL-RACE-01] GIVEN a pending signal token detected by glob,
+        WHEN the file is concurrently unlinked before read_text (raising FileNotFoundError),
+        THEN watch_for_signals handles FileNotFoundError gracefully (missing_ok=True)
+        and continues its event loop without raising an unhandled exception.
+        """
+        import io
+        from unittest.mock import patch
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        sig_file = self.feature_dir / ".pending_signal_04.json"
+        sig_file.write_text(json.dumps({"ticketId": "04", "commitSha": "abc1234"}), encoding="utf-8")
+
+        original_read_text = Path.read_text
+        call_count = [0]
+
+        def race_read_text(path_obj: Path, *args: Any, **kwargs: Any) -> str:
+            if path_obj.name == ".pending_signal_04.json":
+                call_count[0] += 1
+                # Remove file and simulate race condition
+                path_obj.unlink(missing_ok=True)
+                raise FileNotFoundError(f"[Errno 2] No such file or directory: '{path_obj}'")
+            return original_read_text(path_obj, *args, **kwargs)
+
+        with patch.object(Path, "read_text", race_read_text):
+            # Watcher should catch FileNotFoundError, not crash, and eventually timeout cleanly
+            code, msg = watch_for_signals(
+                root_dir=self.test_dir,
+                feature_dir=self.feature_dir,
+                timeout=0.05,
+                poll_interval=0.01,
+                stream=out_stream,
+            )
+
+        self.assertEqual(code, 0)
+        self.assertIn("WATCH_TIMEOUT", msg)
+        self.assertGreaterEqual(call_count[0], 1)
+        # Should NOT have logged corruption warning to .watcher.log because it was a concurrent unlinking race
+        if self.watcher_log.exists():
+            log_content = self.watcher_log.read_text(encoding="utf-8")
+            self.assertNotIn("FileNotFoundError", log_content)
+
+    def test_signal_corruption_concurrent_unlink_during_unlink(self) -> None:
+        """
+        [EDGE-SIGNAL-RACE-01] Validates that unlinking with missing_ok=True handles
+        the file disappearing between read and unlink without raising FileNotFoundError.
+        """
+        import io
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        sig_file = self.feature_dir / ".pending_signal_04.json"
+        sig_file.write_text(json.dumps({"ticketId": "04", "commitSha": "abc1234"}), encoding="utf-8")
+
+        orig_unlink = Path.unlink
+        unlink_called = [0]
+
+        def race_unlink(self_path: Path, *args: Any, **kwargs: Any) -> None:
+            if self_path.name == ".pending_signal_04.json":
+                unlink_called[0] += 1
+                # Delete file beforehand so unlink executes on already-removed file
+                orig_unlink(self_path, missing_ok=True)
+            orig_unlink(self_path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", race_unlink):
+            code, msg = watch_for_signals(
+                root_dir=self.test_dir,
+                feature_dir=self.feature_dir,
+                timeout=2.0,
+                poll_interval=0.01,
+                stream=out_stream,
+            )
+
+        self.assertEqual(code, 0)
+        self.assertIn("SIGNAL_RECEIVED", msg)
+        self.assertGreaterEqual(unlink_called[0], 1)
+
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

@@ -3339,6 +3339,25 @@ def handle_reactive_signal(
     )
 
 
+def _isolate_corrupt_signal_file(sf: Path) -> Path | None:
+    """
+    [ERR-WATCH-CORRUPT-01] Quarantines a corrupted or malformed signal token file.
+    Renames sf to .corrupt_<sf.name> to prevent repeated scanning in the watcher poll loop.
+    """
+    try:
+        corrupt_dest = sf.parent / f".corrupt_{sf.name}"
+        sf.replace(corrupt_dest)
+        return corrupt_dest
+    except FileNotFoundError:
+        return None
+    except Exception:
+        try:
+            sf.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return None
+
+
 def watch_for_signals(
     root_dir: Path,
     feature_dir: Path | None = None,
@@ -3366,17 +3385,37 @@ def watch_for_signals(
     start_time = time.time()
     last_heartbeat = start_time
     task_graph_file = resolved_feature / "task-graph.md"
+    issues_dir = resolved_feature / "issues"
     timeout_disp = int(timeout) if timeout == int(timeout) else timeout
 
-    # Capture initial resolved tickets from task-graph.md
+    # Capture initial resolved tickets from task-graph.md and ticket frontmatter
     initial_resolved: set[str] = set()
     if task_graph_file.is_file():
         try:
             tg_text = task_graph_file.read_text(encoding="utf-8")
             for match in re.finditer(r"\|\s*\[?#?0*(\d+)\]?\(?[^|]*\)?\s*\|[^|]*\|[^|]*\|\s*(?:✅\s*)?resolved\b", tg_text, re.IGNORECASE):
+                initial_resolved.add(match.group(1).lstrip("0") or "0")
                 initial_resolved.add(match.group(1))
         except Exception:
             pass
+
+    if issues_dir.is_dir():
+        for tf in issues_dir.glob("*.md"):
+            try:
+                txt = tf.read_text(encoding="utf-8")
+                status_match = re.search(r"(?im)^\s*(?:\*\*Status:\*\*|Status:)\s*([^\n\r]+)", txt)
+                if status_match and is_status_resolved(status_match.group(1)):
+                    m = re.match(r"^0*(\d+)", tf.name)
+                    if m:
+                        initial_resolved.add(m.group(1).lstrip("0") or "0")
+                        initial_resolved.add(m.group(1))
+                    else:
+                        tm = re.search(r"(?im)^#\s*0*(\d+):", txt)
+                        if tm:
+                            initial_resolved.add(tm.group(1).lstrip("0") or "0")
+                            initial_resolved.add(tm.group(1))
+            except Exception:
+                pass
 
     out.write(f"Watcher started for feature '{resolved_feature.name}' (timeout: {timeout_disp}s)...\n")
     out.flush()
@@ -3399,37 +3438,91 @@ def watch_for_signals(
 
         # Check 1: Pending signal files (.pending_signal_*.json)
         signal_files = sorted(resolved_feature.glob(".pending_signal_*.json"))
+        corrupt_tids: list[str] = []
         for sf in signal_files:
             try:
-                data = json.loads(sf.read_text(encoding="utf-8"))
-                tid = str(data.get("ticketId", "")).strip()
-                commit = str(data.get("commitSha", "")).strip()
+                raw_text = sf.read_text(encoding="utf-8")
+                data = json.loads(raw_text)
+                if not isinstance(data, dict):
+                    raise KeyError("Malformed token: root JSON is not an object")
+                if "ticketId" not in data or not str(data["ticketId"]).strip():
+                    raise KeyError("Missing required field 'ticketId'")
+                if "commitSha" not in data or not str(data["commitSha"]).strip():
+                    raise KeyError("Missing required field 'commitSha'")
+                tid = str(data["ticketId"]).strip()
+                commit = str(data["commitSha"]).strip()
                 sf.unlink(missing_ok=True)
                 msg = f"SIGNAL_RECEIVED: Ticket {tid} completed (commit: {commit})."
                 out.write(f"{msg}\n")
                 out.flush()
                 return 0, msg
-            except Exception:
-                pass
+            except FileNotFoundError:
+                # [EDGE-SIGNAL-RACE-01]: Token removed concurrently by another process during read/unlink
+                continue
+            except (json.JSONDecodeError, KeyError) as err:
+                # [ERR-WATCH-CORRUPT-01]: Corrupted, truncated, or invalid JSON token
+                log_file = resolved_feature / ".watcher.log"
+                warn_msg = f"[WARNING] Corrupt signal token detected in '{sf.name}': {type(err).__name__}: {err}"
+                try:
+                    with log_file.open("a", encoding="utf-8") as lf:
+                        lf.write(f"{warn_msg}\n")
+                except Exception:
+                    pass
+                out.write(f"{warn_msg}\n")
+                out.flush()
+                _isolate_corrupt_signal_file(sf)
+                sm = re.search(r"\.pending_signal_([a-zA-Z0-9_-]+)\.json", sf.name)
+                if sm:
+                    corrupt_tids.append(sm.group(1))
+                continue
 
-        # Check 2: task-graph.md status changes
+        # Check 2: task-graph.md and ticket frontmatter status changes
+        current_resolved: set[str] = set()
         if task_graph_file.is_file():
             try:
                 tg_text = task_graph_file.read_text(encoding="utf-8")
-                current_resolved: set[str] = set()
                 for match in re.finditer(r"\|\s*\[?#?0*(\d+)\]?\(?[^|]*\)?\s*\|[^|]*\|[^|]*\|\s*(?:✅\s*)?resolved\b", tg_text, re.IGNORECASE):
+                    current_resolved.add(match.group(1).lstrip("0") or "0")
                     current_resolved.add(match.group(1))
-                new_resolved = current_resolved - initial_resolved
-                if new_resolved:
-                    msg = f"TASK_GRAPH_UPDATED: Newly resolved tickets: {sorted(new_resolved)}."
-                    out.write(f"{msg}\n")
-                    out.flush()
-                    return 0, msg
             except Exception:
                 pass
 
+        if issues_dir.is_dir():
+            for tf in issues_dir.glob("*.md"):
+                try:
+                    txt = tf.read_text(encoding="utf-8")
+                    status_match = re.search(r"(?im)^\s*(?:\*\*Status:\*\*|Status:)\s*([^\n\r]+)", txt)
+                    if status_match and is_status_resolved(status_match.group(1)):
+                        m = re.match(r"^0*(\d+)", tf.name)
+                        if m:
+                            current_resolved.add(m.group(1).lstrip("0") or "0")
+                            current_resolved.add(m.group(1))
+                        else:
+                            tm = re.search(r"(?im)^#\s*0*(\d+):", txt)
+                            if tm:
+                                current_resolved.add(tm.group(1).lstrip("0") or "0")
+                                current_resolved.add(tm.group(1))
+                except Exception:
+                    pass
+
+        new_resolved = current_resolved - initial_resolved
+        if new_resolved:
+            msg = f"TASK_GRAPH_UPDATED: Newly resolved tickets: {sorted(new_resolved)}."
+            out.write(f"{msg}\n")
+            out.flush()
+            return 0, msg
+
+        # [ERR-WATCH-CORRUPT-01] Fallback for corrupt signals if ticket was already resolved in task graph / frontmatter
+        if corrupt_tids:
+            for c_tid in corrupt_tids:
+                c_norm = c_tid.lstrip("0") or "0" if c_tid.isdigit() else c_tid
+                if c_norm in current_resolved or c_tid in current_resolved:
+                    msg = f"TASK_GRAPH_UPDATED: Ticket {c_tid} verified resolved via task graph / frontmatter inspection."
+                    out.write(f"{msg}\n")
+                    out.flush()
+                    return 0, msg
+
         # Check 3: Check if all tickets in issues/ are resolved
-        issues_dir = resolved_feature / "issues"
         if issues_dir.is_dir():
             ticket_files = list(issues_dir.glob("*.md"))
             if ticket_files:
@@ -3437,7 +3530,8 @@ def watch_for_signals(
                 for tf in ticket_files:
                     try:
                         txt = tf.read_text(encoding="utf-8")
-                        if not re.search(r"(?im)^\s*(?:\*\*Status:\*\*|Status:)\s*resolved\b", txt):
+                        status_match = re.search(r"(?im)^\s*(?:\*\*Status:\*\*|Status:)\s*([^\n\r]+)", txt)
+                        if not status_match or not is_status_resolved(status_match.group(1)):
                             all_done = False
                             break
                     except Exception:
