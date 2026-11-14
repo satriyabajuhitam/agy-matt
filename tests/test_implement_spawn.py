@@ -4389,6 +4389,47 @@ class TestStopHookSignalAndAutoChain(unittest.TestCase):
         new_conv_calls = [json.loads(line) for line in lines if "new-conversation" in line]
         self.assertGreater(len(new_conv_calls), 0)
 
+    def test_watch_for_signals_detects_pending_signal_token(self) -> None:
+        """
+        [WATCH-01] Tests that watch_for_signals detects .pending_signal_<tid>.json,
+        unlinks the token, and exits 0 immediately.
+        """
+        from scripts.internal.implement_spawn import watch_for_signals
+        feat_dir = Path(self.temp_dir) / ".scratch" / "test-feature"
+        feat_dir.mkdir(parents=True, exist_ok=True)
+        sig_file = feat_dir / ".pending_signal_17.json"
+        sig_file.write_text(json.dumps({"ticketId": "17", "commitSha": "64c8e10"}), encoding="utf-8")
+
+        code, msg = watch_for_signals(root_dir=Path(self.temp_dir), feature_dir=feat_dir, timeout=5, poll_interval=0.05)
+        self.assertEqual(code, 0)
+        self.assertIn("Ticket 17 completed", msg)
+        self.assertFalse(sig_file.exists())
+
+    def test_watch_for_signals_timeout_returns_zero(self) -> None:
+        """
+        [WATCH-01] Tests that watch_for_signals times out gracefully without error.
+        """
+        from scripts.internal.implement_spawn import watch_for_signals
+        feat_dir = Path(self.temp_dir) / ".scratch" / "test-feature"
+        feat_dir.mkdir(parents=True, exist_ok=True)
+
+        code, msg = watch_for_signals(root_dir=Path(self.temp_dir), feature_dir=feat_dir, timeout=0.1, poll_interval=0.05)
+        self.assertEqual(code, 0)
+        self.assertIn("WATCH_TIMEOUT", msg)
+
+    def test_cli_entrypoint_with_watch_flag(self) -> None:
+        """
+        [WATCH-01] Tests that CLI entrypoint --watch executes watcher.
+        """
+        feat_dir = Path(self.temp_dir) / ".scratch" / "test-feature"
+        feat_dir.mkdir(parents=True, exist_ok=True)
+        sig_file = feat_dir / ".pending_signal_11.json"
+        sig_file.write_text(json.dumps({"ticketId": "11", "commitSha": "92e4320"}), encoding="utf-8")
+
+        status = implement_spawn_entrypoint(["--watch", "--timeout", "5", "--root", str(self.temp_dir)])
+        self.assertEqual(status.exit_code, 0)
+        self.assertIn("Ticket 11 completed", status.message)
+
 
 class TestCommitShaNormalization(unittest.TestCase):
     """

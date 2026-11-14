@@ -17,6 +17,7 @@ import shlex
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence
 
@@ -1248,6 +1249,20 @@ def claim_tickets_atomic(
                 continue
 
             validator.update_ticket_status(ticket_path, "in-progress")
+
+            # [CLAIM-AUTH-01]: Write single-use spawn authorization token so worker avoids false-positive ERR-EXCL-03
+            claim_token_file = feature_dir / f".spawn_claim_{tid}"
+            try:
+                claim_token_file.write_text(
+                    json.dumps({
+                        "ticketId": tid,
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                    }) + "\n",
+                    encoding="utf-8",
+                )
+            except OSError:
+                pass
+
             if tg_path and tg_path.is_file():
                 try:
                     update_task_graph_progress(
@@ -1508,6 +1523,15 @@ def unclaim_tickets_atomic(
     try:
         for tid, ticket_path, _ in resolved_tickets:
             validator.update_ticket_status(ticket_path, target_status)
+
+            # Clean up any spawn claim token on unclaim
+            claim_token_file = feature_dir / f".spawn_claim_{tid}"
+            if claim_token_file.is_file():
+                try:
+                    claim_token_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
             for tg_file in tg_paths:
                 try:
                     update_task_graph_progress(
@@ -3315,6 +3339,106 @@ def handle_reactive_signal(
     )
 
 
+def watch_for_signals(
+    root_dir: Path,
+    feature_dir: Path | None = None,
+    timeout: int = 600,
+    poll_interval: float = 2.0,
+) -> tuple[int, str]:
+    """
+    [WATCH-01] Filesystem background watcher for worker completion signals.
+    Runs quietly in the background of Command Center.
+    Exits 0 immediately when:
+    1. A .pending_signal_<tid>.json file is detected in feature_dir.
+    2. A ticket status in task-graph.md transitions to 'resolved'.
+    3. The entire DAG in issues/ transitions to 100% resolved.
+    Exits 0 on timeout so the agent can safely check progress without crashing.
+    """
+    resolved_feature = feature_dir or find_feature_dir(root_dir)
+    if not resolved_feature or not resolved_feature.is_dir():
+        msg = f"Error: Feature directory not found under {root_dir}/.scratch"
+        sys.stderr.write(f"{msg}\n")
+        return 1, msg
+
+    start_time = time.time()
+    task_graph_file = resolved_feature / "task-graph.md"
+
+    # Capture initial resolved tickets from task-graph.md
+    initial_resolved: set[str] = set()
+    if task_graph_file.is_file():
+        try:
+            tg_text = task_graph_file.read_text(encoding="utf-8")
+            for match in re.finditer(r"\|\s*\[?#?0*(\d+)\]?\(?[^|]*\)?\s*\|[^|]*\|[^|]*\|\s*(?:✅\s*)?resolved\b", tg_text, re.IGNORECASE):
+                initial_resolved.add(match.group(1))
+        except Exception:
+            pass
+
+    sys.stdout.write(f"Watcher started for feature '{resolved_feature.name}' (timeout: {timeout}s)...\n")
+    sys.stdout.flush()
+
+    while True:
+        elapsed = time.time() - start_time
+        if elapsed >= timeout:
+            msg = f"WATCH_TIMEOUT: No new worker signal detected after {int(elapsed)}s."
+            sys.stdout.write(f"{msg}\n")
+            sys.stdout.flush()
+            return 0, msg
+
+        # Check 1: Pending signal files (.pending_signal_*.json)
+        signal_files = sorted(resolved_feature.glob(".pending_signal_*.json"))
+        for sf in signal_files:
+            try:
+                data = json.loads(sf.read_text(encoding="utf-8"))
+                tid = str(data.get("ticketId", "")).strip()
+                commit = str(data.get("commitSha", "")).strip()
+                sf.unlink(missing_ok=True)
+                msg = f"SIGNAL_RECEIVED: Ticket {tid} completed (commit: {commit})."
+                sys.stdout.write(f"{msg}\n")
+                sys.stdout.flush()
+                return 0, msg
+            except Exception:
+                pass
+
+        # Check 2: task-graph.md status changes
+        if task_graph_file.is_file():
+            try:
+                tg_text = task_graph_file.read_text(encoding="utf-8")
+                current_resolved: set[str] = set()
+                for match in re.finditer(r"\|\s*\[?#?0*(\d+)\]?\(?[^|]*\)?\s*\|[^|]*\|[^|]*\|\s*(?:✅\s*)?resolved\b", tg_text, re.IGNORECASE):
+                    current_resolved.add(match.group(1))
+                new_resolved = current_resolved - initial_resolved
+                if new_resolved:
+                    msg = f"TASK_GRAPH_UPDATED: Newly resolved tickets: {sorted(new_resolved)}."
+                    sys.stdout.write(f"{msg}\n")
+                    sys.stdout.flush()
+                    return 0, msg
+            except Exception:
+                pass
+
+        # Check 3: Check if all tickets in issues/ are resolved
+        issues_dir = resolved_feature / "issues"
+        if issues_dir.is_dir():
+            ticket_files = list(issues_dir.glob("*.md"))
+            if ticket_files:
+                all_done = True
+                for tf in ticket_files:
+                    try:
+                        txt = tf.read_text(encoding="utf-8")
+                        if not re.search(r"(?i)(?:\*\*Status:\*\*|Status:)\s*resolved\b", txt):
+                            all_done = False
+                            break
+                    except Exception:
+                        all_done = False
+                        break
+                if all_done:
+                    msg = "DAG_COMPLETED: All tickets in task graph are resolved."
+                    sys.stdout.write(f"{msg}\n")
+                    sys.stdout.flush()
+                    return 0, msg
+
+        time.sleep(poll_interval)
+
+
 def build_parser(discovered_root: Path) -> argparse.ArgumentParser:
     """
     Builds the argument parser for implement-spawn.
@@ -3368,6 +3492,17 @@ def build_parser(discovered_root: Path) -> argparse.ArgumentParser:
         dest="signal",
         default=None,
         help="Inbound reactive completion signal string (e.g. 'DONE:16 commit=...').",
+    )
+    parser.add_argument(
+        "--watch",
+        action="store_true",
+        help="Run filesystem background watcher to detect worker completion signals and wake Command Center.",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=int,
+        default=600,
+        help="Watcher timeout in seconds (default: 600).",
     )
     parser.add_argument(
         "--model",
@@ -3472,6 +3607,17 @@ def implement_spawn_entrypoint(
             spawned_conversations={sig_res.spawned_ticket: sig_res.spawned_conversation_id} if (sig_res.spawned_ticket and sig_res.spawned_conversation_id) else {},
             model=resolved_model,
         )
+
+    # [WATCH-SPAWN-01]: Run filesystem background watcher for worker completion signals
+    if getattr(args, "watch", False):
+        feat_dir = find_feature_dir(root_path)
+        timeout_val = getattr(args, "timeout", 600) or 600
+        watch_code, watch_msg = watch_for_signals(
+            root_dir=root_path,
+            feature_dir=feat_dir,
+            timeout=timeout_val,
+        )
+        return SpawnExitStatus(watch_code, message=watch_msg)
 
     # [GATE-01]: Autonomous pre-flight reconciliation before computing candidate tickets
     reconcile_preflight(root_path)

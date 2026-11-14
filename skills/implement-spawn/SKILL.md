@@ -80,7 +80,8 @@ sequenceDiagram
 | `./scripts/implement-spawn.sh "kerjakan tiket #06"` | Conversational / Quote Mode: regex-extracts ticket target from transcript context. |
 | `./scripts/implement-spawn.sh --frontier` | Frontier Mode: discovers all unblocked DAG frontier tickets and queues for spawn. |
 | `./scripts/implement-spawn.sh --unclaim 06` | Unclaim / Reset Mode: resets ticket 06 frontmatter to `ready-for-agent` and updates task graph. |
-| `./scripts/implement-spawn.sh --auto` | Auto-Chaining Mode: waits for mechanical Stop Hook completion signals and auto-spawns next frontier ticket. |
+| `./scripts/implement-spawn.sh --auto` | Auto-Chaining Mode: spawns frontier tickets and launches filesystem background watcher (`--watch`). |
+| `./scripts/implement-spawn.sh --watch` | Filesystem Background Watcher: quietly awaits worker completion tokens and wakes Command Center. |
 | `./scripts/implement-spawn.sh --signal "DONE:10 commit=04fc660" --auto` | Reactive Signal Mode: processes inbound completion signal, marks ticket resolved, and auto-spawns next frontier ticket. |
 
 ### CLI Options Reference
@@ -90,6 +91,8 @@ sequenceDiagram
 - `--force`: Bypass safe concurrency threshold (>5 parallel worker tabs).
 - `--unclaim <NN>`, `--reset <NN>`: Atomically unclaim a claimed ticket, restoring `Status: ready-for-agent`.
 - `--auto`: Enable autonomous reactive auto-chaining upon inbound Stop Hook completion signals.
+- `--watch`: Run filesystem background watcher in Command Center to reactively detect worker completion tokens (`.pending_signal_*.json`).
+- `--timeout <sec>`: Watcher timeout in seconds (default: 600).
 - `--signal <msg>`: Process inbound reactive completion signal string (e.g. `DONE:16 commit=...`).
 - `--model <name>`: LLM model for spawned worker tab (default: `flash`, or `AGY_WORKER_MODEL` env var).
 - `--root <path>`: Explicit repository/workspace root override.
