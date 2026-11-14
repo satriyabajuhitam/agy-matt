@@ -436,15 +436,24 @@ def _discover_active_ticket_verification(repo_dir: Path) -> Optional[str]:
     if not scratch_dir.is_dir():
         return None
 
-    # Priority 1: Check execution-state.json in active feature directories
+    # Priority 1: Check execution-state.json and spawn disarm tokens in active feature directories
     for feature_dir in sorted(scratch_dir.iterdir()):
         if not feature_dir.is_dir():
             continue
+
+        if (feature_dir / ".spawn_disarm").is_file():
+            return None
+
         state_file = feature_dir / "execution-state.json"
         if state_file.is_file():
             try:
                 sdata = json.loads(state_file.read_text(encoding="utf-8"))
                 if isinstance(sdata, dict):
+                    if sdata.get("commandCenterStandby") is True or sdata.get("activeStage") in [
+                        "SPAWNED_STANDBY",
+                        "COMMAND_CENTER_STANDBY",
+                    ]:
+                        return None
                     tpath_val = sdata.get("ticketPath")
                     if tpath_val:
                         candidate_p = repo_dir / tpath_val if not Path(tpath_val).is_absolute() else Path(tpath_val)
@@ -1092,19 +1101,31 @@ def run_adaptive_gate(
 
     target_dir = resolve_target_repo(repo_dir, payload)
 
-    # [DISARM-01] Active execution state disarms Stop quality gate during intermediate worker stages
+    # [DISARM-01] Active execution state disarms Stop quality gate during intermediate worker stages & Command Center standby
     scratch_dir = target_dir / ".scratch"
     if scratch_dir.is_dir():
         for feat_dir in scratch_dir.iterdir():
             if not feat_dir.is_dir():
                 continue
+
+            # [DISARM-02]: Explicit spawn disarm token disarms quality gate for Command Center tab
+            disarm_token = feat_dir / ".spawn_disarm"
+            if disarm_token.is_file():
+                return {}
+
             sf = feat_dir / "execution-state.json"
             if sf.is_file():
                 try:
                     sdata = json.loads(sf.read_text(encoding="utf-8"))
                     if isinstance(sdata, dict):
                         stage = str(sdata.get("activeStage", "")).strip()
-                        if stage in ["STAGE_2_BUILDER", "STAGE_3_ADAPTIVE_REVIEW"]:
+                        if stage in [
+                            "STAGE_1_PREFLIGHT",
+                            "STAGE_2_BUILDER",
+                            "STAGE_3_ADAPTIVE_REVIEW",
+                            "SPAWNED_STANDBY",
+                            "COMMAND_CENTER_STANDBY",
+                        ] or sdata.get("commandCenterStandby") is True:
                             return {}
                 except (OSError, json.JSONDecodeError, KeyError, ValueError):
                     pass

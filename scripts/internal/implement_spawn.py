@@ -9,6 +9,7 @@ Zero third-party dependencies; implements [FOUNDATION-01], [FOUNDATION-02], [ING
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 import re
@@ -2755,6 +2756,41 @@ def finalize_spawning_turn(
                             f"Automated recovery attempted. Actionable Recovery: Run 'chmod u+w {tg_path}' to restore write permissions."
                         )
 
+    # [DISARM-02]: Record Command Center standby disarm state and token so Stop hook does not block turn conclusion
+    if resolved_feature and succeeded:
+        exec_state_path = resolved_feature / "execution-state.json"
+        state_payload: dict[str, Any] = {
+            "activeStage": "SPAWNED_STANDBY",
+            "commandCenterStandby": True,
+            "spawnedTickets": [s.ticket_id for s in succeeded],
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+        if exec_state_path.is_file():
+            try:
+                existing_state = json.loads(exec_state_path.read_text(encoding="utf-8"))
+                if isinstance(existing_state, dict):
+                    existing_state.update(state_payload)
+                    state_payload = existing_state
+            except Exception:
+                pass
+        try:
+            exec_state_path.write_text(json.dumps(state_payload, indent=2) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+
+        try:
+            disarm_file = resolved_feature / ".spawn_disarm"
+            disarm_file.write_text(
+                json.dumps({
+                    "spawnedTickets": [s.ticket_id for s in succeeded],
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "commandCenterStandby": True,
+                }) + "\n",
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+
     # Render base Command Center feedback (links, table, advisory, rollback, Recommend-and-Stop)
     feedback = render_command_center_feedback(
         succeeded,
@@ -3420,6 +3456,15 @@ def implement_spawn_entrypoint(
             )
 
         unclaim_res = unclaim_tickets_atomic(targets=targets_to_unclaim, root_dir=root_path)
+        if unclaim_res.success:
+            feat_dir = find_feature_dir(root_path)
+            if feat_dir:
+                disarm_f = feat_dir / ".spawn_disarm"
+                if disarm_f.is_file():
+                    try:
+                        disarm_f.unlink(missing_ok=True)
+                    except OSError:
+                        pass
         return SpawnExitStatus(
             0 if unclaim_res.success else 1,
             message=unclaim_res.diagnostic,
