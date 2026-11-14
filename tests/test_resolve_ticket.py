@@ -4542,11 +4542,11 @@ graph TD
 
         self.assertIn("/code-review", res.message)
 
-    def test_verify_commit_and_reconcile_matches_code_modifications_to_seam_without_ticket_id_in_message(self):
+    def test_verify_commit_and_reconcile_err_recon_seam_01_rejects_seam_modifications_without_ticket_id(self):
         """
-        [RECON-01] Validates that a commit whose message does not mention ticket numbers,
-        but whose physical code modifications touch the ticket's architectural seam file,
-        is correctly identified as evidence for the ticket.
+        [ERR-RECON-SEAM-01] Validates that a commit modifying the ticket's architectural seam file,
+        but whose commit subject and body contain zero explicit ticket identifiers,
+        is strictly rejected under Zero Seam-Only Inference and leaves ticket state unmutated.
         """
         from scripts.internal.resolve_ticket import verify_commit_and_reconcile
 
@@ -4564,13 +4564,16 @@ Core implementation.
             encoding="utf-8",
         )
         self._create_task_graph()
-        commit_sha = self._git_commit("refactor: extract deep module boundary", "src/core.py", "print('deep')")
+        self._git_commit("refactor: extract deep module boundary", "src/core.py", "print('deep')")
 
         res = verify_commit_and_reconcile("01", root_dir=self.test_root)
 
-        self.assertEqual(res.exit_code, 0)
-        self.assertEqual(res.verified_commit, commit_sha)
-        self.assertTrue(res.reconciled)
+        self.assertEqual(res.exit_code, 1)
+        self.assertTrue(res.is_rejected)
+        self.assertFalse(res.reconciled)
+        t_content = ticket_p.read_text(encoding="utf-8")
+        self.assertIn("**Status:** ready-for-agent", t_content)
+        self.assertNotIn("**Status:** resolved", t_content)
 
     def test_verify_commit_and_reconcile_cli_with_stream_flag(self):
         """
@@ -13014,8 +13017,356 @@ class TestDashboardAndOperatorHandoffLeanCommandSynchronization(unittest.TestCas
         self.assertNotIn("Instruksi Pengerjaan", proc_eval.stdout)
 
 
+
+class TestStrictCommitReconciliation(unittest.TestCase):
+    """
+    [RECON-STRICT-01] [ERR-RECON-SEAM-01] [EDGE-RECON-BARE-01] [ERR-RECON-MALFORM-01]
+    Strict commit reconciliation test suite enforcing explicit ticket identifiers and
+    Zero Seam-Only Inference during git commit reconciliation.
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.test_root = Path(self.tmp_dir.name)
+        self.feature_slug = "strict-recon-feat"
+        self.feature_dir = self.test_root / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+
+        subprocess.run(["git", "init", "-b", "main"], cwd=str(self.test_root), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(self.test_root), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(self.test_root), check=True, capture_output=True)
+        (self.test_root / "init.txt").write_text("initial", encoding="utf-8")
+        subprocess.run(["git", "add", "init.txt"], cwd=str(self.test_root), check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "chore: initial commit"], cwd=str(self.test_root), check=True, capture_output=True)
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _git_commit(self, subject: str, filename: str = "change.txt", content: str = "data", body: str = "") -> str:
+        file_path = self.test_root / filename
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        file_path.write_text(content, encoding="utf-8")
+        subprocess.run(["git", "add", str(file_path)], cwd=str(self.test_root), check=True, capture_output=True)
+        cmd = ["git", "commit", "-m", subject]
+        if body:
+            cmd.extend(["-m", body])
+        subprocess.run(cmd, cwd=str(self.test_root), check=True, capture_output=True)
+        proc = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(self.test_root), check=True, capture_output=True, text=True)
+        return proc.stdout.strip()
+
+    def _create_ticket(
+        self,
+        filename: str,
+        title: str,
+        status: str = "ready-for-agent",
+        blockers: str = "None (Frontier)",
+        seam: str = "",
+        verification: str = "",
+    ) -> Path:
+        p = self.issues_dir / filename
+        seam_line = f"**Seam:** {seam}\n" if seam else ""
+        ver_line = f"**Verification:** {verification}\n" if verification else ""
+        p.write_text(
+            f"# {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blockers}\n"
+            f"{seam_line}{ver_line}\n"
+            f"## What to build\n"
+            f"Implementation details for {title}.\n",
+            encoding="utf-8",
+        )
+        return p
+
+    def _create_task_graph(self, ticket_01_status: str = "ready-for-agent", ticket_02_status: str = "blocked") -> Path:
+        tg_path = self.feature_dir / "task-graph.md"
+        tg_path.write_text(
+            f"# Task Graph: Strict Recon Test\n\n"
+            f"## Dependency DAG\n"
+            f"```mermaid\n"
+            f"graph TD\n"
+            f'  T01["01: Core Architecture (Frontier)"] --> T02["02: Secondary Feature (Blocked)"]\n'
+            f"```\n\n"
+            f"## Status Progress Table\n"
+            f"| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            f"| :--- | :--- | :--- | :--- | :--- |\n"
+            f"| 01 | Core Architecture | None (Frontier) | {ticket_01_status} | - |\n"
+            f"| 02 | Secondary Feature | 01 | {ticket_02_status} | - |\n",
+            encoding="utf-8",
+        )
+        return tg_path
+
+    def test_recon_strict_01_explicit_ticket_identifier_in_subject(self):
+        """
+        [RECON-STRICT-01] Validates that a commit subject containing an explicit ticket
+        identifier conforming to conventional scope, keywords, or bracket patterns reconciles ticket.
+        """
+        from scripts.internal.resolve_ticket import verify_commit_and_reconcile
+
+        ticket_01 = self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent", blockers="None (Frontier)")
+        self._create_ticket("02-secondary.md", "02: Secondary Feature", status="ready-for-agent", blockers="01")
+        tg_path = self._create_task_graph(ticket_01_status="ready-for-agent", ticket_02_status="blocked")
+
+        commit_sha = self._git_commit("feat(01): implement core architecture", "src/core.py", "print('core')")
+
+        res = verify_commit_and_reconcile("01", root_dir=self.test_root)
+
+        self.assertEqual(res.exit_code, 0, f"Expected 0, got {res.exit_code}: {res.message}")
+        self.assertTrue(res.ok)
+        self.assertTrue(res.reconciled)
+        self.assertFalse(res.is_rejected)
+        self.assertEqual(res.verified_commit, commit_sha)
+        self.assertIn("**Status:** resolved", ticket_01.read_text(encoding="utf-8"))
+        self.assertIn("✅ resolved", tg_path.read_text(encoding="utf-8"))
+
+    def test_recon_strict_01_explicit_ticket_identifier_in_body(self):
+        """
+        [RECON-STRICT-01] Validates that when a commit subject is generic, an explicit ticket
+        identifier inside the commit body satisfies strict reconciliation.
+        """
+        from scripts.internal.resolve_ticket import verify_commit_and_reconcile
+
+        ticket_01 = self._create_ticket("01-core.md", "01: Core Architecture", status="in-progress", blockers="None (Frontier)")
+        self._create_task_graph(ticket_01_status="in-progress")
+
+        commit_sha = self._git_commit(
+            subject="refactor: improve internal data layer",
+            filename="src/core.py",
+            content="print('updated')",
+            body="This change resolves ticket #01 according to specification.",
+        )
+
+        res = verify_commit_and_reconcile("01", root_dir=self.test_root)
+
+        self.assertEqual(res.exit_code, 0)
+        self.assertTrue(res.ok)
+        self.assertTrue(res.reconciled)
+        self.assertEqual(res.verified_commit, commit_sha)
+        self.assertIn("**Status:** resolved", ticket_01.read_text(encoding="utf-8"))
+
+    def test_err_recon_seam_01_zero_seam_only_inference_rejects_unidentified_seam_commit(self):
+        """
+        [ERR-RECON-SEAM-01] Validates that a commit modifying the exact physical seam file
+        without any explicit ticket identifier in subject or body is strictly rejected
+        under Zero Seam-Only Inference and candidate frontmatter remains unmutated.
+        """
+        from scripts.internal.resolve_ticket import verify_commit_and_reconcile
+
+        ticket_01 = self._create_ticket(
+            "01-core.md",
+            "01: Core Architecture",
+            status="ready-for-agent",
+            blockers="None (Frontier)",
+            seam="src/core.py#init",
+            verification="python3 -m unittest tests/test_core.py",
+        )
+        tg_path = self._create_task_graph(ticket_01_status="ready-for-agent")
+
+        # Modifies src/core.py, but subject and body have NO ticket identifiers
+        self._git_commit("feat(core): scaffold hotkey parameter", "src/core.py", "print('hotkey')")
+
+        res = verify_commit_and_reconcile("01", root_dir=self.test_root)
+
+        self.assertEqual(res.exit_code, 1)
+        self.assertFalse(res.ok)
+        self.assertTrue(res.is_rejected)
+        self.assertFalse(res.reconciled)
+        self.assertIn("No physical git commit evidence was found on HEAD for ticket '01'", res.message)
+
+        # Frontmatter remains unmutated
+        t01_content = ticket_01.read_text(encoding="utf-8")
+        self.assertIn("**Status:** ready-for-agent", t01_content)
+        self.assertNotIn("**Status:** resolved", t01_content)
+
+        # Task graph remains unmutated
+        tg_content = tg_path.read_text(encoding="utf-8")
+        self.assertNotIn("✅ resolved", tg_content)
+
+    def test_edge_recon_bare_01_rejection_of_incidental_digits_in_commits(self):
+        """
+        [EDGE-RECON-BARE-01] Validates that commits containing incidental numbers
+        ('Merge pull request #4', 'update EMA 200 period', 'release v2') are rejected
+        and do not match tickets 04 or 02.
+        """
+        from scripts.internal.resolve_ticket import verify_commit_and_reconcile
+
+        ticket_02 = self._create_ticket("02-secondary.md", "02: Secondary Feature", status="ready-for-agent")
+        ticket_04 = self._create_ticket("04-integration.md", "04: Integration Feature", status="ready-for-agent")
+        self._create_task_graph()
+
+        self._git_commit("Merge pull request #4 from upstream/patch-1", "file1.txt", "1")
+        self._git_commit("update EMA 200 period", "file2.txt", "2")
+        self._git_commit("release v2", "file3.txt", "3")
+
+        # Ticket 04 should NOT be matched by 'Merge pull request #4'
+        res_04 = verify_commit_and_reconcile("04", root_dir=self.test_root)
+        self.assertEqual(res_04.exit_code, 1)
+        self.assertTrue(res_04.is_rejected)
+        self.assertIn("**Status:** ready-for-agent", ticket_04.read_text(encoding="utf-8"))
+
+        # Ticket 02 should NOT be matched by 'release v2' or 'update EMA 200 period'
+        res_02 = verify_commit_and_reconcile("02", root_dir=self.test_root)
+        self.assertEqual(res_02.exit_code, 1)
+        self.assertTrue(res_02.is_rejected)
+        self.assertIn("**Status:** ready-for-agent", ticket_02.read_text(encoding="utf-8"))
+
+    def test_err_recon_malform_01_rejection_of_malformed_ticket_tokens(self):
+        """
+        [ERR-RECON-MALFORM-01] Validates that malformed or truncated ticket tokens
+        ('ticket #', 'issue-', 'feat():', '[]', '(#)') are safely rejected without error.
+        """
+        from scripts.internal.resolve_ticket import verify_commit_and_reconcile
+
+        ticket_01 = self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        self._create_task_graph()
+
+        self._git_commit("feat: incomplete ticket # reference", "file1.txt", "1")
+        self._git_commit("fix: issue- malformed token", "file2.txt", "2")
+        self._git_commit("feat(): empty conventional commit scope", "file3.txt", "3")
+        self._git_commit("chore: empty brackets [] in message", "file4.txt", "4")
+        self._git_commit("docs: empty parens (#) in subject", "file5.txt", "5")
+
+        res = verify_commit_and_reconcile("01", root_dir=self.test_root)
+        self.assertEqual(res.exit_code, 1)
+        self.assertTrue(res.is_rejected)
+        self.assertIn("**Status:** ready-for-agent", ticket_01.read_text(encoding="utf-8"))
+
+    def test_recon_strict_01_cli_seam_resolve_ticket_sh(self):
+        """
+        [RECON-STRICT-01] [ERR-RECON-SEAM-01] Validates scripts/resolve-ticket.sh --reconcile CLI seam.
+        """
+        ticket_01 = self._create_ticket(
+            "01-core.md",
+            "01: Core Architecture",
+            status="ready-for-agent",
+            seam="src/core.py#init",
+        )
+        self._create_task_graph()
+
+        # Step A: commit touches seam without ticket identifier -> must fail
+        self._git_commit("refactor: extract module boundary", "src/core.py", "print('seam')")
+
+        proc_err = subprocess.run(
+            [str(self.script_path), "01", "--reconcile", f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc_err.returncode, 1)
+        self.assertIn("No physical git commit evidence was found on HEAD for ticket '01'", proc_err.stderr)
+        self.assertIn("**Status:** ready-for-agent", ticket_01.read_text(encoding="utf-8"))
+
+        # Step B: commit with explicit ticket identifier -> must succeed
+        self._git_commit("feat(01): implement strict commit reconciliation", "src/core.py", "print('done')")
+
+        proc_ok = subprocess.run(
+            [str(self.script_path), "01", "--reconcile", f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc_ok.returncode, 0, f"STDERR: {proc_ok.stderr}\nSTDOUT: {proc_ok.stdout}")
+        self.assertIn("Reconciled ticket '01'", proc_ok.stdout)
+        self.assertIn("**Status:** resolved", ticket_01.read_text(encoding="utf-8"))
+
+    def test_edge_recon_pr_merge_variations_rejection(self):
+        """
+        [EDGE-RECON-BARE-01] Validates that diverse PR merge syntax variations
+        ('Merge PR: #01', 'PR-#01', 'PR: #01', 'Merge pull request: #01')
+        are strictly rejected from reconciling ticket 01.
+        """
+        from scripts.internal.resolve_ticket import verify_commit_and_reconcile
+
+        ticket_01 = self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        self._create_task_graph()
+
+        pr_commit_messages = [
+            "Merge PR: #01 from contributor/patch-1",
+            "PR-#01: automated sync",
+            "PR: #01 merge upstream",
+            "Merge pull request: #01 from branch",
+            "Pull Request: #01 summary",
+        ]
+        for idx, msg in enumerate(pr_commit_messages):
+            self._git_commit(msg, f"file_pr_{idx}.txt", f"data {idx}")
+            res = verify_commit_and_reconcile("01", root_dir=self.test_root)
+            self.assertEqual(res.exit_code, 1, f"Failed for commit message: {msg!r}")
+            self.assertTrue(res.is_rejected)
+            self.assertIn("**Status:** ready-for-agent", ticket_01.read_text(encoding="utf-8"))
+
+    def test_edge_recon_multidigit_decimals_and_dates_rejection(self):
+        """
+        [EDGE-RECON-BARE-01] Validates that multi-digit numbers, decimal sub-tickets,
+        and incidental dates ('ticket 01.2', 'ticket 01-2', 'ticket 01-02-2026', '#01.2',
+        'issue #10', 'ticket 100') are strictly rejected from reconciling ticket 01.
+        """
+        from scripts.internal.resolve_ticket import verify_commit_and_reconcile
+
+        ticket_01 = self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
+        self._create_task_graph()
+
+        false_positive_messages = [
+            "fix: see ticket 01.2 for sub-task details",
+            "chore: implement ticket 01-2 follow-up",
+            "docs: release schedule ticket 01-02-2026",
+            "refactor: consult spec section #01.2",
+            "fix: issue #10 unrelated feature",
+            "feat: ticket 100 deep architecture",
+            "chore: bump version to v2.01",
+            "release: 2026-01-01 maintenance",
+        ]
+        for idx, msg in enumerate(false_positive_messages):
+            self._git_commit(msg, f"file_fp_{idx}.txt", f"data {idx}")
+            res = verify_commit_and_reconcile("01", root_dir=self.test_root)
+            self.assertEqual(res.exit_code, 1, f"Failed to reject commit message: {msg!r}")
+            self.assertTrue(res.is_rejected)
+            self.assertIn("**Status:** ready-for-agent", ticket_01.read_text(encoding="utf-8"))
+
+    def test_recon_strict_keyword_and_scope_extensions(self):
+        """
+        [RECON-STRICT-01] Validates extended keyword and conventional scope patterns:
+        'ticket/01', 'issue/01', 'Ticket-ID: 01', 'feat(01)!:', 'feat(ticket/01):',
+        'tiket 01', '[ticket 01]', '(ticket 01)', '[#01]', '(#01)'.
+        """
+        from scripts.internal.resolve_ticket import matches_ticket_commit
+
+        valid_patterns = [
+            "feat(01)!: breaking change for ticket",
+            "feat(ticket/01): implement slash scope",
+            "fix: ticket/01 slash scope format",
+            "fix: issue/01 slash scope format",
+            "feat: Ticket-ID: 01 in commit body",
+            "refactor: tiket 01 indonesian keyword",
+            "docs: [ticket 01] bracketed format",
+            "chore: (ticket 01) parenthesized format",
+            "test: [#01] hash in brackets",
+            "perf: (#01) hash in parens",
+        ]
+        for pat in valid_patterns:
+            self.assertTrue(
+                matches_ticket_commit(pat, "01"),
+                f"Pattern failed to match ticket 01: {pat!r}",
+            )
+
+    def test_recon_strict_alphanumeric_ticket_id(self):
+        """
+        [RECON-STRICT-01] Validates strict matching for non-digit alphanumeric ticket identifiers
+        such as 'AUTH-01'.
+        """
+        from scripts.internal.resolve_ticket import matches_ticket_commit
+
+        self.assertTrue(matches_ticket_commit("feat(AUTH-01): login seam", "AUTH-01"))
+        self.assertTrue(matches_ticket_commit("fix: ticket AUTH-01 seam", "AUTH-01"))
+        self.assertTrue(matches_ticket_commit("[AUTH-01] seam", "AUTH-01"))
+        self.assertTrue(matches_ticket_commit("(AUTH-01) seam", "AUTH-01"))
+        self.assertFalse(matches_ticket_commit("feat(CORE-02): core", "AUTH-01"))
+        self.assertFalse(matches_ticket_commit("feat(AUTH-010): auth", "AUTH-01"))
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

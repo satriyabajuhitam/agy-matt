@@ -3424,7 +3424,7 @@ def watch_for_signals(
                 for tf in ticket_files:
                     try:
                         txt = tf.read_text(encoding="utf-8")
-                        if not re.search(r"(?i)(?:\*\*Status:\*\*|Status:)\s*resolved\b", txt):
+                        if not re.search(r"(?im)^\s*(?:\*\*Status:\*\*|Status:)\s*resolved\b", txt):
                             all_done = False
                             break
                     except Exception:

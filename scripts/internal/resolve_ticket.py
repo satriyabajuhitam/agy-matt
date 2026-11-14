@@ -8155,6 +8155,70 @@ def inspect_git_repository_state(
     return GitRepositoryStateResult(True, "Git repository state is valid and consistent.")
 
 
+def matches_ticket_commit(
+    commit_text: str,
+    ticket_id: str,
+) -> bool:
+    """
+    [RECON-STRICT-01] [ERR-RECON-SEAM-01] [EDGE-RECON-BARE-01] [ERR-RECON-MALFORM-01]
+    Strict commit matching helper enforcing explicit ticket identifiers in commit text.
+    Reconciles a commit to a ticket if and only if the commit subject or body contains:
+    1. Keyword patterns: ticket #NN, ticket NN, issue #NN, tiket NN, ticket-NN, issue-NN, ticket/NN, Ticket-ID: NN
+    2. Delimited brackets: [NN], [#NN], [ticket NN], [issue NN]
+    3. Delimited parentheses: (NN), (#NN), (ticket NN), (issue NN)
+    4. Conventional commit scope: feat(NN):, fix(NN):, feat(ticket-NN):, fix(NN)!:
+    5. Delimited hash: #NN (excluding PR merges: 'pull request #NN', 'pr #NN', 'PR: #NN', 'PR-#NN')
+
+    Rejects bare numbers, incidental digits, malformed tokens, and pure file-seam matches.
+    """
+    if not commit_text or not str(ticket_id).strip():
+        return False
+
+    clean_id = str(ticket_id).strip()
+    clean_id = re.sub(r"(?i)^(?:ticket|issue|tiket)\s*[:#-]?\s*#?", "", clean_id).strip()
+    clean_id = clean_id.lstrip("#").strip()
+
+    if not clean_id:
+        return False
+
+    if clean_id.isdigit():
+        num_id = int(clean_id)
+        canonical_id = f"{num_id:02d}"
+        id_pattern = rf"(?:0*{num_id}|{re.escape(canonical_id)})"
+    else:
+        canonical_id = clean_id
+        id_pattern = re.escape(canonical_id)
+
+    # 1. Keyword patterns: ticket #NN, ticket NN, issue #NN, tiket NN, ticket-NN, issue-NN, ticket/NN, Ticket-ID: NN
+    kw_pat = rf"(?i)\b(?:ticket(?:-id)?|issue(?:-id)?|tiket)\s*[:#/-]?\s*#?\s*{id_pattern}\b(?![-./]\d)"
+    if re.search(kw_pat, commit_text):
+        return True
+
+    # 2. Delimited brackets: [NN], [#NN], [ticket NN], [issue NN]
+    bracket_pat = rf"(?i)\[\s*(?:(?:ticket|issue|tiket)\s*[:#/-]?\s*)?#?{id_pattern}\s*\]"
+    if re.search(bracket_pat, commit_text):
+        return True
+
+    # 3. Delimited parentheses: (NN), (#NN), (ticket NN), (issue NN)
+    paren_pat = rf"(?i)\(\s*(?:(?:ticket|issue|tiket)\s*[:#/-]?\s*)?#?{id_pattern}\s*\)"
+    if re.search(paren_pat, commit_text):
+        return True
+
+    # 4. Conventional commit scope: feat(NN):, fix(NN):, feat(ticket-NN):, fix(NN)!:
+    conv_pat = rf"(?i)\b[a-zA-Z_-]+\(\s*(?:(?:ticket|issue|tiket)\s*[:#/-]?\s*)?#?{id_pattern}\s*\)\s*!?\s*:"
+    if re.search(conv_pat, commit_text):
+        return True
+
+    # 5. Standalone #NN (excluding PR references: pull request #NN, pr #NN, PR: #NN, PR-#NN)
+    hash_pat = rf"(?i)#\s*{id_pattern}\b(?![-./]\d)"
+    for m in re.finditer(hash_pat, commit_text):
+        pre = commit_text[:m.start()]
+        if not re.search(r"(?i)\b(?:pull\s*request|pull-request|pr)\s*[:#-]?\s*$", pre):
+            return True
+
+    return False
+
+
 def verify_commit_and_reconcile(
     ticket_ref: str,
     root_dir: Path | str | None = None,
@@ -8371,63 +8435,25 @@ def verify_commit_and_reconcile(
 
         if not verified_sha:
             log_proc = subprocess.run(
-                ["git", "log", "-n", "30", "--format=%H|%s"],
+                ["git", "log", "-n", "30", "--format=%H%x1f%s%x1f%b%x1e"],
                 cwd=str(git_root),
                 capture_output=True,
                 text=True,
                 timeout=5,
             )
             if log_proc.returncode == 0 and log_proc.stdout.strip():
-                lines = [ln.strip() for ln in log_proc.stdout.strip().splitlines() if ln.strip()]
-                for line in lines:
-                    parts = line.split("|", 1)
+                records = [rec for rec in log_proc.stdout.strip().split("\x1e") if rec.strip()]
+                for rec in records:
+                    parts = rec.split("\x1f")
                     c_hash = parts[0].strip()
                     c_subject = parts[1].strip() if len(parts) > 1 else ""
+                    c_body = parts[2].strip() if len(parts) > 2 else ""
 
                     if c_hash.lower() in reviewed_commits:
                         continue
 
-                    matches_ticket = False
-                    if numeric_id is not None:
-                        pat = rf"(?i)\b(?:ticket|issue|feat|fix|refactor|test)?[^a-zA-Z0-9]*(?:0*{numeric_id}|{re.escape(canonical_id)})\b"
-                        if re.search(pat, c_subject):
-                            matches_ticket = True
-                    if not matches_ticket and (f"#{canonical_id}" in c_subject or f"({canonical_id})" in c_subject or canonical_id in c_subject.split()):
-                        matches_ticket = True
-                    if not matches_ticket and scenario_tags:
-                        for tag in scenario_tags:
-                            if tag.lower() in c_subject.lower():
-                                matches_ticket = True
-                                break
-
-                    if not matches_ticket:
-                        mentions_other_ticket = False
-                        other_m = re.search(r"(?i)\b(?:ticket|issue|feat|fix)[^a-zA-Z0-9]*([0-9]{1,3})\b", c_subject)
-                        if other_m:
-                            other_id = int(other_m.group(1))
-                            if numeric_id is None or other_id != numeric_id:
-                                mentions_other_ticket = True
-
-                        if not mentions_other_ticket and associated_paths:
-                            diff_proc = subprocess.run(
-                                ["git", "show", "--name-only", "--format=", c_hash],
-                                cwd=str(git_root),
-                                capture_output=True,
-                                text=True,
-                                timeout=5,
-                            )
-                            if diff_proc.returncode == 0 and diff_proc.stdout.strip():
-                                touched_files = [
-                                    tf.strip().replace("\\", "/")
-                                    for tf in diff_proc.stdout.strip().splitlines()
-                                    if tf.strip()
-                                ]
-                                for assoc in associated_paths:
-                                    if any(assoc in tf or tf in assoc for tf in touched_files):
-                                        matches_ticket = True
-                                        break
-
-                    if matches_ticket:
+                    c_text = f"{c_subject}\n{c_body}" if c_body else c_subject
+                    if matches_ticket_commit(c_text, canonical_id):
                         verified_sha = c_hash
                         break
 
@@ -9249,25 +9275,27 @@ def main(argv: Sequence[str] | None = None) -> int:
                 unresolved = [t for t in scanned if not v._is_status_resolved(t.get("status", ""))]
                 if unresolved:
                     log_proc = subprocess.run(
-                        ["git", "log", "-n", "50", "--format=%H|%s"],
+                        ["git", "log", "-n", "50", "--format=%H%x1f%s%x1f%b%x1e"],
                         cwd=str(git_root),
                         capture_output=True,
                         text=True,
                         timeout=5,
                     )
                     if log_proc.returncode == 0 and log_proc.stdout.strip():
-                        lines = [ln.strip() for ln in log_proc.stdout.strip().splitlines() if ln.strip()]
-                        commit_subjects = [line.split("|", 1)[1].strip() for line in lines if "|" in line]
+                        records = [rec for rec in log_proc.stdout.strip().split("\x1e") if rec.strip()]
+                        commit_texts: list[str] = []
+                        for rec in records:
+                            parts = rec.split("\x1f")
+                            subj = parts[1].strip() if len(parts) > 1 else ""
+                            body = parts[2].strip() if len(parts) > 2 else ""
+                            full = f"{subj}\n{body}" if body else subj
+                            if full:
+                                commit_texts.append(full)
                         for t in unresolved:
                             raw_id = t.get("id") or t.get("ticket") or t.get("number")
                             tid = str(raw_id or "").strip().lstrip("#")
-                            if tid.isdigit():
-                                num_id = int(tid)
-                                pat = rf"(?i)\b(?:ticket|issue|feat|fix|refactor|test)?[^a-zA-Z0-9]*(?:0*{num_id}|{tid})\b"
-                            else:
-                                pat = rf"(?i)\b{re.escape(tid)}\b"
-                            for subj in commit_subjects:
-                                if re.search(pat, subj) or f"[{tid}]" in subj or f"({tid})" in subj or f"#{tid}" in subj:
+                            for c_txt in commit_texts:
+                                if matches_ticket_commit(c_txt, tid):
                                     candidates_to_reconcile.append(tid)
                                     break
 
