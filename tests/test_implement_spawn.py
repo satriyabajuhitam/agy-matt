@@ -4289,6 +4289,244 @@ class TestStopHookSignalAndAutoChain(unittest.TestCase):
         self.assertGreater(len(new_conv_calls), 0)
 
 
+class TestCommitShaNormalization(unittest.TestCase):
+    """
+    Validates [NORM-01] and [NORM-02]:
+    - [NORM-01]: GIVEN any full 40-character or variable-length Git commit SHA passed to resolve-ticket.sh,
+      WHEN resolution executes, THEN the engine normalizes the commit SHA to canonical 7-character
+      short format (sha[:7] or git rev-parse --short=7) across ticket frontmatter and session anchor records.
+    - [NORM-02]: GIVEN task-graph.md rendering, WHEN formatting the Verified Commit table column,
+      THEN all commit hashes are formatted uniformly as 7-character short SHAs, guaranteeing neat
+      column alignment without horizontal table stretching.
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="test_commit_sha_norm_")
+        self.test_dir = Path(self.temp_dir)
+        self.feature_slug = "test-feature"
+        self.feature_dir = self.test_dir / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _scaffold_feature(self) -> Path:
+        session_data = {
+            "feature": self.feature_slug,
+            "createdAt": "2026-11-14T08:00:00Z",
+            "activePhase": "implementation",
+            "executionMode": "manual",
+            "fixLoopCount": 0,
+            "reviewedCommits": [],
+        }
+        (self.feature_dir / "session.json").write_text(json.dumps(session_data, indent=2), encoding="utf-8")
+
+        exec_state_data = {
+            "activeTicket": "18",
+            "activeStage": "STAGE_5_COMMIT_AND_RESOLVE",
+            "stages": {
+                "1_worktree_and_seam": "COMPLETED",
+                "2_tdd_loop": "COMPLETED",
+                "3_adversarial_improvement": "COMPLETED",
+                "4_double_verification": "COMPLETED",
+                "5_commit_and_resolve": "IN_PROGRESS",
+            },
+        }
+        (self.feature_dir / "execution-state.json").write_text(json.dumps(exec_state_data, indent=2), encoding="utf-8")
+
+        ticket_content = (
+            "# 18: Standardize Commit SHA Normalization in resolve-ticket.sh and Task Graph\n\n"
+            "**Status:** in-progress\n"
+            "**Blocked by:** 17: Stop Hook Clearance & Reactive Auto-Chaining Spawner\n"
+            "**Context:** .scratch/implement-spawn/spec.md#L250-L315\n"
+            "**Seam:** scripts/internal/resolve_ticket.py#normalize_commit_sha\n"
+            "**Verification:** python3 -m unittest tests/test_implement_spawn.py -k \"test_commit_sha_normalization\"\n"
+            "**Guardrails:** Follow TDD Red-Green-Refactor, strict typing, zero Any, no internal mocking.\n"
+        )
+        (self.issues_dir / "18-standardize-commit-sha-normalization.md").write_text(ticket_content, encoding="utf-8")
+
+        task_graph_content = (
+            "# 🧭 Task Graph: Test Feature\n\n"
+            "### Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| [18](issues/18-standardize-commit-sha-normalization.md) | Standardize Commit SHA Normalization | None | 🟡 in-progress | - |\n\n"
+        )
+        (self.feature_dir / "task-graph.md").write_text(task_graph_content, encoding="utf-8")
+        return self.feature_dir
+
+    def test_commit_sha_normalization_unit_seam(self) -> None:
+        """
+        Tests public seam scripts/internal/resolve_ticket.py#normalize_commit_sha directly:
+        - 40-character commit SHA -> 7 characters
+        - Variable length (e.g. 10 chars, 8 chars) -> 7 characters
+        - Already 7-character SHA -> 7 characters
+        - Mixed casing -> lowercase
+        - Surrounding backticks, whitespace, 'commit:' prefix -> stripped & normalized
+        - Empty and '-' sentinel -> preserved
+        - Git ref resolution in repository
+        """
+        from scripts.internal.resolve_ticket import normalize_commit_sha
+
+        # 1. 40-character hex SHA
+        full_sha = "1f8452dba350638f5e685369c81aab94b79abd51"
+        self.assertEqual(normalize_commit_sha(full_sha), "1f8452d")
+
+        # 2. Variable-length SHAs
+        self.assertEqual(normalize_commit_sha("1f8452dba3"), "1f8452d")
+        self.assertEqual(normalize_commit_sha("1f8452db"), "1f8452d")
+
+        # 3. Exactly 7 characters
+        self.assertEqual(normalize_commit_sha("1f8452d"), "1f8452d")
+
+        # 4. Uppercase normalization
+        self.assertEqual(normalize_commit_sha("1F8452DBA350638F5E685369C81AAB94B79ABD51"), "1f8452d")
+
+        # 5. Surrounding formatting (backticks, whitespace, prefix)
+        self.assertEqual(normalize_commit_sha("  `1f8452dba350638f5e685369c81aab94b79abd51`  "), "1f8452d")
+        self.assertEqual(normalize_commit_sha("commit: 1f8452dba350638f5e685369c81aab94b79abd51"), "1f8452d")
+
+        # 6. Sentinel & empty values
+        self.assertEqual(normalize_commit_sha(""), "")
+        self.assertEqual(normalize_commit_sha("-"), "-")
+
+        # 7. Git HEAD resolution in current repo
+        head_norm = normalize_commit_sha("HEAD", repo_root=REPO_ROOT)
+        self.assertEqual(len(head_norm), 7)
+        self.assertTrue(all(c in "0123456789abcdef" for c in head_norm))
+
+    def test_commit_sha_normalization_norm_01_resolution(self) -> None:
+        """
+        [NORM-01]: GIVEN any full 40-character or variable-length Git commit SHA passed to resolve-ticket.sh,
+        WHEN resolution executes, THEN the engine normalizes the commit SHA to canonical 7-character
+        short format (sha[:7] or git rev-parse --short=7) across ticket frontmatter and session anchor records.
+        """
+        from scripts.internal.resolve_ticket import resolve_ticket_atomic
+
+        self._scaffold_feature()
+        full_sha = "ba8d7cc4200a368059749fb6b10cca316bef002f"
+
+        res = resolve_ticket_atomic(
+            ticket_ref="18",
+            commit_sha=full_sha,
+            root_dir=self.test_dir,
+        )
+
+        self.assertEqual(res.exit_code, 0)
+
+        # 1. Ticket frontmatter must contain canonical 7-character short SHA
+        ticket_file = self.issues_dir / "18-standardize-commit-sha-normalization.md"
+        ticket_text = ticket_file.read_text(encoding="utf-8")
+        self.assertIn("**Status:** resolved", ticket_text)
+        self.assertIn("**Verified Commit:** ba8d7cc", ticket_text)
+        self.assertNotIn("ba8d7cc4200a368059749fb6b10cca316bef002f", ticket_text)
+
+        # 2. Session anchor reviewedCommits must record canonical 7-character short SHA
+        session_file = self.feature_dir / "session.json"
+        session_data = json.loads(session_file.read_text(encoding="utf-8"))
+        reviewed_commits = session_data.get("reviewedCommits", [])
+        self.assertIn("ba8d7cc", reviewed_commits)
+        self.assertNotIn("ba8d7cc4200a368059749fb6b10cca316bef002f", reviewed_commits)
+        self.assertEqual(len(reviewed_commits[0]), 7)
+
+    def test_commit_sha_normalization_norm_02_task_graph_rendering(self) -> None:
+        """
+        [NORM-02]: GIVEN task-graph.md rendering, WHEN formatting the Verified Commit table column,
+        THEN all commit hashes are formatted uniformly as 7-character short SHAs, guaranteeing neat
+        column alignment without horizontal table stretching.
+        """
+        from scripts.internal.resolve_ticket import update_task_graph_progress
+        from scripts.internal.verify_integrity import ManifestValidator
+
+        self._scaffold_feature()
+
+        # 1. Update task graph via update_task_graph_progress with 40-character SHA
+        full_sha = "deadbeef1234567890abcdef1234567890abcdef"
+        tg_file = self.feature_dir / "task-graph.md"
+        update_task_graph_progress(
+            task_graph_path=tg_file,
+            ticket_ref="18",
+            new_status="✅ resolved",
+            commit_sha=full_sha,
+        )
+
+        tg_content = tg_file.read_text(encoding="utf-8")
+        self.assertIn("| deadbee |", tg_content, "Task graph status table row must format commit SHA as 7-char short format")
+        self.assertNotIn(full_sha, tg_content, "Full 40-char SHA must not stretch table column")
+
+        # 2. Render dashboard with ManifestValidator given tickets with various SHA formats
+        tickets_data: list[dict[str, Any]] = [
+            {
+                "id": "01",
+                "title": "Foundation CLI",
+                "status": "resolved",
+                "blockers": [],
+                "commit": "1f8452dba350638f5e685369c81aab94b79abd51",  # 40 chars
+            },
+            {
+                "id": "02",
+                "title": "Numeric Ingestion",
+                "status": "resolved",
+                "blockers": ["01"],
+                "commit": "959b9f0a12",  # 10 chars
+            },
+            {
+                "id": "03",
+                "title": "Quote Extraction",
+                "status": "resolved",
+                "blockers": ["02"],
+                "commit": "af6fd0e",  # 7 chars
+            },
+        ]
+
+        v = ManifestValidator()
+        rendered_dashboard = v.render_task_dashboard(
+            tickets=tickets_data,
+            active_frontier=[],
+            feature_slug=self.feature_slug,
+        )
+
+        # Assert all rendered commits are canonical 7 characters
+        self.assertIn("| 1f8452d |", rendered_dashboard)
+        self.assertIn("| 959b9f0 |", rendered_dashboard)
+        self.assertIn("| af6fd0e |", rendered_dashboard)
+        self.assertNotIn("1f8452dba350638f5e685369c81aab94b79abd51", rendered_dashboard)
+        self.assertNotIn("959b9f0a12", rendered_dashboard)
+
+    def test_commit_sha_normalization_cli(self) -> None:
+        """
+        Tests CLI entrypoint for resolve_ticket.py with a full 40-character SHA.
+        Verifies that exit code is 0 and on-disk files are normalized to 7-character short SHAs.
+        """
+        from scripts.internal.resolve_ticket import main as resolve_ticket_main
+
+        self._scaffold_feature()
+        full_sha = "49407f0cfb19356e1c78b6de96157ec409b24010"
+
+        exit_code = resolve_ticket_main([
+            "18",
+            full_sha,
+            "--root",
+            str(self.test_dir),
+        ])
+        self.assertEqual(exit_code, 0)
+
+        # Verify ticket file
+        ticket_text = (self.issues_dir / "18-standardize-commit-sha-normalization.md").read_text(encoding="utf-8")
+        self.assertIn("**Verified Commit:** 49407f0", ticket_text)
+        self.assertNotIn(full_sha, ticket_text)
+
+        # Verify task graph
+        tg_text = (self.feature_dir / "task-graph.md").read_text(encoding="utf-8")
+        self.assertIn("| 49407f0 |", tg_text)
+        self.assertNotIn(full_sha, tg_text)
+
+        # Verify session.json
+        session_data = json.loads((self.feature_dir / "session.json").read_text(encoding="utf-8"))
+        self.assertEqual(session_data.get("reviewedCommits"), ["49407f0"])
+
+
 if __name__ == "__main__":
     unittest.main()
 

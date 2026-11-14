@@ -136,6 +136,18 @@ main() {
         exit 1
     fi
 
+    # [NORM-01] Normalize commit SHA argument to canonical 7-character short format
+    if [[ $# -ge 2 ]]; then
+        local raw_commit="$2"
+        if [[ "$raw_commit" != -* && -n "$raw_commit" ]]; then
+            if command -v git >/dev/null 2>&1 && git rev-parse --short=7 "$raw_commit" >/dev/null 2>&1; then
+                FORWARD_ARGS[1]="$(git rev-parse --short=7 "$raw_commit")"
+            elif [[ ${#raw_commit} -gt 7 && "$raw_commit" =~ ^[0-9a-fA-F]+$ ]]; then
+                FORWARD_ARGS[1]="${raw_commit:0:7}"
+            fi
+        fi
+    fi
+
     exec python3 "${SCRIPT_DIR}/internal/resolve_ticket.py" "${FORWARD_ARGS[@]}"
 }
 

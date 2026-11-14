@@ -31,6 +31,7 @@ try:
         validate_task_graph_template_contract,
         DEFAULT_TASK_GRAPH_TEMPLATE,
         load_task_graph_template,
+        normalize_commit_sha,
     )
 except ImportError:
     try:
@@ -41,6 +42,7 @@ except ImportError:
             validate_task_graph_template_contract,
             DEFAULT_TASK_GRAPH_TEMPLATE,
             load_task_graph_template,
+            normalize_commit_sha,
         )
     except ImportError:
         ManifestValidator = None  # type: ignore[assignment]
@@ -48,6 +50,11 @@ except ImportError:
         validate_task_graph_template_contract = None  # type: ignore[assignment]
         DEFAULT_TASK_GRAPH_TEMPLATE = ""  # type: ignore[assignment]
         load_task_graph_template = None  # type: ignore[assignment]
+        def normalize_commit_sha(commit_sha: str, repo_root: Path | str | None = None) -> str:  # type: ignore[misc]
+            clean = str(commit_sha or "").strip().strip("` \t\r\n")
+            if clean.lower().startswith("commit:"):
+                clean = clean[7:].strip().strip("` \t\r\n")
+            return clean[:7].lower() if len(clean) >= 7 and clean != "-" else clean
         class FrontmatterParseError(Exception):  # type: ignore[no-redef]
             pass
 
@@ -522,7 +529,7 @@ def _record_verified_commit_in_anchor(
         if not anchor_file:
             return
 
-        clean_sha_val = clean_sha.strip()
+        clean_sha_val = normalize_commit_sha(clean_sha, repo_root=feature_dir)
         now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
         if not anchor_file.is_file():
@@ -538,11 +545,14 @@ def _record_verified_commit_in_anchor(
             return
 
         existing_anchor = _read_session_anchor_data(validator, feature_dir) or {}
-        existing_commits: list[str] = []
-        if isinstance(existing_anchor.get("reviewedCommits"), list):
-            existing_commits = [str(c).strip() for c in existing_anchor.get("reviewedCommits", [])]
+        raw_anchor_commits = [str(c).strip() for c in existing_anchor.get("reviewedCommits", []) if str(c).strip()] if isinstance(existing_anchor.get("reviewedCommits"), list) else []
+        existing_commits: list[str] = [
+            normalize_commit_sha(c, repo_root=feature_dir)
+            for c in raw_anchor_commits
+            if c
+        ]
 
-        needs_update = False
+        needs_update = raw_anchor_commits != existing_commits
         norm_sha = clean_sha_val.lower()
         existing_norms = [c.lower() for c in existing_commits]
         if norm_sha and norm_sha not in existing_norms:
@@ -6901,13 +6911,28 @@ def update_task_graph_progress(
                             cols[effective_status_idx] = f" {clean_new} "
 
                         if commit_sha and commit_col_idx is not None and len(cols) > commit_col_idx:
-                            clean_commit = re.sub(r"[\r\n|]", "", commit_sha).strip()
+                            clean_commit = normalize_commit_sha(re.sub(r"[\r\n|]", "", commit_sha).strip(), repo_root=path.parent)
                             cols[commit_col_idx] = f" {clean_commit} "
                         elif is_unclaim and commit_col_idx is not None and len(cols) > commit_col_idx:
                             cols[commit_col_idx] = " - "
+                        elif commit_col_idx is not None and len(cols) > commit_col_idx:
+                            curr_val = cols[commit_col_idx].strip()
+                            if curr_val and curr_val != "-":
+                                norm_val = normalize_commit_sha(curr_val, repo_root=path.parent)
+                                if norm_val != curr_val:
+                                    cols[commit_col_idx] = f" {norm_val} "
 
                         line = "|".join(cols)
                         table_updated = True
+                    else:
+                        if commit_col_idx is not None and len(cols) > commit_col_idx:
+                            raw_other = cols[commit_col_idx].strip()
+                            if raw_other and raw_other != "-":
+                                norm_other = normalize_commit_sha(raw_other, repo_root=path.parent)
+                                if norm_other != raw_other:
+                                    cols[commit_col_idx] = f" {norm_other} "
+                                    line = "|".join(cols)
+                                    table_updated = True
                 updated_lines.append(line)
                 continue
 
@@ -7715,6 +7740,7 @@ def resolve_ticket_atomic(
 
     m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", ticket_path.stem)
     canonical_id = f"{int(m.group(1)):02d}" if m else ticket_path.stem
+    norm_sha = normalize_commit_sha(clean_sha, repo_root=search_dir)
 
     issues_dir = ticket_path.parent
     feature_dir = issues_dir.parent if issues_dir.name == "issues" else issues_dir
@@ -7791,7 +7817,7 @@ def resolve_ticket_atomic(
 
     if is_commit_recorded:
         try:
-            validator.update_ticket_status(ticket_path, "resolved")
+            validator.update_ticket_status(ticket_path, "resolved", commit_sha=norm_sha)
         except (OSError, IOError) as exc:
             return handle_filesystem_io_error(
                 target_path=ticket_path,
@@ -7827,7 +7853,7 @@ def resolve_ticket_atomic(
                                     validator=validator,
                                     write_back=True,
                                     force_heal=True,
-                                )
+                                    )
                         except Exception:
                             pass
                         update_task_graph_progress(
@@ -7835,7 +7861,7 @@ def resolve_ticket_atomic(
                             canonical_id,
                             "✅ resolved",
                             dag_complete=dag_complete,
-                            commit_sha=clean_sha,
+                            commit_sha=norm_sha,
                             validator=validator,
                             raise_on_error=True,
                         )
@@ -7843,7 +7869,7 @@ def resolve_ticket_atomic(
             _record_verified_commit_in_anchor(
                 validator,
                 feature_dir,
-                clean_sha,
+                norm_sha,
                 active_phase="code-review" if dag_complete else None,
                 raise_on_error=True,
             )
@@ -7867,7 +7893,7 @@ def resolve_ticket_atomic(
             tg_cand_stream = next((c for c in task_graph_candidates if c.is_file()), feature_dir / "task-graph.md")
             idemp_msg = format_lean_progress_stream(
                 ticket_id=canonical_id,
-                commit_sha=clean_sha,
+                commit_sha=norm_sha,
                 task_graph_path=tg_cand_stream,
                 feature_dir=feature_dir,
                 validator=validator,
@@ -7882,13 +7908,13 @@ def resolve_ticket_atomic(
             )
             sep = "\n\n" if lean_summary else ""
             idemp_msg = (
-                f"ℹ️ Commit '{clean_sha}' for ticket '{canonical_id}' is already recorded in session anchor (already marked resolved).\n"
+                f"ℹ️ Commit '{norm_sha}' for ticket '{canonical_id}' is already recorded in session anchor (already marked resolved).\n"
                 f"Ticket resolution skipped (idempotent).{sep}{completion_extra}"
             )
         else:
             return_directive = "👉 Return to the Command Center (CC) session to report completion."
             idemp_msg = (
-                f"ℹ️ Commit '{clean_sha}' for ticket '{canonical_id}' is already recorded in session anchor (already marked resolved).\n"
+                f"ℹ️ Commit '{norm_sha}' for ticket '{canonical_id}' is already recorded in session anchor (already marked resolved).\n"
                 f"Ticket resolution skipped (idempotent).\n\n"
                 f"{return_directive}"
             )
@@ -7905,7 +7931,7 @@ def resolve_ticket_atomic(
         return ResolutionResult(0, idemp_msg, dispatched=False, suppressed=True)
 
     try:
-        validator.update_ticket_status(ticket_path, "resolved")
+        validator.update_ticket_status(ticket_path, "resolved", commit_sha=norm_sha)
     except (OSError, IOError) as exc:
         return handle_filesystem_io_error(
             target_path=ticket_path,
@@ -7949,7 +7975,7 @@ def resolve_ticket_atomic(
                         canonical_id,
                         "✅ resolved",
                         dag_complete=dag_complete,
-                        commit_sha=clean_sha,
+                        commit_sha=norm_sha,
                         validator=validator,
                         raise_on_error=True,
                     )
@@ -7958,7 +7984,7 @@ def resolve_ticket_atomic(
         _record_verified_commit_in_anchor(
             validator,
             feature_dir,
-            clean_sha,
+            norm_sha,
             active_phase="code-review" if dag_complete else None,
             raise_on_error=True,
         )
@@ -7985,7 +8011,7 @@ def resolve_ticket_atomic(
         tg_cand_stream = next((c for c in task_graph_candidates if c.is_file()), feature_dir / "task-graph.md")
         confirm_msg = format_lean_progress_stream(
             ticket_id=canonical_id,
-            commit_sha=clean_sha,
+            commit_sha=norm_sha,
             task_graph_path=tg_cand_stream,
             feature_dir=feature_dir,
             validator=validator,
@@ -8000,12 +8026,12 @@ def resolve_ticket_atomic(
         )
         sep = "\n\n" if lean_summary else ""
         confirm_msg = (
-            f"✅ Ticket '{canonical_id}' marked resolved on disk (commit: '{clean_sha}').{sep}{completion_extra}"
+            f"✅ Ticket '{canonical_id}' marked resolved on disk (commit: '{norm_sha}').{sep}{completion_extra}"
         )
     else:
         return_directive = "👉 Return to the Command Center (CC) session to report completion."
         confirm_msg = (
-            f"✅ Ticket '{canonical_id}' marked resolved on disk (commit: '{clean_sha}').\n\n"
+            f"✅ Ticket '{canonical_id}' marked resolved on disk (commit: '{norm_sha}').\n\n"
             f"{return_directive}"
         )
     _mark_execution_state_completed(state_dir)
@@ -8388,15 +8414,16 @@ def verify_commit_and_reconcile(
 
     if needs_repair:
         orig_status = curr_status
+        verified_sha_norm = normalize_commit_sha(verified_sha, repo_root=git_root or target_repo)
         try:
-            validator.update_ticket_status(ticket_path, "resolved")
+            validator.update_ticket_status(ticket_path, "resolved", commit_sha=verified_sha_norm)
         except OSError as exc:
             diag_msg = (
                 f"🚨 [ERR-RECON-03] IO_WRITE_ERROR: Filesystem write failure updating ticket frontmatter at '{ticket_path}'.\n"
                 f"System Error: {exc}\n"
-                f"Preserved Git Commit: '{verified_sha}'\n"
+                f"Preserved Git Commit: '{verified_sha_norm}'\n"
                 f"Ticket ID: '{canonical_id}'\n\n"
-                f"Actionable Recovery Instructions: verify write permissions and retry ./scripts/resolve-ticket.sh {canonical_id} {verified_sha}"
+                f"Actionable Recovery Instructions: verify write permissions and retry ./scripts/resolve-ticket.sh {canonical_id} {verified_sha_norm}"
             )
             return ReconciliationResult(1, diag_msg, ticket_id=canonical_id, is_rejected=True)
 
@@ -8412,7 +8439,7 @@ def verify_commit_and_reconcile(
                         canonical_id,
                         "✅ resolved",
                         dag_complete=dag_complete,
-                        commit_sha=verified_sha,
+                        commit_sha=verified_sha_norm,
                         validator=validator,
                     )
                     if not tg_res.ok:
@@ -8428,7 +8455,7 @@ def verify_commit_and_reconcile(
         _record_verified_commit_in_anchor(
             validator,
             feature_dir,
-            verified_sha,
+            verified_sha_norm,
             active_phase="code-review" if dag_complete else None,
         )
 
