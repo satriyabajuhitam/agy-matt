@@ -430,10 +430,40 @@ def _referenced_local_paths_exist(repo_dir: Path, command: str) -> bool:
     return True
 
 
+def _has_dirty_source_files(repo_dir: Path) -> bool:
+    """Check if repository has uncommitted modifications to source files outside .scratch/."""
+    try:
+        proc = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if proc.returncode != 0:
+            return True
+        for line in proc.stdout.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            parts = line.split(maxsplit=1)
+            if len(parts) < 2:
+                continue
+            path_str = parts[1].split("->")[-1].strip().strip('"')
+            if not path_str.startswith(".scratch/") and path_str != ".scratch":
+                return True
+        return False
+    except Exception:
+        return True
+
+
 def _discover_active_ticket_verification(repo_dir: Path) -> Optional[str]:
     """Locate an active in-progress ticket under .scratch/ and return its Verification: command."""
     scratch_dir = repo_dir / ".scratch"
     if not scratch_dir.is_dir():
+        return None
+
+    if not _has_dirty_source_files(repo_dir):
         return None
 
     # Priority 1: Check execution-state.json and spawn disarm tokens in active feature directories
@@ -1112,6 +1142,19 @@ def run_adaptive_gate(
             disarm_token = feat_dir / ".spawn_disarm"
             if disarm_token.is_file():
                 return {}
+
+            # [DISARM-03]: Command Center conversation anchor disarms quality gate for Command Center tab
+            session_file = feat_dir / "session.json"
+            if session_file.is_file():
+                try:
+                    s_data = json.loads(session_file.read_text(encoding="utf-8"))
+                    if isinstance(s_data, dict):
+                        cc_conv_id = str(s_data.get("commandCenterConvId", "")).strip()
+                        hook_conv_id = str(payload.get("conversationId", "")).strip()
+                        if cc_conv_id and hook_conv_id and cc_conv_id == hook_conv_id:
+                            return {}
+                except (OSError, json.JSONDecodeError):
+                    pass
 
             sf = feat_dir / "execution-state.json"
             if sf.is_file():

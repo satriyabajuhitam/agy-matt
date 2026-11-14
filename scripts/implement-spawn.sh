@@ -55,6 +55,8 @@ Options:
   --force                     Override safe concurrency threshold (>5 tabs)
   --unclaim, --reset <ticket> Release ticket claim (reset to ready-for-agent)
   --auto                      Enable autonomous reactive auto-chaining to spawn the next unblocked ticket upon completion signal
+  --watch                     Run filesystem background watcher to detect worker completion signals and wake Command Center
+  --timeout <sec>             Watcher timeout in seconds (default: 600)
   --signal <msg>              Handle inbound reactive completion signal (e.g. 'DONE:16 commit=...')
   --model <name>              LLM model for worker tabs (default: flash or AGY_WORKER_MODEL)
   --root <path>               Workspace or repository root directory (discovered: ${REPO_ROOT})

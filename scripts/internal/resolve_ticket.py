@@ -599,15 +599,46 @@ def _record_verified_commit_in_anchor(
             raise
 
 
-def _mark_execution_state_completed(state_dir: Path) -> None:
+def _mark_execution_state_completed(state_dir: Path, resolved_ticket: str | None = None) -> None:
     """
     [RUN-02] Marks 5_commit_and_resolve: COMPLETED in execution-state.json
     and preserves the completed execution record for auditability.
+    Preserves .spawn_disarm if other spawned tickets remain in-flight or in-progress.
     """
     try:
         disarm_file = state_dir / ".spawn_disarm"
         if disarm_file.is_file():
-            disarm_file.unlink(missing_ok=True)
+            should_remove = True
+            try:
+                disarm_data = json.loads(disarm_file.read_text(encoding="utf-8"))
+                if isinstance(disarm_data, dict):
+                    spawned = disarm_data.get("spawnedTickets", [])
+                    if isinstance(spawned, list) and resolved_ticket:
+                        clean_res = str(resolved_ticket).strip().lstrip("0") or "0"
+                        updated_spawned = [
+                            t for t in spawned
+                            if (str(t).strip().lstrip("0") or "0") != clean_res
+                        ]
+                        if updated_spawned:
+                            disarm_data["spawnedTickets"] = updated_spawned
+                            _atomic_write_file(disarm_file, json.dumps(disarm_data, indent=2) + "\n", raise_on_error=False)
+                            should_remove = False
+            except Exception:
+                pass
+
+            if should_remove:
+                issues_dir = state_dir / "issues"
+                if issues_dir.is_dir():
+                    for tf in issues_dir.glob("*.md"):
+                        try:
+                            if re.search(r"(?i)\*\*Status:\*\*\s*in-progress\b", tf.read_text(encoding="utf-8")):
+                                should_remove = False
+                                break
+                        except Exception:
+                            pass
+
+            if should_remove:
+                disarm_file.unlink(missing_ok=True)
     except OSError:
         pass
 
@@ -6357,6 +6388,24 @@ def _validate_ticket_concurrency(
         existing_status = ""
 
     if v._is_status_in_progress(existing_status):
+        # [CLAIM-AUTH-01]: Check if claimed legitimately by Command Center spawner via token
+        feat_dir_cand = ticket_path.parent.parent if ticket_path.parent.name == "issues" else ticket_path.parent
+        spawn_token = feat_dir_cand / f".spawn_claim_{canonical_id}"
+        if spawn_token.is_file():
+            try:
+                spawn_token.unlink(missing_ok=True)
+            except OSError:
+                pass
+            diagnostic = f"✅ Ticket '{canonical_id}' claimed by Command Center tab spawner. Worker execution authorized."
+            return TicketConcurrencyResult(
+                True,
+                diagnostic=diagnostic,
+                ticket_id=canonical_id,
+                status=existing_status,
+                ticket_path=ticket_path,
+                is_conflict=False,
+            )
+
         diagnostic = (
             f"⚠️ [ERR-EXCL-03] Concurrency Advisory: Ticket '{canonical_id}' is already 'in-progress' "
             f"(claimed by another session). Worker execution rejected. "
@@ -7925,7 +7974,7 @@ def resolve_ticket_atomic(
                 f"Ticket resolution skipped (idempotent).\n\n"
                 f"{return_directive}"
             )
-        _mark_execution_state_completed(state_dir)
+        _mark_execution_state_completed(state_dir, resolved_ticket=canonical_id)
         try:
             generate_signal_token(
                 feature_dir=feature_dir,
@@ -8467,7 +8516,7 @@ def verify_commit_and_reconcile(
         )
 
         state_dir = feature_dir if (feature_dir / "execution-state.json").is_file() else issues_dir
-        _mark_execution_state_completed(state_dir)
+        _mark_execution_state_completed(state_dir, resolved_ticket=canonical_id)
         reconciled = True
     else:
         dag_complete = is_dag_completed(issues_dir, validator=validator)

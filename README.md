@@ -1,7 +1,7 @@
 # agy-matt: Matt Pocock Engineering Plugin for Google Antigravity
 
 [![Antigravity Plugin](https://img.shields.io/badge/Antigravity-Plugin-4285F4?logo=google&logoColor=white)](./plugin.json)
-[![Skills Suite](https://img.shields.io/badge/Skills-25%2F25%20(100%25)-success)](#the-25-engineering-skills)
+[![Skills Suite](https://img.shields.io/badge/Skills-26%2F26%20(100%25)-success)](#the-26-engineering-skills)
 [![TypeScript Rigor](https://img.shields.io/badge/TypeScript-Strict%20%2F%20Zero%20Any-blue?logo=typescript)](./rules/typescript-standards.md)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(Python%203%20%2B%20Bash)-brightgreen)](#-zero-dependencies--reliability)
 [![Integrity Tests](https://img.shields.io/badge/Tests-463%20Passing%20%2F%20100%25-success)](#-zero-dependencies--reliability)
@@ -36,7 +36,9 @@ flowchart LR
 
     subgraph Implementation ["3. Autonomous Implementation"]
         TT --> IS["/implement-spec<br/>(Worktree Swarms)"]
-        TT --> I["/implement<br/>(Single TDD Slice)"]
+        TT --> ISP["/implement-spawn<br/>(Command Center Tabs)"]
+        ISP --> I["/implement<br/>(Single TDD Slice)"]
+        TT --> I
     end
 
     subgraph Verification ["4. Review & Release"]
@@ -125,9 +127,9 @@ git rm -f .agents/plugins/agy-matt
 
 ---
 
-## The 25 Engineering Skills
+## The 26 Engineering Skills
 
-The suite provides 25 focused engineering skills across 6 categories:
+The suite provides 26 focused engineering skills across 6 categories:
 
 ### 🚀 1. Getting Started (2 Skills)
 - **[`setup-matt-pocock-skills`](./skills/setup-matt-pocock-skills/)**: Configure issue trackers (`gh`, `glab`, or local markdown), triage labels, and project documentation layout.
@@ -148,13 +150,14 @@ Explore foggy problems and validate concepts before building:
 - **[`prototype`](./skills/prototype/)**: Build quick throwaway spikes (interactive HTML demos or UI variant switchers) to settle technical questions empirically.
 - **[`research`](./skills/research/)**: Background fact-finding agent investigating primary documentation and capturing cited technical notes.
 
-### ⚙️ 4. Engineering (8 Skills)
+### ⚙️ 4. Engineering (9 Skills)
 Specialized engineering utilities and automation:
 - **[`improve-codebase-architecture`](./skills/improve-codebase-architecture/)**: Scan the codebase to identify opportunities for deeper module design and generate Before/After visual reports.
 - **[`diagnosing-bugs`](./skills/diagnosing-bugs/)**: Systematic debugging workflow with deterministic reproduction commands and targeted diagnostic probes.
 - **[`triage`](./skills/triage/)**: Triage inbound issues and pull requests, verify claims, check for duplicates, and generate actionable briefs.
 - **[`wizard`](./skills/wizard/)**: Interactive script generator for manual tasks (cloud setup, credential configuration, environment variables).
 - **[`implement-spec`](./skills/implement-spec/)**: Multi-ticket orchestrator running parallel worker agents in isolated Git worktrees (`Workspace: "share"`).
+- **[`implement-spawn`](./skills/implement-spawn/)**: Programmatic one-way tab spawner and ticket orchestration engine for the Command Center. Automates fresh conversation tab creation via `agentapi new-conversation`, enforces pre-flight reconcile, atomic claim tokens, and filesystem background watcher (`--watch`) for reactive auto-chaining.
 - **[`codemod`](./skills/codemod/)**: Fast TypeScript AST transformer with automated safety rollback on compiler errors.
 - **[`scenario`](./skills/scenario/)**: Generate type-safe test fixtures and state seeders directly from domain models.
 - **[`security-audit`](./skills/security-audit/)**: Pre-release security auditor checking code diffs against 5 full-stack threat vectors (IDOR, authorization, input validation, mass assignment, secret leaks).
