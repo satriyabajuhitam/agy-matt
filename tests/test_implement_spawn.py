@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -3558,6 +3559,33 @@ class TestTaskGraphRecoveryAndTermProtocol(unittest.TestCase):
         exec_state = json.loads((self.feature_dir / "execution-state.json").read_text(encoding="utf-8"))
         self.assertTrue(exec_state.get("commandCenterStandby"))
         self.assertEqual(exec_state.get("activeStage"), "SPAWNED_STANDBY")
+
+    def test_command_center_conversation_id_anchor_persistence(self) -> None:
+        """
+        [ANCH-SPAWN-01]: Persists Command Center conversation anchor from ANTIGRAVITY_CONVERSATION_ID
+        into execution-state.json and session.json so resolve-ticket.sh pending signal tokens
+        reliably dispatch Stop hook signals back to Command Center.
+        """
+        res06 = SpawnTabResult(
+            success=True,
+            ticket_id="06",
+            conversation_id="11111111-2222-3333-4444-000000000006",
+            title="Diagnostics & Seam Isolation",
+        )
+        self._create_ticket("06-diagnostics.md", "06", "Diagnostics & Seam Isolation", status="in-progress")
+        self._create_task_graph([("06", "Diagnostics & Seam Isolation", "in-progress", "-")])
+        sess_file = self.feature_dir / "session.json"
+        sess_file.write_text(json.dumps({"feature": "feat-anchor", "activePhase": "implementation"}, indent=2) + "\n", encoding="utf-8")
+
+        with patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "conv-cc-test-anchor-888"}):
+            result = finalize_spawning_turn([res06], root_dir=self.temp_dir)
+            self.assertTrue(result.success)
+
+            exec_state = json.loads((self.feature_dir / "execution-state.json").read_text(encoding="utf-8"))
+            self.assertEqual(exec_state.get("commandCenterConvId"), "conv-cc-test-anchor-888")
+
+            sess_data = json.loads(sess_file.read_text(encoding="utf-8"))
+            self.assertEqual(sess_data.get("commandCenterConvId"), "conv-cc-test-anchor-888")
 
     def test_task_graph_recovery_partial_spawn_with_recovery(self) -> None:
         """

@@ -2758,6 +2758,13 @@ def finalize_spawning_turn(
 
     # [DISARM-02]: Record Command Center standby disarm state and token so Stop hook does not block turn conclusion
     if resolved_feature and succeeded:
+        cc_conv_id = (
+            os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+            or os.environ.get("COMMAND_CENTER_CONV_ID")
+            or os.environ.get("COMMAND_CENTER_CONVERSATION_ID")
+            or os.environ.get("ANTIGRAVITY_COMMAND_CENTER_CONV_ID")
+            or ""
+        ).strip()
         exec_state_path = resolved_feature / "execution-state.json"
         state_payload: dict[str, Any] = {
             "activeStage": "SPAWNED_STANDBY",
@@ -2765,6 +2772,9 @@ def finalize_spawning_turn(
             "spawnedTickets": [s.ticket_id for s in succeeded],
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
+        if cc_conv_id:
+            state_payload["commandCenterConvId"] = cc_conv_id
+
         if exec_state_path.is_file():
             try:
                 existing_state = json.loads(exec_state_path.read_text(encoding="utf-8"))
@@ -2777,6 +2787,17 @@ def finalize_spawning_turn(
             exec_state_path.write_text(json.dumps(state_payload, indent=2) + "\n", encoding="utf-8")
         except OSError:
             pass
+
+        if cc_conv_id:
+            session_file = resolved_feature / "session.json"
+            if session_file.is_file():
+                try:
+                    s_data = json.loads(session_file.read_text(encoding="utf-8"))
+                    if isinstance(s_data, dict):
+                        s_data["commandCenterConvId"] = cc_conv_id
+                        session_file.write_text(json.dumps(s_data, indent=2) + "\n", encoding="utf-8")
+                except Exception:
+                    pass
 
         try:
             disarm_file = resolved_feature / ".spawn_disarm"
@@ -3398,6 +3419,36 @@ def implement_spawn_entrypoint(
         return SpawnExitStatus(code, message="Argument parsing halted.")
 
     root_path = Path(args.root).resolve() if args.root else discovered_root
+
+    # [ANCH-SPAWN-01]: Persist Command Center conversation anchor if present in environment
+    cc_conv_id = (
+        active_env.get("ANTIGRAVITY_CONVERSATION_ID")
+        or active_env.get("COMMAND_CENTER_CONV_ID")
+        or active_env.get("COMMAND_CENTER_CONVERSATION_ID")
+        or active_env.get("ANTIGRAVITY_COMMAND_CENTER_CONV_ID")
+        or ""
+    ).strip()
+    if cc_conv_id:
+        feat_dir_init = find_feature_dir(root_path)
+        if feat_dir_init:
+            sess_f = feat_dir_init / "session.json"
+            if sess_f.is_file():
+                try:
+                    s_data = json.loads(sess_f.read_text(encoding="utf-8"))
+                    if isinstance(s_data, dict) and s_data.get("commandCenterConvId") != cc_conv_id:
+                        s_data["commandCenterConvId"] = cc_conv_id
+                        sess_f.write_text(json.dumps(s_data, indent=2) + "\n", encoding="utf-8")
+                except Exception:
+                    pass
+            st_f = feat_dir_init / "execution-state.json"
+            if st_f.is_file():
+                try:
+                    st_data = json.loads(st_f.read_text(encoding="utf-8"))
+                    if isinstance(st_data, dict) and st_data.get("commandCenterConvId") != cc_conv_id:
+                        st_data["commandCenterConvId"] = cc_conv_id
+                        st_f.write_text(json.dumps(st_data, indent=2) + "\n", encoding="utf-8")
+                except Exception:
+                    pass
 
     # [EDGE-SPAWN-01]: Resolve worker model tier following CLI override > env var > default
     try:
