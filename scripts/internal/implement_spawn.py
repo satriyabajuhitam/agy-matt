@@ -2078,9 +2078,38 @@ def spawn_conversation_tab(
         else:
             title_val = f"Tiket-{ticket_id}"
 
+    active_env = dict(os.environ) if env is None else dict(env)
+
     active_exec = executable
     if active_exec is None:
-        active_exec = os.environ.get("AGENTAPI_PATH") or os.environ.get("AGENTAPI_BIN") or "agentapi"
+        active_exec = active_env.get("AGENTAPI_PATH") or active_env.get("AGENTAPI_BIN") or "agentapi"
+
+    # [TEST-ISO-01]: Environment safeguard for test isolation.
+    # Prevent executing live host agentapi binary when AGY_SPAWN_TABS=0 or when in AGY_TEST_MODE=1
+    # without an explicit mock executable or AGENTAPI_BIN.
+    is_live_host_agentapi = (
+        executable is None
+        and not active_env.get("AGENTAPI_PATH")
+        and not active_env.get("AGENTAPI_BIN")
+    )
+    if active_env.get("AGY_SPAWN_TABS") == "0" or (active_env.get("AGY_TEST_MODE") == "1" and is_live_host_agentapi):
+        fallback_block = f"````bash\n{prompt_val}\n````"
+        diag_reason = (
+            "AGY_SPAWN_TABS=0 environment safeguard active"
+            if active_env.get("AGY_SPAWN_TABS") == "0"
+            else "AGY_TEST_MODE=1 safeguard active without mock AGENTAPI_BIN"
+        )
+        return SpawnTabResult(
+            success=False,
+            ticket_id=ticket_id,
+            conversation_id=None,
+            fallback_command=fallback_block,
+            prompt=prompt_val,
+            model=resolved_model,
+            title=title_val,
+            diagnostic=f"Tab spawning skipped: {diag_reason}.\n{fallback_block}",
+            rolled_back=[],
+        )
 
     if isinstance(active_exec, (list, tuple)):
         cmd: list[str] = list(active_exec) + [
@@ -2104,8 +2133,6 @@ def spawn_conversation_tab(
             f"--model={resolved_model}",
             prompt_val,
         ]
-
-    active_env = dict(os.environ) if env is None else dict(env)
 
     try:
         # [SPAWN-03]: Enforce One-Way Tab Spawning Contract (ADR 0049) before dispatching agentapi
@@ -3147,8 +3174,20 @@ def handle_reactive_signal(
     spawned_ticket: str | None = None
     spawned_conv_id: str | None = None
 
+    active_env = dict(os.environ)
+
     if auto:
-        if unblocked_frontier:
+        is_live_host_agentapi = (
+            executable is None
+            and not active_env.get("AGENTAPI_PATH")
+            and not active_env.get("AGENTAPI_BIN")
+        )
+        should_auto_spawn = (
+            active_env.get("AGY_SPAWN_TABS") != "0"
+            and not (active_env.get("AGY_TEST_MODE") == "1" and is_live_host_agentapi)
+        )
+
+        if should_auto_spawn and unblocked_frontier:
             next_ticket = unblocked_frontier[0]
             claim_res = claim_tickets_atomic(targets=[next_ticket], root_dir=resolved_root)
             if claim_res.success:
@@ -3163,6 +3202,7 @@ def handle_reactive_signal(
                     root_dir=resolved_root,
                     feature_dir=resolved_feature,
                     executable=executable,
+                    env=active_env,
                 )
                 if spawn_res.success:
                     spawned_ticket = next_ticket
@@ -3187,6 +3227,12 @@ def handle_reactive_signal(
                     f"Reactive signal processed for ticket {canonical_id}. "
                     f"Failed to claim next ticket {next_ticket}: {claim_res.diagnostic}"
                 )
+        elif not should_auto_spawn and unblocked_frontier:
+            diag = (
+                f"Reactive signal received for ticket {canonical_id} (commit {commit_sha[:7] if len(commit_sha) >= 7 else commit_sha}). "
+                f"Task graph updated to ✅ resolved. "
+                f"Autonomous tab spawning suppressed via environment safeguard."
+            )
         else:
             diag = (
                 f"Reactive signal received for ticket {canonical_id} (commit {commit_sha[:7] if len(commit_sha) >= 7 else commit_sha}). "
@@ -3286,6 +3332,7 @@ def implement_spawn_entrypoint(
     *,
     executable: str | Sequence[str] | None = None,
     spawn_tabs: bool | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> SpawnExitStatus:
     """
     Primary execution seam and entrypoint for implement-spawn.
@@ -3293,6 +3340,13 @@ def implement_spawn_entrypoint(
     """
     discovered_root = root_dir or find_workspace_root()
     parser = build_parser(discovered_root)
+
+    active_env = dict(os.environ) if env is None else dict(env)
+    is_live_host_agentapi = (
+        executable is None
+        and not active_env.get("AGENTAPI_PATH")
+        and not active_env.get("AGENTAPI_BIN")
+    )
 
     if argv is None:
         argv = sys.argv[1:]
@@ -3474,12 +3528,21 @@ def implement_spawn_entrypoint(
                 target_tickets = claim_res.claimed_tickets
 
             should_spawn = False
-            if spawn_tabs is True:
+            if active_env.get("AGY_SPAWN_TABS") == "0":
+                should_spawn = False
+            elif active_env.get("AGY_SPAWN_TABS") == "1":
+                should_spawn = True
+            elif active_env.get("AGY_TEST_MODE") == "1":
+                if not is_live_host_agentapi:
+                    should_spawn = (spawn_tabs is not False)
+                else:
+                    should_spawn = False
+            elif spawn_tabs is True:
                 should_spawn = True
             elif spawn_tabs is False:
                 should_spawn = False
             else:
-                if executable is not None or os.environ.get("AGY_SPAWN_TABS") == "1":
+                if not is_live_host_agentapi:
                     should_spawn = True
 
             if should_spawn:
@@ -3492,6 +3555,7 @@ def implement_spawn_entrypoint(
                         root_dir=root_path,
                         feature_dir=feature_dir,
                         executable=executable,
+                        env=active_env,
                     )
                     if not spawn_res.success:
                         return SpawnExitStatus(
@@ -3530,6 +3594,7 @@ def implement_spawn_entrypoint(
                             root_dir=root_path,
                             feature_dir=feature_dir,
                             executable=executable,
+                            env=active_env,
                         )
                         if spawn_res.success:
                             succeeded_results.append(spawn_res)

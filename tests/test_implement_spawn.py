@@ -59,6 +59,24 @@ from scripts.internal.implement_spawn import (
 )
 
 
+_SAVED_TEST_MODE = os.environ.get("AGY_TEST_MODE")
+
+
+def setUpModule() -> None:
+    """
+    [TEST-ISO-01]: Activate test mode safeguard across the entire test suite
+    to prevent unintentional live agentapi invocation.
+    """
+    os.environ["AGY_TEST_MODE"] = "1"
+
+
+def tearDownModule() -> None:
+    if _SAVED_TEST_MODE is None:
+        os.environ.pop("AGY_TEST_MODE", None)
+    else:
+        os.environ["AGY_TEST_MODE"] = _SAVED_TEST_MODE
+
+
 class TestImplementSpawnScaffolding(unittest.TestCase):
     """
     Validates [FOUNDATION-01] and [FOUNDATION-02] CLI scaffolding and entrypoint contracts.
@@ -104,6 +122,7 @@ class TestImplementSpawnScaffolding(unittest.TestCase):
             text=True,
             timeout=5.0,
             cwd=str(REPO_ROOT),
+            env={**os.environ, "AGY_SPAWN_TABS": "0"},
         )
         self.assertEqual(proc.returncode, 0, f"Expected 0, stderr: {proc.stderr}")
         self.assertIn("Usage: ./scripts/implement-spawn.sh", proc.stdout)
@@ -146,6 +165,7 @@ class TestImplementSpawnScaffolding(unittest.TestCase):
             text=True,
             timeout=5.0,
             cwd=str(REPO_ROOT),
+            env={**os.environ, "AGY_SPAWN_TABS": "0"},
         )
         self.assertEqual(proc.returncode, 0, f"Expected 0, stderr: {proc.stderr}")
         self.assertIn("implement-spawn initialized", proc.stdout)
@@ -329,6 +349,7 @@ class TestQuoteModeAndMalformedErrors(unittest.TestCase):
             text=True,
             timeout=5.0,
             cwd=str(REPO_ROOT),
+            env={**os.environ, "AGY_SPAWN_TABS": "0"},
         )
         self.assertEqual(proc_err.returncode, 1)
         self.assertIn("🛑 [ERR-PARSE-EMPTY] Unable to resolve target ticket from prompt", proc_err.stderr)
@@ -345,6 +366,7 @@ class TestQuoteModeAndMalformedErrors(unittest.TestCase):
             text=True,
             timeout=5.0,
             cwd=str(REPO_ROOT),
+            env={**os.environ, "AGY_SPAWN_TABS": "0"},
         )
         self.assertEqual(proc_ok.returncode, 0)
         self.assertIn("implement-spawn initialized", proc_ok.stdout)
@@ -492,20 +514,61 @@ class TestFrontierDiscoveryAndReconcile(unittest.TestCase):
 
     def test_frontier_discovery_and_reconcile_cli_wrapper(self) -> None:
         """
-        [ING-03]: Validates CLI scripts/implement-spawn.sh --frontier executes cleanly.
+        [ING-03] & [TEST-ISO-01]: Validates CLI scripts/implement-spawn.sh --frontier executes cleanly
+        under environment isolation without invoking live host agentapi.
         """
         self._create_ticket("01-core.md", "01", "Core Architecture", "resolved", "None")
-        self._create_ticket("02-auth.md", "02", "Auth Service", "ready-for-agent", "01")
+        t02 = self._create_ticket("02-auth.md", "02", "Auth Service", "ready-for-agent", "01")
 
+        # 1. Verification with AGY_SPAWN_TABS=0 safeguard
         proc = subprocess.run(
             [str(self.script_path), "--frontier", f"--root={self.temp_dir}"],
             capture_output=True,
             text=True,
             timeout=10.0,
             cwd=str(REPO_ROOT),
+            env={**os.environ, "AGY_SPAWN_TABS": "0"},
         )
         self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
         self.assertIn("02", proc.stdout)
+
+        # 2. Verification with mock AGENTAPI_BIN runner
+        mock_script = Path(self.temp_dir) / "mock_agentapi.py"
+        mock_log = Path(self.temp_dir) / "mock_agentapi.log"
+        mock_code = (
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            f"log_file = r'{mock_log}'\n"
+            "with open(log_file, 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(sys.argv) + '\\n')\n"
+            "res = {'response': {'newConversation': {'conversationId': 'mock-conv-frontier-02'}}}\n"
+            "sys.stdout.write(json.dumps(res) + '\\n')\n"
+            "sys.exit(0)\n"
+        )
+        mock_script.write_text(mock_code, encoding="utf-8")
+        mock_script.chmod(0o755)
+
+        # Reset ticket 02 back to ready-for-agent for mock test
+        t02.write_text(
+            "# 02: Auth Service\n\n**Status:** ready-for-agent\n**Blocked by:** 01\n**Context:** docs/spec.md\n**Seam:** src/02.py\n**Verification:** true\n\nDescription for ticket 02.\n",
+            encoding="utf-8",
+        )
+
+        proc_mock = subprocess.run(
+            [str(self.script_path), "--frontier", f"--root={self.temp_dir}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+            cwd=str(REPO_ROOT),
+            env={
+                **os.environ,
+                "AGENTAPI_BIN": f"{sys.executable} {mock_script}",
+                "AGY_SPAWN_TABS": "1",
+            },
+        )
+        self.assertEqual(proc_mock.returncode, 0, f"STDERR: {proc_mock.stderr}\nSTDOUT: {proc_mock.stdout}")
+        self.assertIn("02", proc_mock.stdout)
+        self.assertTrue(mock_log.exists())
 
 
 class TestBlockerValidationAndCircularGuard(unittest.TestCase):
@@ -617,6 +680,7 @@ class TestBlockerValidationAndCircularGuard(unittest.TestCase):
             text=True,
             timeout=5.0,
             cwd=str(REPO_ROOT),
+            env={**os.environ, "AGY_SPAWN_TABS": "0"},
         )
         self.assertEqual(proc.returncode, 1)
         self.assertIn("🛑 [ERR-DAG-CYCLE] Circular blocker dependency detected", proc.stderr)
@@ -704,6 +768,7 @@ class TestBlockerValidationAndCircularGuard(unittest.TestCase):
             text=True,
             timeout=5.0,
             cwd=str(REPO_ROOT),
+            env={**os.environ, "AGY_SPAWN_TABS": "0"},
         )
         self.assertEqual(proc.returncode, 1)
         self.assertIn("🛑 [ERR-DAG-CYCLE]", proc.stderr)
@@ -844,6 +909,7 @@ class TestInProgressAndBlockedRejections(unittest.TestCase):
             text=True,
             timeout=5.0,
             cwd=str(REPO_ROOT),
+            env={**os.environ, "AGY_SPAWN_TABS": "0"},
         )
         self.assertEqual(proc.returncode, 1)
         self.assertIn("⚠️ Ticket is already in-progress/resolved", proc.stderr)
@@ -881,6 +947,7 @@ class TestInProgressAndBlockedRejections(unittest.TestCase):
             text=True,
             timeout=5.0,
             cwd=str(REPO_ROOT),
+            env={**os.environ, "AGY_SPAWN_TABS": "0"},
         )
         self.assertEqual(proc.returncode, 1)
         self.assertIn("⚠️ Ticket is already in-progress/resolved", proc.stderr)
@@ -920,6 +987,7 @@ class TestInProgressAndBlockedRejections(unittest.TestCase):
             text=True,
             timeout=5.0,
             cwd=str(REPO_ROOT),
+            env={**os.environ, "AGY_SPAWN_TABS": "0"},
         )
         self.assertEqual(proc.returncode, 1)
         self.assertIn("🛑 [ERR-TICKET-BLOCKED] Ticket is blocked by unresolved ticket(s)", proc.stderr)
@@ -1110,6 +1178,7 @@ class TestAtomicTicketClaiming(unittest.TestCase):
             text=True,
             timeout=5.0,
             cwd=str(REPO_ROOT),
+            env={**os.environ, "AGY_SPAWN_TABS": "0"},
         )
         self.assertEqual(proc.returncode, 1)
         self.assertIn("🛑 [ERR-CLAIM-FAILED] Ticket file missing or unparseable", proc.stderr)
@@ -4456,7 +4525,7 @@ class TestCommitShaNormalization(unittest.TestCase):
         self.assertNotIn(full_sha, tg_content, "Full 40-char SHA must not stretch table column")
 
         # 2. Render dashboard with ManifestValidator given tickets with various SHA formats
-        tickets_data: list[dict[str, Any]] = [
+        tickets_data: list[dict[Any, Any] | Path | str] = [
             {
                 "id": "01",
                 "title": "Foundation CLI",
@@ -4525,6 +4594,130 @@ class TestCommitShaNormalization(unittest.TestCase):
         # Verify session.json
         session_data = json.loads((self.feature_dir / "session.json").read_text(encoding="utf-8"))
         self.assertEqual(session_data.get("reviewedCommits"), ["49407f0"])
+
+
+class TestCliTestIsolationAndAgentApiBoundary(unittest.TestCase):
+    """
+    Ticket 19: CLI Test Isolation & External AgentAPI Boundary Mocking.
+    Validates [TEST-ISO-01] and [TEST-ISO-02].
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="implement_spawn_test_iso_")
+        self.feature_dir = Path(self.temp_dir) / ".scratch" / "test-feature"
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.script_path = REPO_ROOT / "scripts" / "implement-spawn.sh"
+        self.mock_script = Path(self.temp_dir) / "mock_agentapi.py"
+        self.log_file = Path(self.temp_dir) / "mock_agentapi.log"
+
+        mock_code = (
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            f"log_file = r'{self.log_file}'\n"
+            "with open(log_file, 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(sys.argv) + '\\n')\n"
+            "res = {'response': {'newConversation': {'conversationId': 'mock-conv-isolated-01'}}}\n"
+            "sys.stdout.write(json.dumps(res) + '\\n')\n"
+            "sys.exit(0)\n"
+        )
+        self.mock_script.write_text(mock_code, encoding="utf-8")
+        self.mock_script.chmod(0o755)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _create_ticket(
+        self,
+        filename: str,
+        ticket_id: str,
+        title: str,
+        status: str = "ready-for-agent",
+        blockers: str = "None",
+    ) -> Path:
+        p = self.issues_dir / filename
+        content = (
+            f"# {ticket_id}: {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blockers}\n"
+            f"**Context:** docs/spec.md\n"
+            f"**Seam:** src/{ticket_id}.py\n"
+            f"**Verification:** true\n\n"
+            f"Description for ticket {ticket_id}.\n"
+        )
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def test_spawn_conversation_tab_safeguard_agy_spawn_tabs_zero(self) -> None:
+        """
+        [TEST-ISO-01]: spawn_conversation_tab suppresses subprocess execution when AGY_SPAWN_TABS=0.
+        """
+        self._create_ticket("01-core.md", "01", "Core Architecture", "in-progress")
+        res = spawn_conversation_tab(
+            "01",
+            root_dir=self.temp_dir,
+            feature_dir=self.feature_dir,
+            env={"AGY_SPAWN_TABS": "0"},
+        )
+        self.assertFalse(res.success)
+        self.assertIsNone(res.conversation_id)
+        self.assertIn("AGY_SPAWN_TABS=0", res.diagnostic)
+        self.assertFalse(self.log_file.exists(), "No external subprocess should be invoked")
+
+    def test_spawn_conversation_tab_safeguard_agy_test_mode(self) -> None:
+        """
+        [TEST-ISO-01]: spawn_conversation_tab suppresses live host agentapi execution when AGY_TEST_MODE=1 without mock.
+        """
+        self._create_ticket("01-core.md", "01", "Core Architecture", "in-progress")
+        res = spawn_conversation_tab(
+            "01",
+            root_dir=self.temp_dir,
+            feature_dir=self.feature_dir,
+            env={"AGY_TEST_MODE": "1"},
+        )
+        self.assertFalse(res.success)
+        self.assertIsNone(res.conversation_id)
+        self.assertIn("AGY_TEST_MODE=1", res.diagnostic)
+
+    def test_entrypoint_safeguard_agy_spawn_tabs_zero_overrides_spawn_tabs_flag(self) -> None:
+        """
+        [TEST-ISO-01]: implement_spawn_entrypoint disables tab spawning when AGY_SPAWN_TABS=0 even with spawn_tabs=True.
+        """
+        self._create_ticket("01-core.md", "01", "Core Architecture", "ready-for-agent")
+        status = implement_spawn_entrypoint(
+            ["01", "--root", str(self.temp_dir)],
+            env={"AGY_SPAWN_TABS": "0"},
+            spawn_tabs=True,
+        )
+        self.assertEqual(status.exit_code, 0)
+        self.assertEqual(status.spawned_conversations, {})
+        self.assertIn("01", status.target_tickets)
+
+    def test_cli_execution_with_mock_agentapi_bin(self) -> None:
+        """
+        [TEST-ISO-01]: CLI implement-spawn.sh --frontier executes cleanly with AGENTAPI_BIN pointing to mock script.
+        """
+        self._create_ticket("01-core.md", "01", "Core Architecture", "resolved")
+        self._create_ticket("02-auth.md", "02", "Auth Service", "ready-for-agent", "01")
+
+        proc = subprocess.run(
+            [str(self.script_path), "--frontier", f"--root={self.temp_dir}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+            cwd=str(REPO_ROOT),
+            env={
+                **os.environ,
+                "AGENTAPI_BIN": f"{sys.executable} {self.mock_script}",
+                "AGY_SPAWN_TABS": "1",
+            },
+        )
+        self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
+        self.assertIn("02", proc.stdout)
+        self.assertTrue(self.log_file.exists())
+        log_content = self.log_file.read_text(encoding="utf-8")
+        self.assertIn("new-conversation", log_content)
+        self.assertIn("mock-conv-isolated-01", proc.stdout)
 
 
 if __name__ == "__main__":
