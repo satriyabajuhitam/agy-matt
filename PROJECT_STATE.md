@@ -14,9 +14,9 @@
 
 ---
 
-## 2. Completed Skills (25 / 25) — 100% Core Milestone Reached! 🎉
+## 2. Completed Skills (26 / 26) — 100% Core Milestone Reached! 🎉
 
-The 25 engineering skills are organized into 6 distinct, cohesive architectural categories:
+The 26 engineering skills are organized into 6 distinct, cohesive architectural categories:
 
 ### 🚀 Getting Started (2 Skills)
 | Skill | Path | Category | Core Responsibility |
@@ -41,7 +41,7 @@ The 25 engineering skills are organized into 6 distinct, cohesive architectural 
 | **`prototype`** | [`skills/prototype/`](./skills/prototype/) | `shaping` | Throwaway spike engine settling design questions. Routes to Logic Prototypes (single-file HTML demo pushing state models) or UI Prototypes (3 radically different variants with floating switcher). |
 | **`research`** | [`skills/research/`](./skills/research/) | `shaping` | Delegated background fact-finding engine. Traces claims to high-trust primary sources (Tier 1/2), generates cited Markdown notes, and enforces bounded subagents to prevent recursive loops. |
 
-### ⚙️ Engineering (8 Skills)
+### ⚙️ Engineering (9 Skills)
 | Skill | Path | Category | Core Responsibility |
 | :--- | :--- | :--- | :--- |
 | **`improve-codebase-architecture`** | [`skills/improve-codebase-architecture/`](./skills/improve-codebase-architecture/) | `engineering` | Architectural survey engine proposing deepening opportunities (turning shallow modules into deep modules). Generates standalone visual HTML reports with side-by-side Before/After diagrams and runs grilling loops. |
@@ -49,6 +49,7 @@ The 25 engineering skills are organized into 6 distinct, cohesive architectural 
 | **`triage`** | [`skills/triage/`](./skills/triage/) | `engineering` | Inbound issue and external PR triage engine. Manages 5-state FSM (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`), verifies claims empirically, detects redundancy and `.out-of-scope/` prior rejections, and writes durable agent briefs. |
 | **`wizard`** | [`skills/wizard/`](./skills/wizard/) | `engineering` | Interactive bash wizard generator for human-only steps (secrets, cloud infra, OAuth, cutovers). Features cross-platform browser opening, idempotent `.env` writes, and GitHub Actions secret synchronization. |
 | **`implement-spec`** | [`skills/implement-spec/`](./skills/implement-spec/) | `engineering` | Multi-ticket task graph orchestrator: computes unblocked frontiers, runs concurrent worker subagents on Git worktrees (`Workspace: "share"`), integrates continuously, and closes specs. |
+| **`implement-spawn`** | [`skills/implement-spawn/`](./skills/implement-spawn/) | `engineering` | Programmatic one-way tab spawner and ticket orchestration engine for the Command Center. Initializes fresh conversation tabs via agentapi new-conversation, enforces pre-flight reconcile, blocker validation gates, atomic claiming, seam collision guards, and mechanical hook-gated auto-chaining. |
 | **`codemod`** | [`skills/codemod/`](./skills/codemod/) | `engineering` | Targeted TypeScript Abstract Syntax Tree (AST) transformer (<2s execution) protected by a deterministic 3-step auto-rollback gate. |
 | **`scenario`** | [`skills/scenario/`](./skills/scenario/) | `engineering` | Dual-mode, type-safe fixture and state generator synthesizing TypeScript factory functions from ORM domain models (in-memory mocks and relational DB seeders). |
 | **`security-audit`** | [`skills/security-audit/`](./skills/security-audit/) | `engineering` | Semantic defense-in-depth security auditor: evaluates diffs against 5 full-stack threat vectors via isolated subagents (`agents/security-auditor.md`), persisting reports directly and exclusively to `.scratch/<feature-slug>/security-audit.md` with zero Brain UI Artifact mirroring. |
@@ -1026,15 +1027,15 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 ---
 
 ### Track 57: Command Center Tab Spawner & One-Way Ticket Orchestration Engine (ADR 0049) 🚀
-- **Status**: 🟡 **In-Progress** (19 / 20 tickets resolved, active frontier: Ticket 20)
+- **Status**: 🟢 **Completed & Published** (20 / 20 tickets resolved, PR #52 updated)
 - **Pull Request**: [PR #52 (`feat/implement-spawn`)](https://github.com/satriyabajuhitam/agy-matt/pull/52)
 - **Active Branch**: `feat/implement-spawn`
-- **Active Phase**: Phase 4 (Implementation Swarm — 🟡 active-frontier: Ticket 20)
+- **Active Phase**: Phase 8 (Retrospective — ⏳ ready-for-retro)
 - **Task Graph**: [`.scratch/implement-spawn/task-graph.md`](./.scratch/implement-spawn/task-graph.md)
 - **Delta Specification**: [`.scratch/implement-spawn/spec.md`](./.scratch/implement-spawn/spec.md)
 - **Authoritative ADR**: [`docs/adr/0049-command-center-tab-spawner-and-one-way-ticket-orchestration.md`](./docs/adr/0049-command-center-tab-spawner-and-one-way-ticket-orchestration.md)
 
-#### Deconstructed Tickets (19/20 Resolved)
+#### Deconstructed Tickets (20/20 Resolved)
 - [x] [**`01-foundation-cli-scaffolding.md`**](./.scratch/implement-spawn/issues/01-foundation-cli-scaffolding.md) *(Resolved in `ba8d7cc`)*: Greenfield CLI Scaffolding & Dispatcher Contract.
 - [x] [**`02-numeric-target-ingestion.md`**](./.scratch/implement-spawn/issues/02-numeric-target-ingestion.md) *(Resolved in `748dd03`)*: Explicit Numeric & Formatted Target Ingestion.
 - [x] [**`03-quote-mode-extraction.md`**](./.scratch/implement-spawn/issues/03-quote-mode-extraction.md) *(Resolved in `8835811`)*: Quote Mode Extraction & Input Validation Errors.
@@ -1054,7 +1055,7 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - [x] [**`17-stop-hook-dispatch-and-auto-chain.md`**](./.scratch/implement-spawn/issues/17-stop-hook-dispatch-and-auto-chain.md) *(Resolved in `1f8452d`)*: Stop Hook Clearance & Reactive Auto-Chaining Spawner (`[HOOK-RELEASE-01]`, `[REAC-SPAWN-01]`).
 - [x] [**`18-standardize-commit-sha-normalization.md`**](./.scratch/implement-spawn/issues/18-standardize-commit-sha-normalization.md) *(Resolved in `5990c16`)*: Standardize Commit SHA Normalization in resolve-ticket.sh and Task Graph (`[NORM-01]`, `[NORM-02]`).
 - [x] [**`19-cli-test-isolation-and-agentapi-boundary.md`**](./.scratch/implement-spawn/issues/19-cli-test-isolation-and-agentapi-boundary.md) *(Resolved in `5ffd836`)*: CLI Test Isolation & External AgentAPI Boundary Mocking (`[TEST-ISO-01]`, `[TEST-ISO-02]`).
-- [ ] [**`20-skill-manifest-packaging.md`**](./.scratch/implement-spawn/issues/20-skill-manifest-packaging.md): Skill Manifest Packaging, Runbook & Routing Evals.
+- [x] [**`20-skill-manifest-packaging.md`**](./.scratch/implement-spawn/issues/20-skill-manifest-packaging.md) *(Resolved in `31976b4`)*: Skill Manifest Packaging, Runbook & Routing Evals.
 
 
 
