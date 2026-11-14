@@ -42,6 +42,7 @@ show_usage() {
 Usage: ./scripts/implement-spawn.sh [TICKETS...] [OPTIONS]
        ./scripts/implement-spawn.sh --frontier [OPTIONS]
        ./scripts/implement-spawn.sh --unclaim <ticket-id> [OPTIONS]
+       ./scripts/implement-spawn.sh --watch [OPTIONS]
 
 Command Center Tab Spawner & One-Way Ticket Orchestration CLI.
 

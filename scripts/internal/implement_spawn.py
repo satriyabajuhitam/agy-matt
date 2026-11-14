@@ -3649,6 +3649,113 @@ def is_process_alive(pid: int | None) -> bool:
 _ACTIVE_DETACHED_PROCS: list[subprocess.Popen[Any]] = []
 
 
+def rotate_watcher_log(
+    log_file: Path | str,
+    max_bytes: int = 5 * 1024 * 1024,
+) -> Path | None:
+    """
+    [EDGE-AUTO-LOG-01]: Checks log size bounds and rotates .watcher.log if its size
+    meets or exceeds max_bytes.
+    Generates a timestamped backup (.watcher.log.<ts> or .watcher.log.<ts>_<counter>),
+    renames the existing log file, and returns the Path to the rotated backup file.
+    Returns None if no rotation was needed or if log_file does not exist.
+    """
+    path = Path(log_file)
+    if not path.is_file():
+        return None
+    try:
+        if path.stat().st_size >= max_bytes:
+            ts = int(time.time())
+            backup_log = path.parent / f"{path.name}.{ts}"
+            counter = 1
+            while backup_log.exists():
+                backup_log = path.parent / f"{path.name}.{ts}_{counter}"
+                counter += 1
+            path.rename(backup_log)
+            return backup_log
+    except OSError:
+        pass
+    return None
+
+
+def get_active_watcher_pid(pid_file_or_feature_dir: Path | str) -> int | None:
+    """
+    [EDGE-AUTO-PID-01]: Checks process liveness of the watcher recorded in .watcher.pid.
+    Accepts either a direct Path to .watcher.pid or a feature directory Path.
+    Returns the integer PID if the file exists and the recorded process is alive,
+    or None if the file does not exist, is invalid, or the process is dead.
+    """
+    path = Path(pid_file_or_feature_dir)
+    if path.is_file():
+        pid_file = path
+    elif path.is_dir():
+        pid_file = path / ".watcher.pid"
+    else:
+        pid_file = path if path.suffix else path / ".watcher.pid"
+
+    if not pid_file.is_file():
+        return None
+    try:
+        pid_str = pid_file.read_text(encoding="utf-8").strip()
+        m = re.search(r"(-?\d+)", pid_str)
+        if m:
+            val = int(m.group(1))
+            if val > 0 and is_process_alive(val):
+                return val
+    except Exception:
+        pass
+    return None
+
+
+def cleanup_stale_pid_file(pid_file_or_feature_dir: Path | str) -> bool:
+    """
+    [EDGE-AUTO-PID-01]: Safely cleans up stale or corrupt .watcher.pid files.
+    Accepts either a direct Path to .watcher.pid or a feature directory Path.
+    Returns True if the file was removed or did not exist, False on OSError.
+    """
+    path = Path(pid_file_or_feature_dir)
+    if path.is_file():
+        pid_file = path
+    elif path.is_dir():
+        pid_file = path / ".watcher.pid"
+    else:
+        pid_file = path if path.suffix else path / ".watcher.pid"
+
+    if not pid_file.is_file():
+        return True
+    try:
+        pid_file.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def record_watcher_start_metadata(
+    log_file: Path | str,
+    feature_slug: str,
+    timeout_horizon: int | float,
+    pid: int | None = None,
+) -> None:
+    """
+    [EDGE-AUTO-LOG-01]: Records process start metadata (PID, feature slug, timeout horizon)
+    into .watcher.log. Ensures file exists and has permissions readable by diagnostic tools.
+    """
+    path = Path(log_file)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now(timezone.utc).isoformat()
+    pid_str = str(pid) if pid is not None else "pending"
+    header = (
+        f"=== Watcher Spawn Session Started: {timestamp} (Feature: {feature_slug}, Timeout: {int(timeout_horizon)}s) ===\n"
+        f"Process Metadata: PID={pid_str}, feature_slug={feature_slug}, timeout_horizon={int(timeout_horizon)}s\n"
+    )
+    with path.open("a", encoding="utf-8") as f:
+        f.write(header)
+    try:
+        os.chmod(path, 0o644)
+    except OSError:
+        pass
+
+
 def auto_fork_background_watcher(
     root_dir: Path | str | None = None,
     feature_dir: Path | str | None = None,
@@ -3681,51 +3788,26 @@ def auto_fork_background_watcher(
         resolved_feature.mkdir(parents=True, exist_ok=True)
 
         # [EDGE-AUTO-PID-01]: Check if active watcher already exists for target feature
-        if pid_file.is_file():
-            existing_pid: int | None = None
-            try:
-                pid_str = pid_file.read_text(encoding="utf-8").strip()
-                m = re.search(r"(-?\d+)", pid_str)
-                if m:
-                    val = int(m.group(1))
-                    if val > 0:
-                        existing_pid = val
-            except Exception:
-                existing_pid = None
-
-            if existing_pid is not None and is_process_alive(existing_pid):
-                return AutoForkResult(
-                    success=True,
-                    pid=existing_pid,
-                    is_existing=True,
-                    diagnostic=(
-                        f"Background watcher is already active for feature '{resolved_feature.name}' "
-                        f"(PID: {existing_pid}). Reusing existing watcher."
-                    ),
-                    fallback_command=fallback_cmd,
-                    log_file=log_file,
-                    pid_file=pid_file,
-                )
-            else:
-                # Stale PID file; clean it up safely before fresh spawn
-                try:
-                    pid_file.unlink(missing_ok=True)
-                except OSError:
-                    pass
+        active_pid = get_active_watcher_pid(pid_file)
+        if active_pid is not None:
+            return AutoForkResult(
+                success=True,
+                pid=active_pid,
+                is_existing=True,
+                diagnostic=(
+                    f"Background watcher is already active for feature '{resolved_feature.name}' "
+                    f"(PID: {active_pid}). Reusing existing watcher."
+                ),
+                fallback_command=fallback_cmd,
+                log_file=log_file,
+                pid_file=pid_file,
+            )
+        else:
+            # Stale PID file; clean it up safely before fresh spawn
+            cleanup_stale_pid_file(pid_file)
 
         # [EDGE-AUTO-LOG-01]: Check log size bounds and rotate if necessary
-        if log_file.is_file():
-            try:
-                if log_file.stat().st_size >= log_max_bytes:
-                    ts = int(time.time())
-                    backup_log = resolved_feature / f".watcher.log.{ts}"
-                    counter = 1
-                    while backup_log.exists():
-                        backup_log = resolved_feature / f".watcher.log.{ts}_{counter}"
-                        counter += 1
-                    log_file.rename(backup_log)
-            except OSError:
-                pass
+        rotate_watcher_log(log_file, max_bytes=log_max_bytes)
 
         # Resolve executable command for background watcher
         safe_timeout = int(timeout) if timeout and timeout > 0 else 3600
@@ -3749,11 +3831,17 @@ def auto_fork_background_watcher(
 
         # [AUTO-SPAWN-BG-01]: Fork detached background watcher process
         log_fd = open(log_file, "a", encoding="utf-8")
+        try:
+            os.chmod(log_file, 0o644)
+        except OSError:
+            pass
+
         proc: subprocess.Popen[Any] | None = None
         try:
             timestamp = datetime.now(timezone.utc).isoformat()
             log_fd.write(
                 f"=== Watcher Spawn Session Started: {timestamp} (Feature: {resolved_feature.name}, Timeout: {safe_timeout}s) ===\n"
+                f"Process Metadata: PID pending, feature={resolved_feature.name}, timeout_horizon={safe_timeout}s\n"
             )
             log_fd.flush()
 
@@ -3791,7 +3879,9 @@ def auto_fork_background_watcher(
                     _ACTIVE_DETACHED_PROCS.remove(proc)
                 raise write_err
 
-            log_fd.write(f"=== Watcher Process Detached (PID: {pid}) ===\n")
+            log_fd.write(
+                f"=== Watcher Process Detached (PID: {pid}, Feature: {resolved_feature.name}, Timeout Horizon: {safe_timeout}s) ===\n"
+            )
             log_fd.flush()
         finally:
             log_fd.close()
@@ -3906,6 +3996,9 @@ def build_parser(discovered_root: Path) -> argparse.ArgumentParser:
         help=f"Workspace or repository root directory (discovered: {discovered_root}).",
     )
     return parser
+
+
+create_argument_parser = build_parser
 
 
 def implement_spawn_entrypoint(

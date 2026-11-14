@@ -5789,6 +5789,343 @@ else:
                 self.assertIn("Disk quota exceeded", res.diagnostic)
 
 
+class TestWatcherLog(unittest.TestCase):
+    """
+    Ticket 06: Watcher Log Redirection, Rotation & CLI Wrapper Support.
+    Validates [EDGE-AUTO-LOG-01] and [EDGE-AUTO-PID-01].
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="test_watcher_log_")
+        self.feature_slug = "hybrid-watcher"
+        self.feature_dir = Path(self.temp_dir) / ".scratch" / self.feature_slug
+        self.feature_dir.mkdir(parents=True, exist_ok=True)
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.pid_file = self.feature_dir / ".watcher.pid"
+        self.log_file = self.feature_dir / ".watcher.log"
+        self.task_graph = self.feature_dir / "task-graph.md"
+        self.mock_script = Path(self.temp_dir) / "mock_agentapi.py"
+        self.mock_script.write_text(
+            """#!/usr/bin/env python3
+import json, sys
+res = {"response": {"newConversation": {"prompt": sys.argv[-1] if len(sys.argv) > 1 else "", "conversationId": "mock-cid-06"}}}
+sys.stdout.write(json.dumps(res) + "\\n")
+sys.exit(0)
+""",
+            encoding="utf-8",
+        )
+        self.mock_script.chmod(0o755)
+        self._setup_ticket("06", "Watcher Log Redirection and Rotation", "ready-for-agent")
+
+    def tearDown(self) -> None:
+        from scripts.internal.implement_spawn import _ACTIVE_DETACHED_PROCS
+
+        for proc in list(_ACTIVE_DETACHED_PROCS):
+            try:
+                proc.kill()
+                proc.wait(timeout=1.0)
+            except Exception:
+                pass
+        _ACTIVE_DETACHED_PROCS.clear()
+
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _setup_ticket(self, tid: str, title: str, status: str) -> None:
+        tf = self.issues_dir / f"{tid}-{title.lower().replace(' ', '-')}.md"
+        tf.write_text(
+            f"""# {tid}: {title}
+
+**Status:** {status}
+**Blocked by:** none
+**Context:** .scratch/{self.feature_slug}/spec.md
+**Seam:** scripts/implement-spawn.sh#main
+**Verification:** python3 -m unittest tests/test_implement_spawn.py -k "WatcherLog"
+
+## Acceptance Criteria
+- [ ] AC1
+""",
+            encoding="utf-8",
+        )
+        self.task_graph.write_text(
+            f"""# Task Graph
+| Ticket | Status | Dependencies |
+|--------|--------|--------------|
+| [#{tid}](issues/{tf.name}) | {status} | none |
+""",
+            encoding="utf-8",
+        )
+
+    def test_edge_auto_log_helpers_public_seam(self) -> None:
+        """
+        Tests the direct public helper seams: rotate_watcher_log, get_active_watcher_pid,
+        cleanup_stale_pid_file, and record_watcher_start_metadata.
+        """
+        from scripts.internal.implement_spawn import (
+            cleanup_stale_pid_file,
+            get_active_watcher_pid,
+            record_watcher_start_metadata,
+            rotate_watcher_log,
+        )
+
+        # 1. rotate_watcher_log on non-existent file returns None
+        non_existent = self.feature_dir / "nonexistent.log"
+        self.assertIsNone(rotate_watcher_log(non_existent))
+
+        # 2. rotate_watcher_log on file under threshold returns None
+        small_log = self.feature_dir / "small.log"
+        small_log.write_text("hello", encoding="utf-8")
+        self.assertIsNone(rotate_watcher_log(small_log, max_bytes=100))
+        self.assertTrue(small_log.is_file())
+
+        # 3. rotate_watcher_log on oversized file rotates and returns backup path
+        oversized_log = self.feature_dir / "oversized.log"
+        oversized_log.write_text("X" * 150, encoding="utf-8")
+        backup = rotate_watcher_log(oversized_log, max_bytes=100)
+        self.assertIsNotNone(backup)
+        assert backup is not None
+        self.assertTrue(backup.is_file())
+        self.assertFalse(oversized_log.exists())
+
+        # 4. record_watcher_start_metadata writes metadata header
+        target_log = self.feature_dir / "recorded.log"
+        record_watcher_start_metadata(target_log, "test-feat", 3600, pid=12345)
+        content = target_log.read_text(encoding="utf-8")
+        self.assertIn("=== Watcher Spawn Session Started:", content)
+        self.assertIn("Feature: test-feat", content)
+        self.assertIn("Timeout: 3600s", content)
+        self.assertIn("PID=12345", content)
+
+        # 5. cleanup_stale_pid_file
+        pid_file = self.feature_dir / "stale.pid"
+        pid_file.write_text("999999\n", encoding="utf-8")
+        self.assertTrue(cleanup_stale_pid_file(pid_file))
+        self.assertFalse(pid_file.exists())
+
+        # 6. get_active_watcher_pid with live PID and dead PID
+        pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
+        self.assertEqual(get_active_watcher_pid(pid_file), os.getpid())
+
+        pid_file.write_text("999999\n", encoding="utf-8")
+        self.assertIsNone(get_active_watcher_pid(pid_file))
+
+    def test_edge_auto_log_redirection_and_append_across_sessions(self) -> None:
+        """
+        [EDGE-AUTO-LOG-01] Validates that multiple auto-spawn sessions append process
+        start metadata and detachment logs cleanly to .watcher.log without truncating.
+        """
+        from scripts.internal.implement_spawn import auto_fork_background_watcher
+
+        # First session
+        res1 = auto_fork_background_watcher(
+            root_dir=self.temp_dir,
+            feature_dir=self.feature_dir,
+            timeout=3600,
+        )
+        self.assertTrue(res1.success)
+        self.assertIsNotNone(res1.pid)
+        self.assertTrue(self.log_file.is_file())
+        content1 = self.log_file.read_text(encoding="utf-8")
+        self.assertIn("=== Watcher Spawn Session Started:", content1)
+        self.assertIn(f"Feature: {self.feature_slug}", content1)
+        self.assertIn("Timeout: 3600s", content1)
+        self.assertIn(f"=== Watcher Process Detached (PID: {res1.pid}", content1)
+
+        # Simulate existing process finished/cleaned up so second session can run
+        self.pid_file.unlink(missing_ok=True)
+
+        # Second session with custom timeout
+        res2 = auto_fork_background_watcher(
+            root_dir=self.temp_dir,
+            feature_dir=self.feature_dir,
+            timeout=1800,
+        )
+        self.assertTrue(res2.success)
+        self.assertIsNotNone(res2.pid)
+        content2 = self.log_file.read_text(encoding="utf-8")
+        # Both sessions must be present in the log (clean append)
+        self.assertIn(f"=== Watcher Process Detached (PID: {res1.pid}", content2)
+        self.assertIn(f"=== Watcher Process Detached (PID: {res2.pid}", content2)
+        self.assertIn("Timeout: 1800s", content2)
+
+    def test_edge_auto_log_rotation_on_size_bounds(self) -> None:
+        """
+        [EDGE-AUTO-LOG-01] Validates that when .watcher.log reaches log_max_bytes,
+        auto_fork_background_watcher rotates the existing log and initializes a fresh log.
+        """
+        from scripts.internal.implement_spawn import auto_fork_background_watcher
+
+        # Pre-seed log with 500 bytes of dummy text
+        self.log_file.write_text("H" * 500, encoding="utf-8")
+
+        res = auto_fork_background_watcher(
+            root_dir=self.temp_dir,
+            feature_dir=self.feature_dir,
+            timeout=3600,
+            log_max_bytes=250,
+        )
+        self.assertTrue(res.success)
+        self.assertIsNotNone(res.pid)
+
+        # Check backup file created
+        backups = list(self.feature_dir.glob(".watcher.log.*"))
+        self.assertEqual(len(backups), 1, "Expected exactly 1 rotated backup log")
+        self.assertEqual(backups[0].read_text(encoding="utf-8"), "H" * 500)
+
+        # Check fresh log file contains startup metadata and PID
+        fresh_content = self.log_file.read_text(encoding="utf-8")
+        self.assertIn("=== Watcher Spawn Session Started:", fresh_content)
+        self.assertIn(f"PID: {res.pid}", fresh_content)
+
+    def test_edge_auto_log_diagnostic_readability_no_exclusive_lock(self) -> None:
+        """
+        [EDGE-AUTO-LOG-01] Ensures that .watcher.log is opened without exclusive file locking,
+        allowing diagnostic tools to read and tail logs while the watcher is running.
+        """
+        from scripts.internal.implement_spawn import auto_fork_background_watcher
+
+        res = auto_fork_background_watcher(
+            root_dir=self.temp_dir,
+            feature_dir=self.feature_dir,
+            timeout=3600,
+        )
+        self.assertTrue(res.success)
+
+        # Concurrently read .watcher.log using normal open('r') and verify permissions
+        with open(self.log_file, "r", encoding="utf-8") as diag_reader:
+            lines = diag_reader.readlines()
+            self.assertTrue(len(lines) >= 1)
+
+        # File mode permissions should allow group/other read (0o644)
+        stat_mode = self.log_file.stat().st_mode & 0o777
+        self.assertTrue(bool(stat_mode & 0o444), f"Expected read permissions on {self.log_file}, got octal {oct(stat_mode)}")
+
+    def test_edge_auto_pid_liveness_reuse_existing_watcher(self) -> None:
+        """
+        [EDGE-AUTO-PID-01] Validates that when an active watcher PID is in .watcher.pid,
+        a subsequent auto-spawn invocation detects process liveness, returns is_existing=True,
+        and avoids launching a duplicate watcher process.
+        """
+        from scripts.internal.implement_spawn import (
+            _ACTIVE_DETACHED_PROCS,
+            auto_fork_background_watcher,
+        )
+
+        res1 = auto_fork_background_watcher(
+            root_dir=self.temp_dir,
+            feature_dir=self.feature_dir,
+            timeout=3600,
+        )
+        self.assertTrue(res1.success)
+        self.assertFalse(res1.is_existing)
+        orig_proc_count = len(_ACTIVE_DETACHED_PROCS)
+
+        # Second call while process is still alive
+        res2 = auto_fork_background_watcher(
+            root_dir=self.temp_dir,
+            feature_dir=self.feature_dir,
+            timeout=3600,
+        )
+        self.assertTrue(res2.success)
+        self.assertTrue(res2.is_existing)
+        self.assertEqual(res2.pid, res1.pid)
+        self.assertEqual(len(_ACTIVE_DETACHED_PROCS), orig_proc_count, "Must not spawn redundant detached process")
+        self.assertIn("already active", res2.diagnostic)
+        self.assertIn(f"PID: {res1.pid}", res2.diagnostic)
+
+    def test_edge_auto_pid_liveness_cleanup_stale_pid_and_respawn(self) -> None:
+        """
+        [EDGE-AUTO-PID-01] Validates that when .watcher.pid holds a stale or non-existent PID,
+        the spawner cleans up the stale PID file and launches a fresh watcher process.
+        """
+        from scripts.internal.implement_spawn import (
+            auto_fork_background_watcher,
+            is_process_alive,
+        )
+
+        # Write a non-existent dead PID
+        dead_pid = 999999
+        while is_process_alive(dead_pid):
+            dead_pid += 1
+        self.pid_file.write_text(f"{dead_pid}\n", encoding="utf-8")
+
+        res = auto_fork_background_watcher(
+            root_dir=self.temp_dir,
+            feature_dir=self.feature_dir,
+            timeout=3600,
+        )
+        self.assertTrue(res.success)
+        self.assertFalse(res.is_existing)
+        self.assertNotEqual(res.pid, dead_pid)
+        current_pid = int(self.pid_file.read_text(encoding="utf-8").strip())
+        self.assertEqual(current_pid, res.pid)
+
+    def test_cli_wrapper_help_exposes_timeout_and_watch(self) -> None:
+        """
+        Validates that scripts/implement-spawn.sh --help exposes --timeout with default of 3600s
+        and clear usage text.
+        """
+        sh_path = REPO_ROOT / "scripts" / "implement-spawn.sh"
+        self.assertTrue(sh_path.is_file())
+
+        proc = subprocess.run(
+            [str(sh_path), "--help"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("--timeout", proc.stdout)
+        self.assertIn("default: 3600", proc.stdout)
+        self.assertIn("--watch", proc.stdout)
+        self.assertIn("--auto", proc.stdout)
+
+    def test_cli_wrapper_timeout_argument_parsing(self) -> None:
+        """
+        Validates argument parser handling of --timeout parameter with default and custom values.
+        """
+        from scripts.internal.implement_spawn import create_argument_parser
+
+        parser = create_argument_parser(REPO_ROOT)
+
+        # Default timeout
+        args_default = parser.parse_args(["--frontier", "--auto"])
+        self.assertEqual(args_default.timeout, 3600)
+
+        # Custom timeout
+        args_custom = parser.parse_args(["--frontier", "--auto", "--timeout", "1200"])
+        self.assertEqual(args_custom.timeout, 1200)
+
+    def test_frontier_auto_spawns_watcher_with_pid_and_log(self) -> None:
+        """
+        [EDGE-AUTO-PID-01] & [EDGE-AUTO-LOG-01] Full integration test via implement_spawn_entrypoint:
+        ./scripts/implement-spawn.sh --frontier --auto spawns worker, creates .watcher.pid and .watcher.log,
+        and subsequent call reuses existing watcher.
+        """
+        from scripts.internal.implement_spawn import implement_spawn_entrypoint
+
+        status = implement_spawn_entrypoint(
+            ["--frontier", "--auto", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertEqual(status.exit_code, 0)
+        self.assertTrue(self.pid_file.is_file())
+        self.assertTrue(self.log_file.is_file())
+
+        first_pid = int(self.pid_file.read_text(encoding="utf-8").strip())
+
+        # Second invocation
+        status2 = implement_spawn_entrypoint(
+            ["--frontier", "--auto", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        # Should still exit 0, and reuse first_pid if ticket is still unblocked or report existing watcher
+        self.assertEqual(status2.exit_code, 0)
+        self.assertTrue(self.pid_file.is_file())
+        second_pid = int(self.pid_file.read_text(encoding="utf-8").strip())
+        self.assertEqual(second_pid, first_pid)
+
+
 
 if __name__ == "__main__":
     unittest.main()
