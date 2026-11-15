@@ -210,7 +210,7 @@ class ClaimResult:
     def __bool__(self) -> bool:
         return self.success
 
-    def __iter__(self) -> Iterator[Any]:
+    def __iter__(self) -> Iterator[bool | str]:
         return iter((self.success, self.diagnostic))
 
 
@@ -455,7 +455,7 @@ class ReactiveSignalResult:
     def __bool__(self) -> bool:
         return self.success
 
-    def __iter__(self) -> Iterator[Any]:
+    def __iter__(self) -> Iterator[bool | str]:
         return iter((self.success, self.diagnostic))
 
     def __str__(self) -> str:
@@ -509,7 +509,7 @@ class AutoForkResult:
     def __bool__(self) -> bool:
         return self.success
 
-    def __iter__(self) -> Iterator[Any]:
+    def __iter__(self) -> Iterator[bool | str]:
         return iter((self.success, self.diagnostic))
 
     def __str__(self) -> str:
@@ -3427,6 +3427,42 @@ def _isolate_corrupt_signal_file(sf: Path) -> Path | None:
         return None
 
 
+def _scan_resolved_ticket_ids(task_graph: Path, issues_dir: Path) -> set[str]:
+    """Scans task-graph.md and issues/*.md frontmatter to harvest resolved ticket IDs."""
+    resolved: set[str] = set()
+    if task_graph.is_file():
+        try:
+            tg_text = task_graph.read_text(encoding="utf-8")
+            for match in re.finditer(
+                r"\|\s*\[?#?0*(\d+)\]?\(?[^|]*\)?\s*\|[^|]*\|[^|]*\|\s*(?:✅\s*)?resolved\b",
+                tg_text,
+                re.IGNORECASE,
+            ):
+                resolved.add(match.group(1).lstrip("0") or "0")
+                resolved.add(match.group(1))
+        except Exception:
+            pass
+
+    if issues_dir.is_dir():
+        for tf in issues_dir.glob("*.md"):
+            try:
+                txt = tf.read_text(encoding="utf-8")
+                status_match = re.search(r"(?im)^\s*(?:\*\*Status:\*\*|Status:)\s*([^\n\r]+)", txt)
+                if status_match and is_status_resolved(status_match.group(1)):
+                    m = re.match(r"^0*(\d+)", tf.name)
+                    if m:
+                        resolved.add(m.group(1).lstrip("0") or "0")
+                        resolved.add(m.group(1))
+                    else:
+                        tm = re.search(r"(?im)^#\s*0*(\d+):", txt)
+                        if tm:
+                            resolved.add(tm.group(1).lstrip("0") or "0")
+                            resolved.add(tm.group(1))
+            except Exception:
+                pass
+    return resolved
+
+
 def watch_for_signals(
     root_dir: Path,
     feature_dir: Path | None = None,
@@ -3457,34 +3493,7 @@ def watch_for_signals(
     issues_dir = resolved_feature / "issues"
     timeout_disp = int(timeout) if timeout == int(timeout) else timeout
 
-    # Capture initial resolved tickets from task-graph.md and ticket frontmatter
-    initial_resolved: set[str] = set()
-    if task_graph_file.is_file():
-        try:
-            tg_text = task_graph_file.read_text(encoding="utf-8")
-            for match in re.finditer(r"\|\s*\[?#?0*(\d+)\]?\(?[^|]*\)?\s*\|[^|]*\|[^|]*\|\s*(?:✅\s*)?resolved\b", tg_text, re.IGNORECASE):
-                initial_resolved.add(match.group(1).lstrip("0") or "0")
-                initial_resolved.add(match.group(1))
-        except Exception:
-            pass
-
-    if issues_dir.is_dir():
-        for tf in issues_dir.glob("*.md"):
-            try:
-                txt = tf.read_text(encoding="utf-8")
-                status_match = re.search(r"(?im)^\s*(?:\*\*Status:\*\*|Status:)\s*([^\n\r]+)", txt)
-                if status_match and is_status_resolved(status_match.group(1)):
-                    m = re.match(r"^0*(\d+)", tf.name)
-                    if m:
-                        initial_resolved.add(m.group(1).lstrip("0") or "0")
-                        initial_resolved.add(m.group(1))
-                    else:
-                        tm = re.search(r"(?im)^#\s*0*(\d+):", txt)
-                        if tm:
-                            initial_resolved.add(tm.group(1).lstrip("0") or "0")
-                            initial_resolved.add(tm.group(1))
-            except Exception:
-                pass
+    initial_resolved = _scan_resolved_ticket_ids(task_graph_file, issues_dir)
 
     out.write(f"Watcher started for feature '{resolved_feature.name}' (timeout: {timeout_disp}s)...\n")
     out.flush()
@@ -3505,7 +3514,6 @@ def watch_for_signals(
             out.write(f"{hb_msg}\n")
             out.flush()
 
-        # Check 1: Pending signal files (.pending_signal_*.json)
         signal_files = sorted(resolved_feature.glob(".pending_signal_*.json"))
         corrupt_tids: list[str] = []
         for sf in signal_files:
@@ -3545,34 +3553,7 @@ def watch_for_signals(
                     corrupt_tids.append(sm.group(1))
                 continue
 
-        # Check 2: task-graph.md and ticket frontmatter status changes
-        current_resolved: set[str] = set()
-        if task_graph_file.is_file():
-            try:
-                tg_text = task_graph_file.read_text(encoding="utf-8")
-                for match in re.finditer(r"\|\s*\[?#?0*(\d+)\]?\(?[^|]*\)?\s*\|[^|]*\|[^|]*\|\s*(?:✅\s*)?resolved\b", tg_text, re.IGNORECASE):
-                    current_resolved.add(match.group(1).lstrip("0") or "0")
-                    current_resolved.add(match.group(1))
-            except Exception:
-                pass
-
-        if issues_dir.is_dir():
-            for tf in issues_dir.glob("*.md"):
-                try:
-                    txt = tf.read_text(encoding="utf-8")
-                    status_match = re.search(r"(?im)^\s*(?:\*\*Status:\*\*|Status:)\s*([^\n\r]+)", txt)
-                    if status_match and is_status_resolved(status_match.group(1)):
-                        m = re.match(r"^0*(\d+)", tf.name)
-                        if m:
-                            current_resolved.add(m.group(1).lstrip("0") or "0")
-                            current_resolved.add(m.group(1))
-                        else:
-                            tm = re.search(r"(?im)^#\s*0*(\d+):", txt)
-                            if tm:
-                                current_resolved.add(tm.group(1).lstrip("0") or "0")
-                                current_resolved.add(tm.group(1))
-                except Exception:
-                    pass
+        current_resolved = _scan_resolved_ticket_ids(task_graph_file, issues_dir)
 
         new_resolved = current_resolved - initial_resolved
         if new_resolved:
@@ -3656,7 +3637,7 @@ def is_process_alive(pid: int | None) -> bool:
         return False
 
 
-_ACTIVE_DETACHED_PROCS: list[subprocess.Popen[Any]] = []
+_ACTIVE_DETACHED_PROCS: list[subprocess.Popen[bytes]] = []
 
 
 def rotate_watcher_log(
@@ -3688,6 +3669,16 @@ def rotate_watcher_log(
     return None
 
 
+def _resolve_pid_path(target: Path | str) -> Path:
+    """Resolves target to a concrete .watcher.pid Path."""
+    path = Path(target)
+    if path.is_file():
+        return path
+    if path.is_dir():
+        return path / ".watcher.pid"
+    return path if path.suffix else path / ".watcher.pid"
+
+
 def get_active_watcher_pid(pid_file_or_feature_dir: Path | str) -> int | None:
     """
     [EDGE-AUTO-PID-01]: Checks process liveness of the watcher recorded in .watcher.pid.
@@ -3695,14 +3686,7 @@ def get_active_watcher_pid(pid_file_or_feature_dir: Path | str) -> int | None:
     Returns the integer PID if the file exists and the recorded process is alive,
     or None if the file does not exist, is invalid, or the process is dead.
     """
-    path = Path(pid_file_or_feature_dir)
-    if path.is_file():
-        pid_file = path
-    elif path.is_dir():
-        pid_file = path / ".watcher.pid"
-    else:
-        pid_file = path if path.suffix else path / ".watcher.pid"
-
+    pid_file = _resolve_pid_path(pid_file_or_feature_dir)
     if not pid_file.is_file():
         return None
     try:
@@ -3723,14 +3707,7 @@ def cleanup_stale_pid_file(pid_file_or_feature_dir: Path | str) -> bool:
     Accepts either a direct Path to .watcher.pid or a feature directory Path.
     Returns True if the file was removed or did not exist, False on OSError.
     """
-    path = Path(pid_file_or_feature_dir)
-    if path.is_file():
-        pid_file = path
-    elif path.is_dir():
-        pid_file = path / ".watcher.pid"
-    else:
-        pid_file = path if path.suffix else path / ".watcher.pid"
-
+    pid_file = _resolve_pid_path(pid_file_or_feature_dir)
     if not pid_file.is_file():
         return True
     try:
@@ -3819,7 +3796,6 @@ def auto_fork_background_watcher(
         # [EDGE-AUTO-LOG-01]: Check log size bounds and rotate if necessary
         rotate_watcher_log(log_file, max_bytes=log_max_bytes)
 
-        # Resolve executable command for background watcher
         safe_timeout = int(timeout) if timeout and timeout > 0 else 3600
         if command is not None:
             cmd = list(command)
@@ -3846,7 +3822,7 @@ def auto_fork_background_watcher(
         except OSError:
             pass
 
-        proc: subprocess.Popen[Any] | None = None
+        proc: subprocess.Popen[bytes] | None = None
         try:
             timestamp = datetime.now(timezone.utc).isoformat()
             log_fd.write(

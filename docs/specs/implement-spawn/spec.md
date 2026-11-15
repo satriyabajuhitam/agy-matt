@@ -4,7 +4,6 @@ Domain: implement-spawn
 Status: ready-for-agent
 
 ## Context & Motivation
-
 In [ADR 0030](file:///srv/agy-workspaces/booster/agy-matt/docs/adr/0030-return-to-manual-operator-controlled-main-flow.md), the system decommissioned fragile cross-conversation IPC signaling (ConnectRPC sockets, background daemons, and automatic wake-up loops) in favor of the **Manual Operator-Controlled Main Flow**. This change restored complete developer agency, eliminated socket dropouts and non-deterministic port collisions, and anchored execution to the **Filesystem-as-Truth Lifecycle**.
 
 Subsequently, in [ADR 0037](file:///srv/agy-workspaces/booster/agy-matt/docs/adr/0037-operator-command-center-and-contextual-fresh-session-prompts.md), [ADR 0044](file:///srv/agy-workspaces/booster/agy-matt/docs/adr/0044-command-center-prompt-exclusivity-and-worker-termination-protocol.md), and [ADR 0047](file:///srv/agy-workspaces/booster/agy-matt/docs/adr/0047-ultra-lean-command-center-handoff-and-sediment-elimination.md), the system established **Command Center Prompt Exclusivity** and the **Ultra-Lean Handoff Architecture**. The Operator Command Center (CC) session acts as the sole authoritative hub for calculating DAG frontiers and emitting copy-pasteable 1-line execution commands (`/implement .scratch/<feature-slug>/issues/<NN>-<slug>.md`), while workers run in fresh, isolated sessions and terminate under **Recommend-and-Stop** without cross-conversation IPC.
@@ -61,7 +60,6 @@ sequenceDiagram
 ---
 
 ## Requirements
-
 ### Requirement: Input Ingestion & Ticket Resolution Modes
 The `/implement-spawn` engine MUST parse, normalize, and resolve target implementation tickets from operator input across three distinct ergonomic modes: explicit numeric arguments, quoted chat text extraction (Quote Mode), and autonomous active frontier discovery (`--frontier`), rejecting unresolvable references deterministically.
 
@@ -96,16 +94,16 @@ The `/implement-spawn` engine MUST parse, normalize, and resolve target implemen
 - THEN the engine halts execution with exit code 1
 - AND outputs an actionable diagnostic error message detailing the unresolvable reference and displaying valid invocation patterns (`/implement-spawn <NN>`, `/implement-spawn --frontier`, or quote mode)
 
----
-
 ### Requirement: Autonomous Pre-Flight Reconcile & Blocker Validation Gate
-The `/implement-spawn` engine MUST execute an autonomous pre-flight reconciliation against Git commit evidence on HEAD and verify topological blocker dependencies on disk before launching any worker tab, deterministically rejecting blocked tickets, cyclic dependencies, or in-progress collisions.
+The `/implement-spawn` engine MUST execute an autonomous pre-flight reconciliation against Git commit evidence on HEAD and verify topological blocker dependencies on disk before launching any worker tab, deterministically rejecting blocked tickets, cyclic dependencies, or in-progress collisions while enforcing Zero Seam-Only Inference.
 
-#### Scenario: [GATE-01] Autonomous commit and disk state reconciliation
-- GIVEN an active Command Center session before any tab spawning occurs
-- WHEN `/implement-spawn` is invoked under any mode
+#### Scenario: [GATE-01] Autonomous commit and disk state reconciliation with explicit ticket identification
+- GIVEN an active Command Center session before any tab spawning occurs with historical commits on HEAD
+- WHEN `/implement-spawn` is invoked under any mode (`--frontier`, explicit ticket ID, or quote mode)
 - THEN the engine executes `./scripts/resolve-ticket.sh --reconcile` (or equivalent `resolve_ticket.py --reconcile`)
-- AND audits Git commit messages on HEAD (`feat(<slug>): ... [NN]`) and updates on-disk issue frontmatter to `Status: resolved` for any completed tickets
+- AND audits Git commit messages on HEAD for explicit ticket identifiers (`feat(<slug>): ... [NN]`, `ticket <NN>`, `feat(<NN>):`)
+- AND strictly enforces Zero Seam-Only Inference, barring any ticket reconciliation based purely on modified file paths without explicit ticket identifiers
+- AND updates on-disk issue frontmatter to `Status: resolved` only for tickets whose explicit identifiers are present in verified commit messages
 - AND refreshes the active DAG frontier on disk to ensure validation reflects current physical repository truth
 
 #### Scenario: [GATE-02] Upstream blocker resolution check
@@ -134,8 +132,6 @@ The `/implement-spawn` engine MUST execute an autonomous pre-flight reconciliati
 - THEN the engine detects the cyclic dependency before initiating any ticket claim
 - AND halts spawning with exit code 1
 - AND outputs a diagnostic highlighting the cycle participants to prevent indefinite execution deadlocks
-
----
 
 ### Requirement: Atomic Ticket Claiming Protocol
 The `/implement-spawn` engine MUST execute atomic ticket claiming on disk to transition target issue frontmatter to `Status: in-progress` and synchronize `task-graph.md` prior to tab launching, providing safe unclaim, idempotent release, and rollback capabilities on error or cancellation.
@@ -167,8 +163,6 @@ The `/implement-spawn` engine MUST execute atomic ticket claiming on disk to tra
 - THEN the engine aborts the claim with exit code 1
 - AND emits an actionable diagnostic detailing the missing path or YAML parsing exception
 - AND leaves `task-graph.md` and repository Git status completely unmodified
-
----
 
 ### Requirement: One-Way Tab Spawning Contract (Fire-and-Forget)
 The `/implement-spawn` engine MUST spawn new conversation tabs using the `agentapi new-conversation` CLI binary with an ultra-lean starter prompt payload, operating under a strict fire-and-forget contract where worker tabs execute independently and terminate without cross-conversation IPC.
@@ -205,8 +199,6 @@ The `/implement-spawn` engine MUST spawn new conversation tabs using the `agenta
 - THEN the engine catches the CLI error without crashing the Command Center session
 - AND rolls back any claimed ticket status via the unclaim protocol
 - AND emits an actionable fallback diagnostic displaying the copy-pasteable 1-line `/implement` command enclosed in a 4-backtick bash code block for manual tab creation
-
----
 
 ### Requirement: Multi-Tab Concurrency & Workspace Safety
 The `/implement-spawn` engine MUST default to safe single-ticket execution and enforce explicit Concurrency Advisory warnings and capacity limits whenever multiple worker tabs are spawned simultaneously within the shared workspace repository.
@@ -245,8 +237,6 @@ The `/implement-spawn` engine MUST default to safe single-ticket execution and e
 - AND advises the operator that concurrent editing of the same file causes workspace thrashing and git lock contention
 - AND automatically falls back to sequential execution by launching only the primary ticket and leaving the colliding ticket in `ready-for-agent`
 
----
-
 ### Requirement: Command Center Feedback & Recommend-and-Stop Handoff
 The `/implement-spawn` engine MUST provide direct clickable conversation navigation links in chat, refresh task graph artifacts, report partial failure states gracefully, and immediately conclude its turn under Recommend-and-Stop without auto-advancing into implementation or subsequent phases.
 
@@ -279,10 +269,8 @@ The `/implement-spawn` engine MUST provide direct clickable conversation navigat
 - THEN the Command Center session concludes its turn immediately under **Recommend-and-Stop**
 - AND makes zero subsequent tool calls, executes no code edits, and awaits the operator's explicit return after worker inspection
 
----
-
 ### Requirement: Mechanical Hook-Gated Signaling & Reactive Auto-Chaining
-The `/implement-spawn` orchestration pipeline MUST decouple signal dispatch from LLM agent decision-making, binding ticket completion detection exclusively to mechanical on-disk signals, filesystem background watchers (`--watch`), and Antigravity native task wakeups, automatically advancing the unblocked DAG frontier without fragile network IPC or cross-project permission boundaries.
+The `/implement-spawn` orchestration pipeline MUST decouple signal dispatch from LLM agent decision-making, binding ticket completion detection exclusively to mechanical on-disk signals, hybrid filesystem background watchers (`--watch`), and Antigravity native task wakeups, automatically advancing the unblocked DAG frontier without fragile network IPC or cross-project permission boundaries.
 
 #### Scenario: [HOOK-TOKEN-01] Pending signal token generation upon verified ticket commit
 - GIVEN a worker session resolving a ticket at Step 5 of `/implement`
@@ -292,9 +280,11 @@ The `/implement-spawn` orchestration pipeline MUST decouple signal dispatch from
 
 #### Scenario: [WATCH-01] Filesystem background watcher for worker completion signals
 - GIVEN the Command Center session in standby state awaiting worker completion
-- WHEN Command Center launches `./scripts/implement-spawn.sh --watch` as a background task
+- WHEN the filesystem background watcher (`./scripts/implement-spawn.sh --watch`) executes
 - THEN the watcher polls local disk every 2.0 seconds for `.pending_signal_*.json`, `task-graph.md` resolved updates, or 100% DAG resolution
-- AND upon detecting a completion token or status change, unlinks the token and exits with code 0
+- AND operates under an extended timeout horizon of 3600 seconds (1 hour) to support long-running builds and multi-file implementations
+- AND emits a non-disruptive heartbeat log entry every 300 seconds (5 minutes) to its output stream (`[HEARTBEAT] Watching for active tickets in feature '<slug>' (elapsed: <time>, timeout: 3600s)...`) without interrupting Command Center context or burning LLM tokens
+- AND upon detecting a completion token or status change, unlinks the token and exits with code 0 within $\le 2$ seconds of detection
 - AND Antigravity delivers a native `<SYSTEM_MESSAGE>` into the Command Center context to reactively wake the session
 
 #### Scenario: [CLAIM-AUTH-01] One-time claim authorization token preventing self-collision false positives
@@ -314,41 +304,82 @@ The `/implement-spawn` orchestration pipeline MUST decouple signal dispatch from
 - GIVEN the Command Center session in standby state awaiting worker completion
 - WHEN the background watcher task exits 0 and Antigravity delivers the `<SYSTEM_MESSAGE>` completion notification
 - THEN the Command Center awakens, verifies the commit on HEAD, updates the on-disk task graph (`Status: resolved`), and calculates the newly unblocked active frontier
-- AND if `--auto` mode is enabled, immediately spawns the next unblocked frontier ticket via `agentapi new-conversation` without manual operator re-prompting
+- AND if `--auto` mode is enabled, immediately spawns the next unblocked frontier ticket via `agentapi new-conversation` and auto-forks a fresh detached background watcher without manual operator re-prompting or secondary tool dispatch
 
----
+#### Scenario: [ERR-WATCH-CORRUPT-01] Corrupt or malformed signal token graceful recovery
+- GIVEN a corrupted, truncated, or invalid JSON token file matching `.scratch/<feature-slug>/.pending_signal_*.json` (e.g. 0-byte file, malformed syntax, or missing `ticketId` / `commitSha`)
+- WHEN the filesystem background watcher (`./scripts/implement-spawn.sh --watch`) reads the token during its 2.0-second poll interval
+- THEN the watcher catches `JSONDecodeError` and `KeyError` exceptions safely without terminating or crashing
+- AND logs a diagnostic warning to `.scratch/<feature-slug>/.watcher.log` while isolating the corrupt token file
+- AND safely falls back to inspecting `task-graph.md` and ticket frontmatter state to determine ticket resolution
 
-## User Stories
+#### Scenario: [EDGE-SIGNAL-RACE-01] Concurrent signal token unlinking race condition guard
+- GIVEN multiple processes or concurrent watcher pollers inspecting `.scratch/<feature-slug>/`
+- WHEN a valid `.pending_signal_<tid>.json` file is detected and simultaneously unlinked by a concurrent process
+- THEN the watcher handles `FileNotFoundError` during token reading or unlinking gracefully (`missing_ok=True`)
+- AND continues its event loop without raising an unhandled exception or aborting execution
 
-- **As an Operator in the Command Center**, I want to spawn a fresh, isolated worker tab for an unblocked ticket with a single short command (`/implement-spawn 06`), so that I eliminate the manual friction of opening new tabs and copy-pasting prompt strings.
-- **As an Operator quoting recommendations**, I want to paste a ticket reference block and type `/implement-spawn kerjakan tiket ini`, so that the system autonomously extracts the ticket number and handles validation without manual retyping.
-- **As an Operator managing multi-ticket frontiers**, I want the option to spawn all unblocked frontier tickets at once (`/implement-spawn --frontier`) while receiving an explicit Concurrency Advisory, so that I can accelerate independent slices safely.
-- **As an Operator experiencing partial failures or CLI issues**, I want clear diagnostics and automatic claim rollbacks, so that my task graph never remains stuck in a corrupted `in-progress` state and I receive a manual fallback command.
-- **As an Operator seeking fully hands-off pipeline flow**, I want completion signals to be dispatched mechanically by the Stop Hook only after all tests and compiler checks pass 100% green, so that the Command Center auto-chains to the next ticket without premature wakeups or broken states.
-- **As a System Maintainer**, I want tab spawning to be immune to LLM hallucination and premature signal loops, so that completion tokens are physically verified against Git HEAD before any IPC notification occurs.
-- **As a Quality Custodian**, I want all candidate tickets to pass an autonomous pre-flight reconciliation and blocker validation gate before spawning, so that no worker tab is ever launched on a blocked, duplicate, or stale ticket.
+#### Scenario: [EDGE-WATCH-TIMEOUT-01] Graceful horizon exhaustion and non-zero-free standby exit
+- GIVEN the filesystem watcher running continuously up to the maximum 3600-second (1-hour) timeout horizon with periodic 300-second heartbeat emissions
+- WHEN the elapsed time reaches or exceeds 3600 seconds without detecting any `.pending_signal_*.json` token or task graph status transition
+- THEN the watcher emits `WATCH_TIMEOUT: Maximum horizon of 3600s reached without worker signal.` to its log
+- AND exits cleanly with return code 0 (rather than non-zero error) so that the Command Center awakens via standard `<SYSTEM_MESSAGE>`, audits worker liveness, and avoids triggering premature error escalation
 
----
+### Requirement: Strict Commit Identification & Zero Seam-Only Inference
+The ticket reconciliation engine MUST strictly require explicit ticket identifiers in Git commit messages to match commits with tickets, completely barring heuristic inference based purely on modified file seams (Zero Seam-Only Inference).
 
-## Testing Seams
+#### Scenario: [RECON-STRICT-01] Explicit ticket identifier mandatory in commit messages
+- GIVEN an uncompleted ticket in `Status: ready-for-agent` or `Status: in-progress` with declared physical seams
+- WHEN `resolve-ticket.sh --reconcile` (or `resolve_ticket.py::verify_commit_and_reconcile`) inspects git commit history on HEAD
+- THEN a commit is matched to the ticket if and only if the commit subject or body contains an explicit ticket identifier conforming to keyword patterns (`ticket #NN`, `issue #NN`, `tiket NN`), delimited brackets (`[NN]`, `(NN)`, `#NN`), or conventional commit scope (`feat(NN):`, `fix(NN):`)
+- AND upon finding a matching commit with an explicit identifier, the engine reconciles the ticket to `Status: resolved` and updates `task-graph.md`
 
-The following physical seams in the codebase are exercised and verified by this specification:
+#### Scenario: [ERR-RECON-SEAM-01] Rejection of seam-only commit inference without ticket identifier
+- GIVEN an uncompleted ticket declaring a physical file path in its seam metadata (e.g. `ind-bbma-reentry.mq4` or `scripts/core.py`)
+- WHEN a commit on HEAD modifies the identical physical file path but its commit subject and body contain zero explicit ticket identifiers (e.g. `feat(ind-bbma): scaffold hotkey parameter`)
+- THEN the reconciliation engine strictly rejects heuristic matching based purely on touched file paths (*Zero Seam-Only Inference*)
+- AND leaves the candidate ticket frontmatter unmutated in its current state (`ready-for-agent` or `in-progress`)
+- AND prevents downstream tickets from prematurely claiming unworked dependencies as resolved
 
-### Primary Interface & CLI Seam
-- `scripts/implement-spawn.sh`: Greenfield new public interface contract requiring vertical slice scaffolding in Ticket 01. Executable entrypoint wrapping Python core logic, resolving workspace root, and providing standard CLI options (`--frontier`, `--auto`, `--unclaim`, `--reset`, `--model`, `--root`). Internal helper mocking is strictly rejected in accordance with [SEAM-01] and [SEAM-02].
+#### Scenario: [EDGE-RECON-BARE-01] Rejection of bare digit matches in historical commit messages
+- GIVEN historical Git commits on HEAD containing incidental numeric digits in subjects (e.g. `Merge pull request #4`, `update EMA 200 period`, `release v2`)
+- WHEN `resolve-ticket.sh --reconcile` evaluates candidate tickets (e.g. Ticket 04 or Ticket 02) against commit history
+- THEN the identifier parser rejects bare numbers and incidental digits that lack explicit ticket keywords (`ticket`, `issue`, `tiket`), enclosing brackets, or conventional scopes
+- AND treats the commits as unrelated to the candidate tickets, leaving ticket frontmatter unmutated
 
-### Core Orchestration Logic Seam
-- `scripts/internal/implement_spawn.py`: Greenfield new public interface contract requiring vertical slice scaffolding in Ticket 01. Implements target parsing, Quote Mode regex extraction, blocker DAG inspection, atomic claim dispatch, `agentapi` CLI execution, Concurrency Advisory formatting, and reactive auto-advance loop. Internal helper mocking is strictly rejected in accordance with [SEAM-01] and [SEAM-02].
+#### Scenario: [ERR-RECON-MALFORM-01] Rejection of malformed ticket identifiers in commit messages
+- GIVEN historical Git commits on HEAD containing malformed or truncated ticket tokens (e.g. `ticket #`, `issue-`, `feat():`, `[]`, `(#)`)
+- WHEN `resolve-ticket.sh --reconcile` (or `resolve_ticket.py::verify_commit_and_reconcile`) evaluates candidate tickets against commit history
+- THEN the strict reconciliation parser safely rejects the malformed token as non-matching without throwing an uncaught exception
+- AND keeps candidate ticket frontmatter unmutated in its current state
+- AND continues batch reconciliation across remaining candidate tickets
 
-### Mechanical Hook-Gated Signaling Seams
-- `scripts/resolve-ticket.sh` and `scripts/internal/resolve_ticket.py`: Existing physical ticket resolution seams. Enhanced to generate pending signal token files upon verified commit verification on HEAD.
-- `scripts/adaptive-gate.sh` and `scripts/internal/adaptive_gate.py`: Existing physical Adaptive Quality Gate seams. Enhanced to inspect pending signal tokens and dispatch `agentapi send-message` strictly upon certified exit code 0 (`decision: "allow"`).
+### Requirement: Unified Spawner Auto-Backgrounding
+The `/implement-spawn` engine MUST automatically fork and detach the filesystem background watcher process directly upon spawning worker tabs in `--auto` mode, ensuring persistent monitoring and reactive auto-advancement without requiring secondary tool calls from the operator or orchestrator.
 
+#### Scenario: [AUTO-SPAWN-BG-01] In-process detached background watcher spawning on --auto
+- GIVEN an operator or orchestrator invoking `./scripts/implement-spawn.sh --frontier --auto` (or `--auto`)
+- WHEN the engine successfully spawns the candidate worker conversation tab via `agentapi new-conversation`
+- THEN it automatically spawns and detaches the filesystem background watcher process (`./scripts/implement-spawn.sh --watch`) in the background natively in the host environment
+- AND redirects the detached watcher's stdout and stderr to `.scratch/<feature-slug>/.watcher.log`
+- AND eliminates the requirement for the orchestrator to issue a secondary background tool call, allowing the Command Center to conclude its turn immediately under Recommend-and-Stop
 
-### Verification & Unit Test Seam
-- `tests/test_implement_spawn.py`: Greenfield test runner contract to be created in Ticket 01 exercising argument parsing, quote extraction, blocker validation gates, agentapi fallback handling, and task graph synchronization under Python unittest.
+#### Scenario: [ERR-AUTO-BG-01] Graceful fallback on background watcher process fork failure
+- GIVEN an invocation of `/implement-spawn --auto` in an environment where background process forking fails (e.g. process limits exceeded, permission denied, or missing executable permissions)
+- WHEN the spawner attempts to launch the detached background watcher process
+- THEN the engine catches the process spawn exception without terminating or rolling back the already-spawned worker conversation
+- AND emits an actionable diagnostic warning alerting the operator of the background watcher failure
+- AND displays the manual fallback command (`./scripts/implement-spawn.sh --watch`) in a 4-backtick code block for operator execution
 
-### Existing Supporting Infrastructure Seams
-- `scripts/claim-ticket.sh`: Existing physical CLI helper executing atomic ticket claims (`--claim`) and unclaims (`--unclaim`, `--reset`) on disk.
-- `scripts/resolve-ticket.sh`: Existing physical CLI helper executing autonomous pre-flight reconciliation against Git commit evidence on HEAD (`--reconcile`).
-- `scripts/internal/resolve_ticket.py`: Existing physical Python helper managing issue frontmatter updates, task graph rendering, cycle detection, and frontier discovery.
+#### Scenario: [EDGE-AUTO-LOG-01] Watcher output redirection and log file rotation
+- GIVEN a long-running background watcher writing periodic heartbeat and event logs to `.scratch/<feature-slug>/.watcher.log`
+- WHEN the log file exceeds standard operational size bounds (e.g. 5 MB) or a new auto-spawn session begins
+- THEN the engine opens or rotates the log file with append permissions and records process start metadata (PID, feature slug, timeout horizon)
+- AND ensures the watcher process does not lock the log file or prevent reading by diagnostic tools
+
+#### Scenario: [EDGE-AUTO-PID-01] Idempotent background watcher spawn and existing process reuse
+- GIVEN an active background watcher already running for the target feature recorded in `.scratch/<feature-slug>/.watcher.pid`
+- WHEN `./scripts/implement-spawn.sh --frontier --auto` is invoked again during multi-ticket processing
+- THEN the spawner checks the process liveness of the recorded PID
+- AND if the existing watcher process is active and running, skips spawning a redundant duplicate watcher process
+- AND if the recorded PID is dead or stale, safely cleans up the stale PID file before launching a fresh detached watcher process

@@ -8360,23 +8360,6 @@ def verify_commit_and_reconcile(
     ticket_meta = _parse_ticket_file_metadata(ticket_content, ticket_path.name)
     scenario_tags = ticket_meta.get("scenario_tags", [])
 
-    associated_paths: list[str] = []
-    raw_seam = str(ticket_meta.get("seam", "")).strip()
-    if raw_seam:
-        seam_path = raw_seam.split("#", 1)[0].strip()
-        if seam_path:
-            associated_paths.append(seam_path.replace("\\", "/"))
-    raw_ctx = str(ticket_meta.get("context", "")).strip()
-    if raw_ctx:
-        ctx_path = raw_ctx.split("#", 1)[0].strip()
-        if ctx_path:
-            associated_paths.append(ctx_path.replace("\\", "/"))
-    raw_ver = str(ticket_meta.get("verification", "")).strip()
-    if raw_ver:
-        for token in raw_ver.split():
-            if ("/" in token or "." in token) and not token.startswith("-"):
-                associated_paths.append(token.strip("'\";,").replace("\\", "/"))
-
     verified_sha: str | None = None
     if commit_sha and str(commit_sha).strip():
         clean_sha = str(commit_sha).strip()
