@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Sequence
+from typing import Any, Iterator, Mapping, Sequence, TextIO
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -210,7 +210,7 @@ class ClaimResult:
     def __bool__(self) -> bool:
         return self.success
 
-    def __iter__(self) -> Iterator[Any]:
+    def __iter__(self) -> Iterator[bool | str]:
         return iter((self.success, self.diagnostic))
 
 
@@ -455,7 +455,7 @@ class ReactiveSignalResult:
     def __bool__(self) -> bool:
         return self.success
 
-    def __iter__(self) -> Iterator[Any]:
+    def __iter__(self) -> Iterator[bool | str]:
         return iter((self.success, self.diagnostic))
 
     def __str__(self) -> str:
@@ -472,6 +472,58 @@ class ReactiveSignalResult:
             "spawned_ticket": self.spawned_ticket,
             "spawned_conversation_id": self.spawned_conversation_id,
             "diagnostic": self.diagnostic,
+        }
+
+
+class AutoForkResult:
+    """
+    [AUTO-SPAWN-BG-01] & [ERR-AUTO-BG-01]: Structured outcome of auto_fork_background_watcher.
+    """
+    success: bool
+    pid: int | None
+    is_existing: bool
+    diagnostic: str
+    fallback_command: str
+    log_file: Path | None
+    pid_file: Path | None
+
+    def __init__(
+        self,
+        success: bool,
+        *,
+        pid: int | None = None,
+        is_existing: bool = False,
+        diagnostic: str = "",
+        fallback_command: str = "./scripts/implement-spawn.sh --watch",
+        log_file: Path | None = None,
+        pid_file: Path | None = None,
+    ) -> None:
+        self.success = success
+        self.pid = pid
+        self.is_existing = is_existing
+        self.diagnostic = diagnostic
+        self.fallback_command = fallback_command
+        self.log_file = log_file
+        self.pid_file = pid_file
+
+    def __bool__(self) -> bool:
+        return self.success
+
+    def __iter__(self) -> Iterator[bool | str]:
+        return iter((self.success, self.diagnostic))
+
+    def __str__(self) -> str:
+        return self.diagnostic
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "success": self.success,
+            "pid": self.pid,
+            "is_existing": self.is_existing,
+            "diagnostic": self.diagnostic,
+            "fallback_command": self.fallback_command,
+            "log_file": str(self.log_file) if self.log_file else None,
+            "pid_file": str(self.pid_file) if self.pid_file else None,
         }
 
 
@@ -3132,9 +3184,15 @@ def handle_reactive_signal(
         re.IGNORECASE,
     )
     if not m:
+        m = re.search(
+            r"SIGNAL_RECEIVED:\s*Ticket\s*(?:ticket-|issue-|#)?([0-9]{1,3}|[a-zA-Z0-9_-]+)\s+completed\s*\(commit:\s*([0-9a-fA-F]+)\)",
+            clean_msg,
+            re.IGNORECASE,
+        )
+    if not m:
         return ReactiveSignalResult(
             success=False,
-            diagnostic=f"Invalid signal message format: '{signal_message}'. Expected 'DONE:<ticketId> commit=<commitSha>'.",
+            diagnostic=f"Invalid signal message format: '{signal_message}'. Expected 'DONE:<ticketId> commit=<commitSha>' or 'SIGNAL_RECEIVED: Ticket <ticketId> completed (commit: <commitSha>)'.",
         )
 
     raw_id = m.group(1).strip()
@@ -3234,18 +3292,22 @@ def handle_reactive_signal(
                 m_tf = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", ticket_file.name)
                 if m_tf and f"{int(m_tf.group(1)):02d}" == canonical_id:
                     try:
-                        tf_text = ticket_file.read_text(encoding="utf-8")
-                        new_tf_text = re.sub(
-                            r"(?m)^(status\s*:\s*).*$",
-                            r"\g<1>resolved",
-                            tf_text,
-                            count=1,
-                            flags=re.IGNORECASE,
-                        )
-                        if new_tf_text != tf_text:
-                            ticket_file.write_text(new_tf_text, encoding="utf-8")
+                        v = ManifestValidator()
+                        v.update_ticket_status(ticket_file, "resolved", commit_sha=commit_sha)
                     except Exception:
-                        pass
+                        try:
+                            tf_text = ticket_file.read_text(encoding="utf-8")
+                            new_tf_text = re.sub(
+                                r"(?m)^(status\s*:\s*).*$",
+                                r"\g<1>resolved",
+                                tf_text,
+                                count=1,
+                                flags=re.IGNORECASE,
+                            )
+                            if new_tf_text != tf_text:
+                                ticket_file.write_text(new_tf_text, encoding="utf-8")
+                        except Exception:
+                            pass
 
     # 3. Calculate newly unblocked active frontier
     unblocked_frontier = resolve_active_frontier(root_dir=resolved_root)
@@ -3297,6 +3359,13 @@ def handle_reactive_signal(
                         f"Task graph updated to ✅ resolved. "
                         f"Autonomously spawned next unblocked frontier ticket {spawned_ticket} (conversation: {spawned_conv_id})."
                     )
+                    w_res = auto_fork_background_watcher(
+                        root_dir=resolved_root,
+                        feature_dir=resolved_feature,
+                        env=active_env,
+                    )
+                    if w_res.diagnostic:
+                        diag = f"{diag}\n\n{w_res.diagnostic}"
                 else:
                     diag = (
                         f"Reactive signal processed for ticket {canonical_id}. "
@@ -3339,11 +3408,68 @@ def handle_reactive_signal(
     )
 
 
+def _isolate_corrupt_signal_file(sf: Path) -> Path | None:
+    """
+    [ERR-WATCH-CORRUPT-01] Quarantines a corrupted or malformed signal token file.
+    Renames sf to .corrupt_<sf.name> to prevent repeated scanning in the watcher poll loop.
+    """
+    try:
+        corrupt_dest = sf.parent / f".corrupt_{sf.name}"
+        sf.replace(corrupt_dest)
+        return corrupt_dest
+    except FileNotFoundError:
+        return None
+    except Exception:
+        try:
+            sf.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return None
+
+
+def _scan_resolved_ticket_ids(task_graph: Path, issues_dir: Path) -> set[str]:
+    """Scans task-graph.md and issues/*.md frontmatter to harvest resolved ticket IDs."""
+    resolved: set[str] = set()
+    if task_graph.is_file():
+        try:
+            tg_text = task_graph.read_text(encoding="utf-8")
+            for match in re.finditer(
+                r"\|\s*\[?#?0*(\d+)\]?\(?[^|]*\)?\s*\|[^|]*\|[^|]*\|\s*(?:✅\s*)?resolved\b",
+                tg_text,
+                re.IGNORECASE,
+            ):
+                resolved.add(match.group(1).lstrip("0") or "0")
+                resolved.add(match.group(1))
+        except Exception:
+            pass
+
+    if issues_dir.is_dir():
+        for tf in issues_dir.glob("*.md"):
+            try:
+                txt = tf.read_text(encoding="utf-8")
+                status_match = re.search(r"(?im)^\s*(?:\*\*Status:\*\*|Status:)\s*([^\n\r]+)", txt)
+                if status_match and is_status_resolved(status_match.group(1)):
+                    m = re.match(r"^0*(\d+)", tf.name)
+                    if m:
+                        resolved.add(m.group(1).lstrip("0") or "0")
+                        resolved.add(m.group(1))
+                    else:
+                        tm = re.search(r"(?im)^#\s*0*(\d+):", txt)
+                        if tm:
+                            resolved.add(tm.group(1).lstrip("0") or "0")
+                            resolved.add(tm.group(1))
+            except Exception:
+                pass
+    return resolved
+
+
 def watch_for_signals(
     root_dir: Path,
     feature_dir: Path | None = None,
-    timeout: int = 600,
+    timeout: float = 3600,
     poll_interval: float = 2.0,
+    heartbeat_interval: float = 300.0,
+    stream: TextIO | None = None,
 ) -> tuple[int, str]:
     """
     [WATCH-01] Filesystem background watcher for worker completion signals.
@@ -3354,6 +3480,7 @@ def watch_for_signals(
     3. The entire DAG in issues/ transitions to 100% resolved.
     Exits 0 on timeout so the agent can safely check progress without crashing.
     """
+    out = stream if stream is not None else sys.stdout
     resolved_feature = feature_dir or find_feature_dir(root_dir)
     if not resolved_feature or not resolved_feature.is_dir():
         msg = f"Error: Feature directory not found under {root_dir}/.scratch"
@@ -3361,62 +3488,91 @@ def watch_for_signals(
         return 1, msg
 
     start_time = time.time()
+    last_heartbeat = start_time
     task_graph_file = resolved_feature / "task-graph.md"
+    issues_dir = resolved_feature / "issues"
+    timeout_disp = int(timeout) if timeout == int(timeout) else timeout
 
-    # Capture initial resolved tickets from task-graph.md
-    initial_resolved: set[str] = set()
-    if task_graph_file.is_file():
-        try:
-            tg_text = task_graph_file.read_text(encoding="utf-8")
-            for match in re.finditer(r"\|\s*\[?#?0*(\d+)\]?\(?[^|]*\)?\s*\|[^|]*\|[^|]*\|\s*(?:✅\s*)?resolved\b", tg_text, re.IGNORECASE):
-                initial_resolved.add(match.group(1))
-        except Exception:
-            pass
+    initial_resolved = _scan_resolved_ticket_ids(task_graph_file, issues_dir)
 
-    sys.stdout.write(f"Watcher started for feature '{resolved_feature.name}' (timeout: {timeout}s)...\n")
-    sys.stdout.flush()
+    out.write(f"Watcher started for feature '{resolved_feature.name}' (timeout: {timeout_disp}s)...\n")
+    out.flush()
 
     while True:
-        elapsed = time.time() - start_time
+        now = time.time()
+        elapsed = now - start_time
         if elapsed >= timeout:
-            msg = f"WATCH_TIMEOUT: No new worker signal detected after {int(elapsed)}s."
-            sys.stdout.write(f"{msg}\n")
-            sys.stdout.flush()
+            msg = f"WATCH_TIMEOUT: Maximum horizon of {timeout_disp}s reached without worker signal."
+            out.write(f"{msg}\n")
+            out.flush()
             return 0, msg
 
-        # Check 1: Pending signal files (.pending_signal_*.json)
+        # Non-disruptive periodic heartbeat logging every 300 seconds (or heartbeat_interval)
+        if (now - last_heartbeat) >= heartbeat_interval:
+            last_heartbeat = now
+            hb_msg = f"[HEARTBEAT] Watching for active tickets in feature '{resolved_feature.name}' (elapsed: {int(elapsed)}s, timeout: {timeout_disp}s)..."
+            out.write(f"{hb_msg}\n")
+            out.flush()
+
         signal_files = sorted(resolved_feature.glob(".pending_signal_*.json"))
+        corrupt_tids: list[str] = []
         for sf in signal_files:
             try:
-                data = json.loads(sf.read_text(encoding="utf-8"))
-                tid = str(data.get("ticketId", "")).strip()
-                commit = str(data.get("commitSha", "")).strip()
+                raw_text = sf.read_text(encoding="utf-8")
+                data = json.loads(raw_text)
+                if not isinstance(data, dict):
+                    raise KeyError("Malformed token: root JSON is not an object")
+                if "ticketId" not in data or not str(data["ticketId"]).strip():
+                    raise KeyError("Missing required field 'ticketId'")
+                if "commitSha" not in data or not str(data["commitSha"]).strip():
+                    raise KeyError("Missing required field 'commitSha'")
+                tid = str(data["ticketId"]).strip()
+                commit = str(data["commitSha"]).strip()
                 sf.unlink(missing_ok=True)
                 msg = f"SIGNAL_RECEIVED: Ticket {tid} completed (commit: {commit})."
-                sys.stdout.write(f"{msg}\n")
-                sys.stdout.flush()
+                out.write(f"{msg}\n")
+                out.flush()
                 return 0, msg
-            except Exception:
-                pass
+            except FileNotFoundError:
+                # [EDGE-SIGNAL-RACE-01]: Token removed concurrently by another process during read/unlink
+                continue
+            except (json.JSONDecodeError, KeyError) as err:
+                # [ERR-WATCH-CORRUPT-01]: Corrupted, truncated, or invalid JSON token
+                log_file = resolved_feature / ".watcher.log"
+                warn_msg = f"[WARNING] Corrupt signal token detected in '{sf.name}': {type(err).__name__}: {err}"
+                try:
+                    with log_file.open("a", encoding="utf-8") as lf:
+                        lf.write(f"{warn_msg}\n")
+                except Exception:
+                    pass
+                out.write(f"{warn_msg}\n")
+                out.flush()
+                _isolate_corrupt_signal_file(sf)
+                sm = re.search(r"\.pending_signal_([a-zA-Z0-9_-]+)\.json", sf.name)
+                if sm:
+                    corrupt_tids.append(sm.group(1))
+                continue
 
-        # Check 2: task-graph.md status changes
-        if task_graph_file.is_file():
-            try:
-                tg_text = task_graph_file.read_text(encoding="utf-8")
-                current_resolved: set[str] = set()
-                for match in re.finditer(r"\|\s*\[?#?0*(\d+)\]?\(?[^|]*\)?\s*\|[^|]*\|[^|]*\|\s*(?:✅\s*)?resolved\b", tg_text, re.IGNORECASE):
-                    current_resolved.add(match.group(1))
-                new_resolved = current_resolved - initial_resolved
-                if new_resolved:
-                    msg = f"TASK_GRAPH_UPDATED: Newly resolved tickets: {sorted(new_resolved)}."
-                    sys.stdout.write(f"{msg}\n")
-                    sys.stdout.flush()
+        current_resolved = _scan_resolved_ticket_ids(task_graph_file, issues_dir)
+
+        new_resolved = current_resolved - initial_resolved
+        if new_resolved:
+            msg = f"TASK_GRAPH_UPDATED: Newly resolved tickets: {sorted(new_resolved)}."
+            out.write(f"{msg}\n")
+            out.flush()
+            return 0, msg
+
+        # [ERR-WATCH-CORRUPT-01] Fallback for corrupt signals if ticket was already resolved in task graph / frontmatter
+        if corrupt_tids:
+            for c_tid in corrupt_tids:
+                c_norm = c_tid.lstrip("0") or "0" if c_tid.isdigit() else c_tid
+                if c_norm in current_resolved or c_tid in current_resolved:
+                    msg = f"TASK_GRAPH_UPDATED: Ticket {c_tid} verified resolved via task graph / frontmatter inspection."
+                    out.write(f"{msg}\n")
+                    out.flush()
                     return 0, msg
-            except Exception:
-                pass
 
         # Check 3: Check if all tickets in issues/ are resolved
-        issues_dir = resolved_feature / "issues"
         if issues_dir.is_dir():
             ticket_files = list(issues_dir.glob("*.md"))
             if ticket_files:
@@ -3424,7 +3580,8 @@ def watch_for_signals(
                 for tf in ticket_files:
                     try:
                         txt = tf.read_text(encoding="utf-8")
-                        if not re.search(r"(?i)(?:\*\*Status:\*\*|Status:)\s*resolved\b", txt):
+                        status_match = re.search(r"(?im)^\s*(?:\*\*Status:\*\*|Status:)\s*([^\n\r]+)", txt)
+                        if not status_match or not is_status_resolved(status_match.group(1)):
                             all_done = False
                             break
                     except Exception:
@@ -3432,11 +3589,321 @@ def watch_for_signals(
                         break
                 if all_done:
                     msg = "DAG_COMPLETED: All tickets in task graph are resolved."
-                    sys.stdout.write(f"{msg}\n")
-                    sys.stdout.flush()
+                    out.write(f"{msg}\n")
+                    out.flush()
                     return 0, msg
 
         time.sleep(poll_interval)
+
+
+def is_process_alive(pid: int | None) -> bool:
+    """
+    [EDGE-AUTO-PID-01]: Checks process liveness on the host using os.kill(pid, 0)
+    on Unix, and kernel32.OpenProcess query on Windows.
+    Returns True if the process exists and is active, False otherwise.
+    """
+    if pid is None or pid <= 0:
+        return False
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not handle:
+                return False
+            try:
+                exit_code = ctypes.c_ulong()
+                if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                    return bool(exit_code.value == STILL_ACTIVE)
+                return False
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        # Process exists but caller lacks permission to signal it
+        return True
+    except OSError as exc:
+        import errno
+        if exc.errno == errno.EPERM:
+            return True
+        return False
+
+
+_ACTIVE_DETACHED_PROCS: list[subprocess.Popen[bytes]] = []
+
+
+def rotate_watcher_log(
+    log_file: Path | str,
+    max_bytes: int = 5 * 1024 * 1024,
+) -> Path | None:
+    """
+    [EDGE-AUTO-LOG-01]: Checks log size bounds and rotates .watcher.log if its size
+    meets or exceeds max_bytes.
+    Generates a timestamped backup (.watcher.log.<ts> or .watcher.log.<ts>_<counter>),
+    renames the existing log file, and returns the Path to the rotated backup file.
+    Returns None if no rotation was needed or if log_file does not exist.
+    """
+    path = Path(log_file)
+    if not path.is_file():
+        return None
+    try:
+        if path.stat().st_size >= max_bytes:
+            ts = int(time.time())
+            backup_log = path.parent / f"{path.name}.{ts}"
+            counter = 1
+            while backup_log.exists():
+                backup_log = path.parent / f"{path.name}.{ts}_{counter}"
+                counter += 1
+            path.rename(backup_log)
+            return backup_log
+    except OSError:
+        pass
+    return None
+
+
+def _resolve_pid_path(target: Path | str) -> Path:
+    """Resolves target to a concrete .watcher.pid Path."""
+    path = Path(target)
+    if path.is_file():
+        return path
+    if path.is_dir():
+        return path / ".watcher.pid"
+    return path if path.suffix else path / ".watcher.pid"
+
+
+def get_active_watcher_pid(pid_file_or_feature_dir: Path | str) -> int | None:
+    """
+    [EDGE-AUTO-PID-01]: Checks process liveness of the watcher recorded in .watcher.pid.
+    Accepts either a direct Path to .watcher.pid or a feature directory Path.
+    Returns the integer PID if the file exists and the recorded process is alive,
+    or None if the file does not exist, is invalid, or the process is dead.
+    """
+    pid_file = _resolve_pid_path(pid_file_or_feature_dir)
+    if not pid_file.is_file():
+        return None
+    try:
+        pid_str = pid_file.read_text(encoding="utf-8").strip()
+        m = re.search(r"(-?\d+)", pid_str)
+        if m:
+            val = int(m.group(1))
+            if val > 0 and is_process_alive(val):
+                return val
+    except Exception:
+        pass
+    return None
+
+
+def cleanup_stale_pid_file(pid_file_or_feature_dir: Path | str) -> bool:
+    """
+    [EDGE-AUTO-PID-01]: Safely cleans up stale or corrupt .watcher.pid files.
+    Accepts either a direct Path to .watcher.pid or a feature directory Path.
+    Returns True if the file was removed or did not exist, False on OSError.
+    """
+    pid_file = _resolve_pid_path(pid_file_or_feature_dir)
+    if not pid_file.is_file():
+        return True
+    try:
+        pid_file.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def record_watcher_start_metadata(
+    log_file: Path | str,
+    feature_slug: str,
+    timeout_horizon: int | float,
+    pid: int | None = None,
+) -> None:
+    """
+    [EDGE-AUTO-LOG-01]: Records process start metadata (PID, feature slug, timeout horizon)
+    into .watcher.log. Ensures file exists and has permissions readable by diagnostic tools.
+    """
+    path = Path(log_file)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now(timezone.utc).isoformat()
+    pid_str = str(pid) if pid is not None else "pending"
+    header = (
+        f"=== Watcher Spawn Session Started: {timestamp} (Feature: {feature_slug}, Timeout: {int(timeout_horizon)}s) ===\n"
+        f"Process Metadata: PID={pid_str}, feature_slug={feature_slug}, timeout_horizon={int(timeout_horizon)}s\n"
+    )
+    with path.open("a", encoding="utf-8") as f:
+        f.write(header)
+    try:
+        os.chmod(path, 0o644)
+    except OSError:
+        pass
+
+
+def auto_fork_background_watcher(
+    root_dir: Path | str | None = None,
+    feature_dir: Path | str | None = None,
+    *,
+    timeout: int | float = 3600,
+    command: Sequence[str] | None = None,
+    env: Mapping[str, str] | None = None,
+    log_max_bytes: int = 5 * 1024 * 1024,
+) -> AutoForkResult:
+    """
+    [AUTO-SPAWN-BG-01], [ERR-AUTO-BG-01], [EDGE-AUTO-PID-01], [EDGE-AUTO-LOG-01]:
+    In-process detached background watcher spawning and PID liveness engine.
+    - Idempotently reuses existing active watcher if PID in .watcher.pid is alive.
+    - Cleans up stale/dead PID file if the prior process exited.
+    - Rotates .watcher.log if it exceeds log_max_bytes.
+    - Detaches background watcher process redirecting stdout/stderr to .watcher.log.
+    - Records watcher PID in .watcher.pid.
+    - On failure, catches exception and provides 4-backtick fallback command.
+    """
+    resolved_root = Path(root_dir).resolve() if root_dir else find_workspace_root()
+    resolved_feature = Path(feature_dir).resolve() if feature_dir else find_feature_dir(resolved_root)
+    if not resolved_feature:
+        resolved_feature = resolved_root / ".scratch" / "default"
+
+    pid_file = resolved_feature / ".watcher.pid"
+    log_file = resolved_feature / ".watcher.log"
+    fallback_cmd = "./scripts/implement-spawn.sh --watch"
+
+    try:
+        resolved_feature.mkdir(parents=True, exist_ok=True)
+
+        # [EDGE-AUTO-PID-01]: Check if active watcher already exists for target feature
+        active_pid = get_active_watcher_pid(pid_file)
+        if active_pid is not None:
+            return AutoForkResult(
+                success=True,
+                pid=active_pid,
+                is_existing=True,
+                diagnostic=(
+                    f"Background watcher is already active for feature '{resolved_feature.name}' "
+                    f"(PID: {active_pid}). Reusing existing watcher."
+                ),
+                fallback_command=fallback_cmd,
+                log_file=log_file,
+                pid_file=pid_file,
+            )
+        else:
+            # Stale PID file; clean it up safely before fresh spawn
+            cleanup_stale_pid_file(pid_file)
+
+        # [EDGE-AUTO-LOG-01]: Check log size bounds and rotate if necessary
+        rotate_watcher_log(log_file, max_bytes=log_max_bytes)
+
+        safe_timeout = int(timeout) if timeout and timeout > 0 else 3600
+        if command is not None:
+            cmd = list(command)
+        else:
+            sh_script = resolved_root / "scripts" / "implement-spawn.sh"
+            if not sh_script.is_file():
+                sh_script = REPO_ROOT / "scripts" / "implement-spawn.sh"
+
+            if sys.platform != "win32" and sh_script.is_file() and os.access(sh_script, os.X_OK):
+                cmd = [str(sh_script), "--watch", "--root", str(resolved_root)]
+            else:
+                py_impl = REPO_ROOT / "scripts" / "internal" / "implement_spawn.py"
+                if not py_impl.is_file():
+                    py_impl = Path(__file__).resolve()
+                cmd = [sys.executable, str(py_impl), "--watch", "--root", str(resolved_root)]
+
+            if safe_timeout != 3600:
+                cmd.extend(["--timeout", str(safe_timeout)])
+
+        # [AUTO-SPAWN-BG-01]: Fork detached background watcher process
+        log_fd = open(log_file, "a", encoding="utf-8")
+        try:
+            os.chmod(log_file, 0o644)
+        except OSError:
+            pass
+
+        proc: subprocess.Popen[bytes] | None = None
+        try:
+            timestamp = datetime.now(timezone.utc).isoformat()
+            log_fd.write(
+                f"=== Watcher Spawn Session Started: {timestamp} (Feature: {resolved_feature.name}, Timeout: {safe_timeout}s) ===\n"
+                f"Process Metadata: PID pending, feature={resolved_feature.name}, timeout_horizon={safe_timeout}s\n"
+            )
+            log_fd.flush()
+
+            popen_kwargs: dict[str, Any] = {
+                "stdin": subprocess.DEVNULL,
+                "stdout": log_fd,
+                "stderr": subprocess.STDOUT,
+                "cwd": str(resolved_root),
+            }
+            if env is not None:
+                popen_kwargs["env"] = dict(env)
+            if sys.platform == "win32":
+                creationflags = (
+                    getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                    | getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+                )
+                popen_kwargs["creationflags"] = creationflags
+            else:
+                popen_kwargs["start_new_session"] = True
+
+            proc = subprocess.Popen(cmd, **popen_kwargs)
+            _ACTIVE_DETACHED_PROCS.append(proc)
+            pid = proc.pid
+
+            # Record PID in .watcher.pid; if recording fails, kill orphan process
+            try:
+                pid_file.write_text(f"{pid}\n", encoding="utf-8")
+            except Exception as write_err:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    pass
+                if proc in _ACTIVE_DETACHED_PROCS:
+                    _ACTIVE_DETACHED_PROCS.remove(proc)
+                raise write_err
+
+            log_fd.write(
+                f"=== Watcher Process Detached (PID: {pid}, Feature: {resolved_feature.name}, Timeout Horizon: {safe_timeout}s) ===\n"
+            )
+            log_fd.flush()
+        finally:
+            log_fd.close()
+
+        return AutoForkResult(
+            success=True,
+            pid=pid,
+            is_existing=False,
+            diagnostic=(
+                f"Background watcher process detached (PID: {pid}, log: {log_file.name}). "
+                f"Monitoring feature '{resolved_feature.name}'."
+            ),
+            fallback_command=fallback_cmd,
+            log_file=log_file,
+            pid_file=pid_file,
+        )
+    except Exception as exc:
+        # [ERR-AUTO-BG-01]: Catch process spawn failure, construct actionable warning and 4-backtick fallback block
+        diag = (
+            f"⚠️ [ERR-AUTO-BG-01] Background watcher process fork failed: {exc}\n"
+            f"Actionable Diagnostic: The filesystem background watcher could not be detached automatically.\n"
+            f"The spawned worker conversation is active and has not been rolled back.\n"
+            f"To manually monitor worker completion signals, run the following fallback command:\n\n"
+            f"````bash\n"
+            f"{fallback_cmd}\n"
+            f"````"
+        )
+        return AutoForkResult(
+            success=False,
+            pid=None,
+            is_existing=False,
+            diagnostic=diag,
+            fallback_command=fallback_cmd,
+            log_file=log_file,
+            pid_file=pid_file,
+        )
 
 
 def build_parser(discovered_root: Path) -> argparse.ArgumentParser:
@@ -3501,8 +3968,8 @@ def build_parser(discovered_root: Path) -> argparse.ArgumentParser:
     parser.add_argument(
         "--timeout",
         type=int,
-        default=600,
-        help="Watcher timeout in seconds (default: 600).",
+        default=3600,
+        help="Watcher timeout in seconds (default: 3600).",
     )
     parser.add_argument(
         "--model",
@@ -3515,6 +3982,9 @@ def build_parser(discovered_root: Path) -> argparse.ArgumentParser:
         help=f"Workspace or repository root directory (discovered: {discovered_root}).",
     )
     return parser
+
+
+create_argument_parser = build_parser
 
 
 def implement_spawn_entrypoint(
@@ -3611,7 +4081,7 @@ def implement_spawn_entrypoint(
     # [WATCH-SPAWN-01]: Run filesystem background watcher for worker completion signals
     if getattr(args, "watch", False):
         feat_dir = find_feature_dir(root_path)
-        timeout_val = getattr(args, "timeout", 600) or 600
+        timeout_val = getattr(args, "timeout", 3600) or 3600
         watch_code, watch_msg = watch_for_signals(
             root_dir=root_path,
             feature_dir=feat_dir,
@@ -3813,7 +4283,20 @@ def implement_spawn_entrypoint(
                         root_dir=root_path,
                         feature_dir=feature_dir,
                     )
+                    watcher_diag = ""
+                    if getattr(args, "auto", False):
+                        w_res = auto_fork_background_watcher(
+                            root_dir=root_path,
+                            feature_dir=feature_dir,
+                            timeout=getattr(args, "timeout", 3600) or 3600,
+                            env=active_env,
+                        )
+                        if w_res.diagnostic:
+                            watcher_diag = f"\n\n{w_res.diagnostic}"
+
                     final_feedback = f"{seam_collision_diag}\n\n{turn_result}" if seam_collision_diag else str(turn_result)
+                    if watcher_diag:
+                        final_feedback = f"{final_feedback}{watcher_diag}"
                     return SpawnExitStatus(
                         0,
                         message=final_feedback,
@@ -3861,7 +4344,20 @@ def implement_spawn_entrypoint(
                         root_dir=root_path,
                         feature_dir=feature_dir,
                     )
+                    watcher_diag = ""
+                    if getattr(args, "auto", False) and succeeded_results:
+                        w_res = auto_fork_background_watcher(
+                            root_dir=root_path,
+                            feature_dir=feature_dir,
+                            timeout=getattr(args, "timeout", 3600) or 3600,
+                            env=active_env,
+                        )
+                        if w_res.diagnostic:
+                            watcher_diag = f"\n\n{w_res.diagnostic}"
+
                     multi_feedback = f"{seam_collision_diag}\n\n{multi_turn_result}" if seam_collision_diag else str(multi_turn_result)
+                    if watcher_diag:
+                        multi_feedback = f"{multi_feedback}{watcher_diag}"
                     return SpawnExitStatus(
                         0,
                         message=multi_feedback,
