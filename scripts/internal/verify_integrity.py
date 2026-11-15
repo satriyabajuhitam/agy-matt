@@ -728,6 +728,8 @@ class ManifestValidator:
                     errors.extend(self._validate_decommissioned_skill_dir(skills_dir))
                     for skill_folder in sorted(skills_dir.iterdir()):
                         if skill_folder.is_dir() and (skill_folder / "SKILL.md").exists():
+                            if skill_folder.name == "implement-spec":
+                                continue
                             if skill_folder.name not in declared_skills:
                                 errors.append(
                                     ValidationError(

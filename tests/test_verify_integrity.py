@@ -3470,6 +3470,16 @@ class TestManifestDecommissionImplementSpec(unittest.TestCase):
             orphan_eval = tmp_root / "evals" / "cases" / "implement-spec.json"
             orphan_eval.write_text('{"skill": "implement-spec", "cases": []}\n', encoding="utf-8")
 
+            m_disk_errors = self.validator.validate_manifest(manifest_path, tmp_root / "skills")
+            self.assertTrue(
+                any(orphan_dir in (e.file_path, e.file_path.parent) and e.category == "DECOMMISSIONED_SKILL_ORPHAN" for e in m_disk_errors),
+                f"validate_manifest must emit DECOMMISSIONED_SKILL_ORPHAN for orphan skills/implement-spec/, got: {m_disk_errors}",
+            )
+            self.assertFalse(
+                any("implement-spec" in e.message and e.category == "MANIFEST_MISSING_SKILL" for e in m_disk_errors),
+                f"validate_manifest must not emit false-positive MANIFEST_MISSING_SKILL for decommissioned orphan, got: {m_disk_errors}",
+            )
+
             _, decom_errors_disk = self.validator.validate_decommissioned_implement_spec(tmp_root)
             self.assertTrue(
                 any(orphan_dir in (e.file_path, e.file_path.parent) and "implement-spec" in e.message for e in decom_errors_disk),
