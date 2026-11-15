@@ -24,6 +24,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from scripts.internal.implement_spawn import (
     DEFAULT_MAX_CONCURRENCY,
+    AutoForkResult,
     BatchGovernorResult,
     BlockerValidationResult,
     ClaimConflictResult,
@@ -33,6 +34,7 @@ from scripts.internal.implement_spawn import (
     SpawnExitStatus,
     SpawnTabResult,
     UnclaimResult,
+    auto_fork_background_watcher,
     build_worker_prompt,
     check_claim_conflicts,
     check_concurrency_governor,
@@ -45,6 +47,7 @@ from scripts.internal.implement_spawn import (
     format_concurrency_advisory,
     handle_reactive_signal,
     implement_spawn_entrypoint,
+    is_process_alive,
     main as implement_spawn_main,
     parse_targets,
     ReactiveSignalResult,
@@ -4865,7 +4868,7 @@ class TestCodeReviewStandardsRemediation(unittest.TestCase):
 
         for cls in classes:
             with self.subTest(cls=cls.__name__):
-                hints = typing.get_type_hints(cls.__iter__)
+                hints = typing.get_type_hints(getattr(cls, "__iter__"))
                 ret = hints.get("return")
                 origin = get_origin(ret) or ret
                 self.assertTrue(
@@ -4882,8 +4885,1525 @@ class TestCodeReviewStandardsRemediation(unittest.TestCase):
         self.assertNotIn("Check if commit_sha is an ancestor or verify existence", content)
 
 
+class TestHybridWatcher(unittest.TestCase):
+    """
+    Ticket 03: Hybrid Watcher Engine & Heartbeat Logging.
+    Validates [WATCH-01] and [EDGE-WATCH-TIMEOUT-01].
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="test_hybrid_watcher_")
+        self.test_dir = Path(self.temp_dir)
+        self.feature_slug = "hybrid-watcher"
+        self.feature_dir = self.test_dir / ".scratch" / self.feature_slug
+        self.feature_dir.mkdir(parents=True, exist_ok=True)
+        self.task_graph = self.feature_dir / "task-graph.md"
+        self.task_graph.write_text(
+            "# Task Graph: hybrid-watcher\n\n| Ticket | Title | Blockers | Status | Verified Commit |\n|---|---|---|---|---|\n| [01](issues/01.md) | Ticket 1 | - | in-progress | - |\n",
+            encoding="utf-8",
+        )
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_hybrid_watcher_defaults_and_signature(self) -> None:
+        """
+        [WATCH-01] Validates that watch_for_signals defaults to 3600s timeout horizon,
+        2.0s poll interval, and 300.0s heartbeat interval, and CLI parser exposes 3600 default.
+        """
+        import inspect
+        from scripts.internal.implement_spawn import watch_for_signals, build_parser
+
+        sig = inspect.signature(watch_for_signals)
+        self.assertEqual(sig.parameters["timeout"].default, 3600)
+        self.assertEqual(sig.parameters["poll_interval"].default, 2.0)
+        self.assertIn("heartbeat_interval", sig.parameters)
+        self.assertEqual(sig.parameters["heartbeat_interval"].default, 300.0)
+
+        parser = build_parser(self.test_dir)
+        timeout_action = next(a for a in parser._actions if "--timeout" in a.option_strings)
+        self.assertEqual(timeout_action.default, 3600)
+
+    def test_hybrid_watcher_periodic_heartbeat_logging(self) -> None:
+        """
+        [WATCH-01] Emits a non-disruptive heartbeat log every 300 seconds (or configured interval)
+        to the output stream:
+        [HEARTBEAT] Watching for active tickets in feature '<slug>' (elapsed: <time>, timeout: 3600s)...
+        """
+        import io
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        # Run with accelerated heartbeat interval and timeout to test emission
+        code, msg = watch_for_signals(
+            root_dir=self.test_dir,
+            feature_dir=self.feature_dir,
+            timeout=0.08,
+            poll_interval=0.01,
+            heartbeat_interval=0.02,
+            stream=out_stream,
+        )
+        output = out_stream.getvalue()
+        self.assertIn(f"[HEARTBEAT] Watching for active tickets in feature '{self.feature_slug}'", output)
+        self.assertIn("timeout: 0.08s", output)
+
+    def test_hybrid_watcher_heartbeat_simulated_300s_interval(self) -> None:
+        """
+        [WATCH-01] Validates heartbeat emission with mocked time simulating 300s elapsed.
+        """
+        import io
+        from unittest.mock import patch
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        # Simulated sequence of times:
+        # 1. start_time = 1000.0
+        # 2. loop 1: now = 1000.0 (elapsed = 0, no heartbeat) -> sleeps, places signal token
+        # 3. loop 2: now = 1300.0 (elapsed = 300s, heartbeat emitted, signal token detected)
+        fake_times = [1000.0, 1000.0, 1300.0]
+
+        def fake_time() -> float:
+            if fake_times:
+                return fake_times.pop(0)
+            return 1301.0
+
+        def fake_sleep(_sec: float) -> None:
+            # Place completion token on first sleep so loop 2 detects it and terminates
+            sig_file = self.feature_dir / ".pending_signal_01.json"
+            sig_file.write_text(json.dumps({"ticketId": "01", "commitSha": "abc1234"}), encoding="utf-8")
+
+        with patch("time.time", side_effect=fake_time), patch("time.sleep", side_effect=fake_sleep):
+            code, msg = watch_for_signals(
+                root_dir=self.test_dir,
+                feature_dir=self.feature_dir,
+                timeout=3600,
+                poll_interval=2.0,
+                heartbeat_interval=300.0,
+                stream=out_stream,
+            )
+
+        self.assertEqual(code, 0)
+        self.assertIn("Ticket 01 completed", msg)
+        output = out_stream.getvalue()
+        expected_hb = f"[HEARTBEAT] Watching for active tickets in feature '{self.feature_slug}' (elapsed: 300s, timeout: 3600s)..."
+        self.assertIn(expected_hb, output)
+
+    def test_hybrid_watcher_token_detection_and_unlinking_within_bounds(self) -> None:
+        """
+        [WATCH-01] Validates low-latency token detection, token unlinking, and clean exit 0.
+        """
+        import io
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        sig_file = self.feature_dir / ".pending_signal_03.json"
+        sig_file.write_text(json.dumps({"ticketId": "03", "commitSha": "789fedc"}), encoding="utf-8")
+
+        code, msg = watch_for_signals(
+            root_dir=self.test_dir,
+            feature_dir=self.feature_dir,
+            timeout=3600,
+            poll_interval=0.01,
+            stream=out_stream,
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("Ticket 03 completed", msg)
+        self.assertFalse(sig_file.exists(), "Pending signal token must be unlinked upon detection")
+
+    def test_hybrid_watcher_timeout_horizon_exhaustion_clean_exit_0(self) -> None:
+        """
+        [EDGE-WATCH-TIMEOUT-01] Validates that when maximum 3600s horizon is reached without signals,
+        the watcher emits timeout log and exits cleanly with return code 0 (rather than non-zero error).
+        """
+        import io
+        from unittest.mock import patch
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        # Simulated sequence: start at 1000.0, next check at 4600.0 (3600s elapsed)
+        fake_times = [1000.0, 1000.0, 4600.0, 4601.0]
+
+        def fake_time() -> float:
+            if fake_times:
+                return fake_times.pop(0)
+            return 4602.0
+
+        with patch("time.time", side_effect=fake_time):
+            code, msg = watch_for_signals(
+                root_dir=self.test_dir,
+                feature_dir=self.feature_dir,
+                timeout=3600,
+                poll_interval=2.0,
+                heartbeat_interval=300.0,
+                stream=out_stream,
+            )
+
+        self.assertEqual(code, 0, "Watcher must exit cleanly with code 0 on timeout per [EDGE-WATCH-TIMEOUT-01]")
+        expected_timeout = "WATCH_TIMEOUT: Maximum horizon of 3600s reached without worker signal."
+        self.assertEqual(msg, expected_timeout)
+        self.assertIn(expected_timeout, out_stream.getvalue())
+
+
+
+class TestSignalCorruptionAndRaceGuard(unittest.TestCase):
+    """
+    Ticket 04: Corrupt Signal Recovery & Unlinking Race Guard.
+    Validates [ERR-WATCH-CORRUPT-01] and [EDGE-SIGNAL-RACE-01].
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="test_signal_corruption_")
+        self.test_dir = Path(self.temp_dir)
+        self.feature_slug = "corrupt-recovery"
+        self.feature_dir = self.test_dir / ".scratch" / self.feature_slug
+        self.feature_dir.mkdir(parents=True, exist_ok=True)
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.watcher_log = self.feature_dir / ".watcher.log"
+        self.task_graph = self.feature_dir / "task-graph.md"
+        self.task_graph.write_text(
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "|---|---|---|---|---|\n"
+            "| [04](issues/04.md) | Corrupt Signal Recovery | - | in-progress | - |\n",
+            encoding="utf-8",
+        )
+        self.ticket_file = self.issues_dir / "04.md"
+        self.ticket_file.write_text(
+            "# 04: Corrupt Signal Recovery\n\n"
+            "**Status:** in-progress\n"
+            "**Blocked by:** -\n"
+            "**Seam:** scripts/internal/implement_spawn.py#watch_for_signals\n",
+            encoding="utf-8",
+        )
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_signal_corruption_zero_byte_token_isolated_and_fallback(self) -> None:
+        """
+        [ERR-WATCH-CORRUPT-01] GIVEN a 0-byte corrupt signal file,
+        WHEN watch_for_signals runs,
+        THEN it catches JSONDecodeError, logs warning to .watcher.log, isolates the bad file,
+        and safely falls back to inspecting task-graph.md for ticket resolution.
+        """
+        import io
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        corrupt_token = self.feature_dir / ".pending_signal_04.json"
+        corrupt_token.write_text("", encoding="utf-8")
+
+        # Mark ticket 04 as resolved in task-graph.md to test fallback resolution
+        self.task_graph.write_text(
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "|---|---|---|---|---|\n"
+            "| [04](issues/04.md) | Corrupt Signal Recovery | - | ✅ resolved | abc1234 |\n",
+            encoding="utf-8",
+        )
+
+        code, msg = watch_for_signals(
+            root_dir=self.test_dir,
+            feature_dir=self.feature_dir,
+            timeout=2.0,
+            poll_interval=0.01,
+            stream=out_stream,
+        )
+
+        self.assertEqual(code, 0)
+        self.assertFalse(corrupt_token.exists(), "Original corrupt token file must be removed/isolated")
+        isolated_file = self.feature_dir / f".corrupt_{corrupt_token.name}"
+        self.assertTrue(isolated_file.exists(), f"Isolated corrupt file must exist at {isolated_file}")
+
+        self.assertTrue(self.watcher_log.exists(), ".watcher.log must be created")
+        log_content = self.watcher_log.read_text(encoding="utf-8")
+        self.assertIn("[WARNING]", log_content)
+        self.assertIn(".pending_signal_04.json", log_content)
+        self.assertIn("JSONDecodeError", log_content)
+
+    def test_signal_corruption_malformed_syntax_isolated_and_fallback(self) -> None:
+        """
+        [ERR-WATCH-CORRUPT-01] GIVEN a token file with invalid JSON syntax,
+        WHEN watch_for_signals runs,
+        THEN it isolates the file, logs to .watcher.log, and falls back to ticket frontmatter.
+        """
+        import io
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        corrupt_token = self.feature_dir / ".pending_signal_04.json"
+        corrupt_token.write_text("{corrupt: json syntax without quotes", encoding="utf-8")
+
+        # Mark ticket 04 frontmatter as resolved
+        self.ticket_file.write_text(
+            "# 04: Corrupt Signal Recovery\n\n"
+            "**Status:** resolved\n"
+            "**Blocked by:** -\n"
+            "**Seam:** scripts/internal/implement_spawn.py#watch_for_signals\n",
+            encoding="utf-8",
+        )
+
+        code, msg = watch_for_signals(
+            root_dir=self.test_dir,
+            feature_dir=self.feature_dir,
+            timeout=2.0,
+            poll_interval=0.01,
+            stream=out_stream,
+        )
+
+        self.assertEqual(code, 0)
+        self.assertFalse(corrupt_token.exists())
+        isolated_file = self.feature_dir / f".corrupt_{corrupt_token.name}"
+        self.assertTrue(isolated_file.exists())
+
+        log_content = self.watcher_log.read_text(encoding="utf-8")
+        self.assertIn("[WARNING]", log_content)
+        self.assertIn("JSONDecodeError", log_content)
+
+    def test_signal_corruption_missing_keys_raises_key_error_and_recovers(self) -> None:
+        """
+        [ERR-WATCH-CORRUPT-01] GIVEN a token file missing ticketId or commitSha,
+        WHEN watch_for_signals runs,
+        THEN it catches KeyError safely, logs diagnostic warning, isolates the file, and recovers.
+        """
+        import io
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        corrupt_token = self.feature_dir / ".pending_signal_04.json"
+        # Valid JSON, but missing ticketId and commitSha
+        corrupt_token.write_text(json.dumps({"unknownField": True}), encoding="utf-8")
+
+        # Mark ticket 04 resolved in task-graph.md
+        self.task_graph.write_text(
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "|---|---|---|---|---|\n"
+            "| [04](issues/04.md) | Corrupt Signal Recovery | - | resolved | fedc987 |\n",
+            encoding="utf-8",
+        )
+
+        code, msg = watch_for_signals(
+            root_dir=self.test_dir,
+            feature_dir=self.feature_dir,
+            timeout=2.0,
+            poll_interval=0.01,
+            stream=out_stream,
+        )
+
+        self.assertEqual(code, 0)
+        self.assertFalse(corrupt_token.exists())
+        isolated_file = self.feature_dir / f".corrupt_{corrupt_token.name}"
+        self.assertTrue(isolated_file.exists())
+
+        log_content = self.watcher_log.read_text(encoding="utf-8")
+        self.assertIn("[WARNING]", log_content)
+        self.assertIn("KeyError", log_content)
+
+    def test_signal_corruption_concurrent_unlink_race_guard(self) -> None:
+        """
+        [EDGE-SIGNAL-RACE-01] GIVEN a pending signal token detected by glob,
+        WHEN the file is concurrently unlinked before read_text (raising FileNotFoundError),
+        THEN watch_for_signals handles FileNotFoundError gracefully (missing_ok=True)
+        and continues its event loop without raising an unhandled exception.
+        """
+        import io
+        from unittest.mock import patch
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        sig_file = self.feature_dir / ".pending_signal_04.json"
+        sig_file.write_text(json.dumps({"ticketId": "04", "commitSha": "abc1234"}), encoding="utf-8")
+
+        original_read_text = Path.read_text
+        call_count = [0]
+
+        def race_read_text(path_obj: Path, *args: Any, **kwargs: Any) -> str:
+            if path_obj.name == ".pending_signal_04.json":
+                call_count[0] += 1
+                # Remove file and simulate race condition
+                path_obj.unlink(missing_ok=True)
+                raise FileNotFoundError(f"[Errno 2] No such file or directory: '{path_obj}'")
+            return original_read_text(path_obj, *args, **kwargs)
+
+        with patch.object(Path, "read_text", race_read_text):
+            # Watcher should catch FileNotFoundError, not crash, and eventually timeout cleanly
+            code, msg = watch_for_signals(
+                root_dir=self.test_dir,
+                feature_dir=self.feature_dir,
+                timeout=0.05,
+                poll_interval=0.01,
+                stream=out_stream,
+            )
+
+        self.assertEqual(code, 0)
+        self.assertIn("WATCH_TIMEOUT", msg)
+        self.assertGreaterEqual(call_count[0], 1)
+        # Should NOT have logged corruption warning to .watcher.log because it was a concurrent unlinking race
+        if self.watcher_log.exists():
+            log_content = self.watcher_log.read_text(encoding="utf-8")
+            self.assertNotIn("FileNotFoundError", log_content)
+
+    def test_signal_corruption_concurrent_unlink_during_unlink(self) -> None:
+        """
+        [EDGE-SIGNAL-RACE-01] Validates that unlinking with missing_ok=True handles
+        the file disappearing between read and unlink without raising FileNotFoundError.
+        """
+        import io
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        sig_file = self.feature_dir / ".pending_signal_04.json"
+        sig_file.write_text(json.dumps({"ticketId": "04", "commitSha": "abc1234"}), encoding="utf-8")
+
+        orig_unlink = Path.unlink
+        unlink_called = [0]
+
+        def race_unlink(self_path: Path, *args: Any, **kwargs: Any) -> None:
+            if self_path.name == ".pending_signal_04.json":
+                unlink_called[0] += 1
+                # Delete file beforehand so unlink executes on already-removed file
+                orig_unlink(self_path, missing_ok=True)
+            orig_unlink(self_path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", race_unlink):
+            code, msg = watch_for_signals(
+                root_dir=self.test_dir,
+                feature_dir=self.feature_dir,
+                timeout=2.0,
+                poll_interval=0.01,
+                stream=out_stream,
+            )
+
+        self.assertEqual(code, 0)
+        self.assertIn("SIGNAL_RECEIVED", msg)
+        self.assertGreaterEqual(unlink_called[0], 1)
+
+
+
+class TestAutoBackgroundFork(unittest.TestCase):
+    """
+    Ticket 05: Unified Spawner In-Process Detached Watcher Spawning & PID Liveness.
+    Validates [AUTO-SPAWN-BG-01], [ERR-AUTO-BG-01], [EDGE-AUTO-PID-01], and [EDGE-AUTO-LOG-01].
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="test_auto_fork_")
+        self.feature_slug = "hybrid-watcher"
+        self.feature_dir = Path(self.temp_dir) / ".scratch" / self.feature_slug
+        self.feature_dir.mkdir(parents=True, exist_ok=True)
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.pid_file = self.feature_dir / ".watcher.pid"
+        self.log_file = self.feature_dir / ".watcher.log"
+        self.task_graph = self.feature_dir / "task-graph.md"
+        self.mock_script = Path(self.temp_dir) / "mock_agentapi.py"
+        self.spawned_procs: list[subprocess.Popen[Any]] = []
+
+        # Create mock agentapi script
+        self.mock_script.write_text(
+            """#!/usr/bin/env python3
+import json
+import os
+import sys
+
+mode = os.environ.get("MOCK_AGENTAPI_MODE", "success")
+if mode == "success":
+    uuid_val = os.environ.get("MOCK_AGENTAPI_UUID", "aaaa0000-1111-2222-3333-444455556666")
+    res = {"response": {"newConversation": {"prompt": sys.argv[-1] if len(sys.argv) > 1 else "", "conversationId": uuid_val}}}
+    sys.stdout.write(json.dumps(res) + "\\n")
+    sys.exit(0)
+else:
+    sys.stderr.write("agentapi: connection error\\n")
+    sys.exit(1)
+""",
+            encoding="utf-8",
+        )
+        self.mock_script.chmod(0o755)
+
+        self._setup_ticket("05", "Unified Spawner In-Process Detached Watcher", "ready-for-agent")
+
+    def tearDown(self) -> None:
+        from scripts.internal.implement_spawn import _ACTIVE_DETACHED_PROCS
+
+        for proc in list(_ACTIVE_DETACHED_PROCS):
+            try:
+                proc.kill()
+                proc.wait(timeout=1.0)
+            except Exception:
+                pass
+        _ACTIVE_DETACHED_PROCS.clear()
+
+        for proc in self.spawned_procs:
+            try:
+                proc.kill()
+                proc.wait(timeout=1.0)
+            except Exception:
+                pass
+        if self.pid_file.is_file():
+            try:
+                pid = int(self.pid_file.read_text(encoding="utf-8").strip())
+                os.kill(pid, 9)
+            except Exception:
+                pass
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _setup_ticket(self, tid: str, title: str, status: str) -> Path:
+        tf = self.issues_dir / f"{tid}.md"
+        tf.write_text(
+            f"# {tid}: {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** -\n"
+            f"**Seam:** scripts/internal/implement_spawn.py#auto_fork_background_watcher\n",
+            encoding="utf-8",
+        )
+        self.task_graph.write_text(
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "|---|---|---|---|---|\n"
+            f"| [{tid}](issues/{tid}.md) | {title} | - | ⏳ {status} | - |\n",
+            encoding="utf-8",
+        )
+        return tf
+
+    def test_auto_spawn_bg_detaches_watcher_process_and_creates_pid_and_log(self) -> None:
+        """
+        [AUTO-SPAWN-BG-01] GIVEN an operator or orchestrator invoking
+        ./scripts/implement-spawn.sh --frontier --auto,
+        WHEN the engine successfully spawns the candidate worker conversation tab,
+        THEN it automatically spawns and detaches the filesystem background watcher process,
+        redirects stdout/stderr to .scratch/<feature-slug>/.watcher.log,
+        records the PID in .scratch/<feature-slug>/.watcher.pid,
+        and eliminates the need for secondary orchestrator tool calls.
+        """
+        from scripts.internal.implement_spawn import (
+            auto_fork_background_watcher,
+            implement_spawn_entrypoint,
+            is_process_alive,
+        )
+
+        status = implement_spawn_entrypoint(
+            ["05", "--auto", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(self.mock_script)],
+        )
+
+        self.assertEqual(status.exit_code, 0)
+        self.assertIn("05", status.spawned_conversations)
+
+        # Assert .watcher.pid exists and contains a live PID
+        self.assertTrue(self.pid_file.is_file(), f".watcher.pid must exist at {self.pid_file}")
+        pid_text = self.pid_file.read_text(encoding="utf-8").strip()
+        self.assertTrue(pid_text.isdigit(), f"PID content must be digits, got '{pid_text}'")
+        pid = int(pid_text)
+        self.assertTrue(is_process_alive(pid), f"Spawned watcher process {pid} must be alive")
+
+        # Assert .watcher.log exists
+        self.assertTrue(self.log_file.is_file(), f".watcher.log must exist at {self.log_file}")
+        log_content = self.log_file.read_text(encoding="utf-8")
+        self.assertIn("Watcher", log_content)
+
+        # Assert status message contains watcher notification
+        self.assertIn(str(pid), status.message)
+
+    def test_err_auto_bg_fork_failure_graceful_fallback(self) -> None:
+        """
+        [ERR-AUTO-BG-01] GIVEN an invocation of /implement-spawn --auto where background
+        process forking fails (e.g. process limits exceeded, permission denied),
+        WHEN the spawner attempts to launch the detached background watcher process,
+        THEN the engine catches the process spawn exception without terminating
+        or rolling back the already-spawned worker conversation,
+        emits an actionable diagnostic warning,
+        and displays the manual fallback command in a 4-backtick code block.
+        """
+        from unittest.mock import patch
+        from scripts.internal.implement_spawn import implement_spawn_entrypoint
+
+        orig_popen = subprocess.Popen
+
+        def mock_popen_fail(*args: Any, **kwargs: Any) -> Any:
+            cmd = args[0] if args else kwargs.get("args")
+            if cmd and any("--watch" in str(c) for c in cmd):
+                raise OSError("Simulated process table exhaustion (EAGAIN)")
+            return orig_popen(*args, **kwargs)
+
+        # Patch subprocess.Popen specifically for the watcher fork
+        with patch("scripts.internal.implement_spawn.subprocess.Popen", side_effect=mock_popen_fail):
+            status = implement_spawn_entrypoint(
+                ["05", "--auto", "--root", str(self.temp_dir)],
+                executable=[sys.executable, str(self.mock_script)],
+            )
+
+        # Must exit 0 because worker conversation was spawned successfully!
+        self.assertEqual(status.exit_code, 0)
+        self.assertIn("05", status.spawned_conversations)
+
+        # Ticket must NOT be rolled back; remains in-progress
+        ticket_text = (self.issues_dir / "05.md").read_text(encoding="utf-8")
+        self.assertIn("in-progress", ticket_text)
+
+        # Message must contain actionable diagnostic warning and 4-backtick fallback
+        self.assertIn("⚠️ [ERR-AUTO-BG-01]", status.message)
+        self.assertIn("Simulated process table exhaustion", status.message)
+        self.assertIn("````bash\n./scripts/implement-spawn.sh --watch\n````", status.message)
+
+    def test_edge_auto_pid_idempotent_reuse_active_watcher(self) -> None:
+        """
+        [EDGE-AUTO-PID-01] GIVEN an active background watcher already running for
+        the target feature recorded in .scratch/<feature-slug>/.watcher.pid,
+        WHEN implement-spawn --auto is invoked again,
+        THEN the spawner checks the process liveness of the recorded PID,
+        and if the existing watcher process is active, skips spawning a duplicate watcher.
+        """
+        from scripts.internal.implement_spawn import auto_fork_background_watcher
+
+        # Start a dummy long-running process to act as existing active watcher
+        dummy_proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.spawned_procs.append(dummy_proc)
+        self.pid_file.write_text(f"{dummy_proc.pid}\n", encoding="utf-8")
+
+        res = auto_fork_background_watcher(
+            root_dir=self.temp_dir,
+            feature_dir=self.feature_dir,
+        )
+
+        self.assertTrue(res.success)
+        self.assertTrue(res.is_existing)
+        self.assertEqual(res.pid, dummy_proc.pid)
+        # Assert pid file was not overwritten
+        self.assertEqual(int(self.pid_file.read_text(encoding="utf-8").strip()), dummy_proc.pid)
+        self.assertIn("already active", res.diagnostic)
+
+    def test_edge_auto_pid_dead_or_stale_pid_cleaned_up_and_restarted(self) -> None:
+        """
+        [EDGE-AUTO-PID-01] GIVEN a recorded PID that is dead or stale,
+        WHEN auto_fork_background_watcher is invoked,
+        THEN it safely cleans up the stale PID file before launching a fresh detached watcher.
+        """
+        from scripts.internal.implement_spawn import auto_fork_background_watcher
+
+        # Write a dead PID
+        stale_pid = 999999
+        self.pid_file.write_text(f"{stale_pid}\n", encoding="utf-8")
+
+        res = auto_fork_background_watcher(
+            root_dir=self.temp_dir,
+            feature_dir=self.feature_dir,
+        )
+
+        self.assertTrue(res.success)
+        self.assertFalse(res.is_existing)
+        self.assertIsNotNone(res.pid)
+        self.assertNotEqual(res.pid, stale_pid)
+
+        # File now records the fresh PID
+        current_pid = int(self.pid_file.read_text(encoding="utf-8").strip())
+        self.assertEqual(current_pid, res.pid)
+
+    def test_edge_auto_log_rotation_on_oversize(self) -> None:
+        """
+        [EDGE-AUTO-LOG-01] GIVEN a .watcher.log that exceeds operational size bounds,
+        WHEN auto_fork_background_watcher runs,
+        THEN it rotates the log file with append permissions and records process start metadata.
+        """
+        from scripts.internal.implement_spawn import auto_fork_background_watcher
+
+        # Write 200 bytes to log file
+        self.log_file.write_text("A" * 200, encoding="utf-8")
+
+        # Set threshold to 100 bytes
+        res = auto_fork_background_watcher(
+            root_dir=self.temp_dir,
+            feature_dir=self.feature_dir,
+            log_max_bytes=100,
+        )
+
+        self.assertTrue(res.success)
+        # Check that rotated backup file exists
+        rotated_files = list(self.feature_dir.glob(".watcher.log.*"))
+        self.assertTrue(len(rotated_files) >= 1, "Rotated log file must exist")
+        # Check that fresh log file contains startup metadata
+        fresh_log = self.log_file.read_text(encoding="utf-8")
+        self.assertIn("=== Watcher", fresh_log)
+
+    def test_auto_fork_background_watcher_direct_seam(self) -> None:
+        """
+        Direct seam verification for auto_fork_background_watcher and AutoForkResult.
+        """
+        from scripts.internal.implement_spawn import auto_fork_background_watcher, AutoForkResult
+
+        res = auto_fork_background_watcher(
+            root_dir=self.temp_dir,
+            feature_dir=self.feature_dir,
+        )
+
+        self.assertIsInstance(res, AutoForkResult)
+        self.assertTrue(bool(res))
+        self.assertTrue(res.success)
+        self.assertIsNotNone(res.pid)
+        self.assertIn(str(res.pid), res.diagnostic)
+        self.assertEqual(res.fallback_command, "./scripts/implement-spawn.sh --watch")
+        self.assertEqual(res.pid_file, self.pid_file)
+        self.assertEqual(res.log_file, self.log_file)
+
+    def test_auto_spawn_bg_frontier_auto_spawns_watcher(self) -> None:
+        """
+        [AUTO-SPAWN-BG-01] Validates that ./scripts/implement-spawn.sh --frontier --auto
+        automatically forks and detaches the background watcher upon frontier tab spawning.
+        """
+        from scripts.internal.implement_spawn import (
+            implement_spawn_entrypoint,
+            is_process_alive,
+        )
+
+        status = implement_spawn_entrypoint(
+            ["--frontier", "--auto", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(self.mock_script)],
+        )
+
+        self.assertEqual(status.exit_code, 0)
+        self.assertIn("05", status.spawned_conversations)
+        self.assertTrue(self.pid_file.is_file())
+        pid = int(self.pid_file.read_text(encoding="utf-8").strip())
+        self.assertTrue(is_process_alive(pid))
+        self.assertTrue(self.log_file.is_file())
+
+    def test_edge_auto_pid_corrupted_file_cleaned_up(self) -> None:
+        """
+        [EDGE-AUTO-PID-01] GIVEN a corrupted / non-numeric .watcher.pid file,
+        WHEN auto_fork_background_watcher runs,
+        THEN it safely cleans up the corrupted file and writes a valid PID.
+        """
+        from scripts.internal.implement_spawn import (
+            auto_fork_background_watcher,
+            is_process_alive,
+        )
+
+        self.pid_file.write_text("corrupted_invalid_pid_garbage\n", encoding="utf-8")
+
+        res = auto_fork_background_watcher(
+            root_dir=self.temp_dir,
+            feature_dir=self.feature_dir,
+        )
+
+        self.assertTrue(res.success)
+        self.assertFalse(res.is_existing)
+        self.assertIsNotNone(res.pid)
+        assert res.pid is not None
+        self.assertTrue(is_process_alive(res.pid))
+        self.assertEqual(int(self.pid_file.read_text(encoding="utf-8").strip()), res.pid)
+
+    def test_is_process_alive_permission_error_and_special_pids(self) -> None:
+        """
+        [EDGE-AUTO-PID-01] Verifies that is_process_alive handles special PIDs (None, 0, negative),
+        and treats PermissionError / EPERM as alive (process exists on Unix).
+        """
+        import errno
+        from unittest.mock import patch
+        from scripts.internal.implement_spawn import is_process_alive
+
+        self.assertFalse(is_process_alive(None))
+        self.assertFalse(is_process_alive(0))
+        self.assertFalse(is_process_alive(-1))
+        self.assertFalse(is_process_alive(-999))
+
+        with patch("scripts.internal.implement_spawn.os.kill", side_effect=PermissionError("Operation not permitted")):
+            self.assertTrue(is_process_alive(12345))
+
+        with patch("scripts.internal.implement_spawn.os.kill", side_effect=OSError(errno.EPERM, "EPERM")):
+            self.assertTrue(is_process_alive(12345))
+
+        with patch("scripts.internal.implement_spawn.os.kill", side_effect=ProcessLookupError("No such process")):
+            self.assertFalse(is_process_alive(12345))
+
+        with patch("scripts.internal.implement_spawn.os.kill", side_effect=OSError(errno.ESRCH, "ESRCH")):
+            self.assertFalse(is_process_alive(12345))
+
+    def test_is_process_alive_windows_platform(self) -> None:
+        """
+        [EDGE-AUTO-PID-01] Verifies Windows liveness checking using kernel32 query.
+        """
+        from unittest.mock import MagicMock, patch
+        from scripts.internal.implement_spawn import is_process_alive
+
+        class MockULong:
+            def __init__(self, val: int = 0) -> None:
+                self.value = val
+
+        mock_kernel32 = MagicMock()
+        mock_kernel32.OpenProcess.return_value = 1234
+
+        mock_ctypes = MagicMock()
+        mock_ctypes.windll.kernel32 = mock_kernel32
+        mock_ctypes.c_ulong = MockULong
+        mock_ctypes.byref = lambda x: x
+
+        # Case 1: STILL_ACTIVE = 259
+        def mock_get_exit_code_active(handle: Any, ref: Any) -> int:
+            ref.value = 259
+            return 1
+        mock_kernel32.GetExitCodeProcess.side_effect = mock_get_exit_code_active
+
+        with patch("sys.platform", "win32"), patch.dict("sys.modules", {"ctypes": mock_ctypes}):
+            self.assertTrue(is_process_alive(4567))
+
+        # Case 2: Process exited (exit code 0)
+        def mock_get_exit_code_dead(handle: Any, ref: Any) -> int:
+            ref.value = 0
+            return 1
+        mock_kernel32.GetExitCodeProcess.side_effect = mock_get_exit_code_dead
+
+        with patch("sys.platform", "win32"), patch.dict("sys.modules", {"ctypes": mock_ctypes}):
+            self.assertFalse(is_process_alive(4567))
+
+        # Case 3: OpenProcess failed (handle is 0)
+        mock_kernel32.OpenProcess.return_value = 0
+        with patch("sys.platform", "win32"), patch.dict("sys.modules", {"ctypes": mock_ctypes}):
+            self.assertFalse(is_process_alive(4567))
+
+    def test_edge_auto_pid_with_whitespace_and_formatting(self) -> None:
+        """
+        [EDGE-AUTO-PID-01] Verifies parsing of .watcher.pid containing whitespace,
+        embedded prefixes, or negative numbers.
+        """
+        from unittest.mock import patch
+        from scripts.internal.implement_spawn import auto_fork_background_watcher
+
+        # Case 1: Surrounding whitespace
+        self.pid_file.write_text("   88888   \n", encoding="utf-8")
+        with patch("scripts.internal.implement_spawn.is_process_alive", return_value=True):
+            res = auto_fork_background_watcher(
+                root_dir=self.temp_dir,
+                feature_dir=self.feature_dir,
+            )
+            self.assertTrue(res.success)
+            self.assertTrue(res.is_existing)
+            self.assertEqual(res.pid, 88888)
+
+        # Case 2: Negative number (must be rejected as invalid and cleaned up)
+        self.pid_file.write_text("-999\n", encoding="utf-8")
+        res2 = auto_fork_background_watcher(
+            root_dir=self.temp_dir,
+            feature_dir=self.feature_dir,
+        )
+        self.assertTrue(res2.success)
+        self.assertFalse(res2.is_existing)
+        self.assertNotEqual(res2.pid, -999)
+
+    def test_auto_fork_background_watcher_mkdir_failure_caught_gracefully(self) -> None:
+        """
+        [ERR-AUTO-BG-01] Verifies that if feature directory creation fails (e.g. read-only filesystem),
+        auto_fork_background_watcher catches the exception, returns success=False,
+        and provides the 4-backtick fallback command.
+        """
+        from unittest.mock import patch
+        from scripts.internal.implement_spawn import auto_fork_background_watcher
+
+        with patch.object(Path, "mkdir", side_effect=PermissionError("Read-only filesystem: .scratch")):
+            res = auto_fork_background_watcher(
+                root_dir=self.temp_dir,
+                feature_dir=self.feature_dir,
+            )
+            self.assertFalse(res.success)
+            self.assertIsNone(res.pid)
+            self.assertIn("⚠️ [ERR-AUTO-BG-01]", res.diagnostic)
+            self.assertIn("Read-only filesystem", res.diagnostic)
+            self.assertIn("````bash\n./scripts/implement-spawn.sh --watch\n````", res.diagnostic)
+
+    def test_auto_fork_background_watcher_windows_detachment_flags(self) -> None:
+        """
+        [AUTO-SPAWN-BG-01] Verifies that on Windows, auto_fork_background_watcher configures
+        creationflags (CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS) and does not set start_new_session.
+        """
+        from unittest.mock import patch
+        from scripts.internal.implement_spawn import auto_fork_background_watcher
+
+        orig_popen = subprocess.Popen
+        captured_kwargs: dict[str, Any] = {}
+
+        def mock_popen(*args: Any, **kwargs: Any) -> Any:
+            captured_kwargs.update(kwargs)
+            return orig_popen([sys.executable, "-c", "import time; time.sleep(10)"], stdin=subprocess.DEVNULL)
+
+        with patch("sys.platform", "win32"), patch("scripts.internal.implement_spawn.subprocess.Popen", side_effect=mock_popen):
+            res = auto_fork_background_watcher(
+                root_dir=self.temp_dir,
+                feature_dir=self.feature_dir,
+            )
+            self.assertTrue(res.success)
+            self.assertNotIn("start_new_session", captured_kwargs)
+            self.assertIn("creationflags", captured_kwargs)
+            expected_flags = 0x00000200 | 0x00000008
+            self.assertEqual(captured_kwargs["creationflags"], expected_flags)
+
+    def test_edge_auto_log_rotation_subsecond_collision_handling(self) -> None:
+        """
+        [EDGE-AUTO-LOG-01] Verifies that if a rotated log backup file for the current second
+        already exists, rotation safely appends an index counter and succeeds.
+        """
+        from unittest.mock import patch
+        from scripts.internal.implement_spawn import auto_fork_background_watcher
+
+        self.log_file.write_text("X" * 200, encoding="utf-8")
+        fixed_time = 1700000000
+        existing_backup = self.feature_dir / f".watcher.log.{fixed_time}"
+        existing_backup.write_text("prior backup", encoding="utf-8")
+
+        with patch("scripts.internal.implement_spawn.time.time", return_value=float(fixed_time)):
+            res = auto_fork_background_watcher(
+                root_dir=self.temp_dir,
+                feature_dir=self.feature_dir,
+                log_max_bytes=100,
+            )
+            self.assertTrue(res.success)
+            collision_backup = self.feature_dir / f".watcher.log.{fixed_time}_1"
+            self.assertTrue(collision_backup.is_file(), f"{collision_backup} must exist")
+            self.assertTrue(existing_backup.is_file(), f"{existing_backup} must remain preserved")
+
+    def test_auto_fork_pid_write_failure_kills_orphan_proc(self) -> None:
+        """
+        [ERR-AUTO-BG-01] Verifies that if recording .watcher.pid fails after Popen,
+        the newly spawned process is cleanly terminated to prevent orphaned daemon leaks.
+        """
+        from unittest.mock import MagicMock, patch
+        from scripts.internal.implement_spawn import auto_fork_background_watcher
+
+        dummy_proc = MagicMock()
+        dummy_proc.pid = 77777
+
+        orig_write_text = Path.write_text
+
+        def mock_write_text(self_path: Path, *args: Any, **kwargs: Any) -> int:
+            if self_path.name == ".watcher.pid":
+                raise OSError("Disk quota exceeded on writing PID file")
+            return orig_write_text(self_path, *args, **kwargs)
+
+        with patch("scripts.internal.implement_spawn.subprocess.Popen", return_value=dummy_proc):
+            with patch.object(Path, "write_text", side_effect=mock_write_text, autospec=True):
+                res = auto_fork_background_watcher(
+                    root_dir=self.temp_dir,
+                    feature_dir=self.feature_dir,
+                )
+                self.assertFalse(res.success)
+                dummy_proc.kill.assert_called_once()
+                self.assertIn("Disk quota exceeded", res.diagnostic)
+
+
+class TestWatcherLog(unittest.TestCase):
+    """
+    Ticket 06: Watcher Log Redirection, Rotation & CLI Wrapper Support.
+    Validates [EDGE-AUTO-LOG-01] and [EDGE-AUTO-PID-01].
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="test_watcher_log_")
+        self.feature_slug = "hybrid-watcher"
+        self.feature_dir = Path(self.temp_dir) / ".scratch" / self.feature_slug
+        self.feature_dir.mkdir(parents=True, exist_ok=True)
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.pid_file = self.feature_dir / ".watcher.pid"
+        self.log_file = self.feature_dir / ".watcher.log"
+        self.task_graph = self.feature_dir / "task-graph.md"
+        self.mock_script = Path(self.temp_dir) / "mock_agentapi.py"
+        self.mock_script.write_text(
+            """#!/usr/bin/env python3
+import json, sys
+res = {"response": {"newConversation": {"prompt": sys.argv[-1] if len(sys.argv) > 1 else "", "conversationId": "mock-cid-06"}}}
+sys.stdout.write(json.dumps(res) + "\\n")
+sys.exit(0)
+""",
+            encoding="utf-8",
+        )
+        self.mock_script.chmod(0o755)
+        self._setup_ticket("06", "Watcher Log Redirection and Rotation", "ready-for-agent")
+
+    def tearDown(self) -> None:
+        from scripts.internal.implement_spawn import _ACTIVE_DETACHED_PROCS
+
+        for proc in list(_ACTIVE_DETACHED_PROCS):
+            try:
+                proc.kill()
+                proc.wait(timeout=1.0)
+            except Exception:
+                pass
+        _ACTIVE_DETACHED_PROCS.clear()
+
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _setup_ticket(self, tid: str, title: str, status: str) -> None:
+        tf = self.issues_dir / f"{tid}-{title.lower().replace(' ', '-')}.md"
+        tf.write_text(
+            f"""# {tid}: {title}
+
+**Status:** {status}
+**Blocked by:** none
+**Context:** .scratch/{self.feature_slug}/spec.md
+**Seam:** scripts/implement-spawn.sh#main
+**Verification:** python3 -m unittest tests/test_implement_spawn.py -k "WatcherLog"
+
+## Acceptance Criteria
+- [ ] AC1
+""",
+            encoding="utf-8",
+        )
+        self.task_graph.write_text(
+            f"""# Task Graph
+| Ticket | Status | Dependencies |
+|--------|--------|--------------|
+| [#{tid}](issues/{tf.name}) | {status} | none |
+""",
+            encoding="utf-8",
+        )
+
+    def test_edge_auto_log_helpers_public_seam(self) -> None:
+        """
+        Tests the direct public helper seams: rotate_watcher_log, get_active_watcher_pid,
+        cleanup_stale_pid_file, and record_watcher_start_metadata.
+        """
+        from scripts.internal.implement_spawn import (
+            cleanup_stale_pid_file,
+            get_active_watcher_pid,
+            record_watcher_start_metadata,
+            rotate_watcher_log,
+        )
+
+        # 1. rotate_watcher_log on non-existent file returns None
+        non_existent = self.feature_dir / "nonexistent.log"
+        self.assertIsNone(rotate_watcher_log(non_existent))
+
+        # 2. rotate_watcher_log on file under threshold returns None
+        small_log = self.feature_dir / "small.log"
+        small_log.write_text("hello", encoding="utf-8")
+        self.assertIsNone(rotate_watcher_log(small_log, max_bytes=100))
+        self.assertTrue(small_log.is_file())
+
+        # 3. rotate_watcher_log on oversized file rotates and returns backup path
+        oversized_log = self.feature_dir / "oversized.log"
+        oversized_log.write_text("X" * 150, encoding="utf-8")
+        backup = rotate_watcher_log(oversized_log, max_bytes=100)
+        self.assertIsNotNone(backup)
+        assert backup is not None
+        self.assertTrue(backup.is_file())
+        self.assertFalse(oversized_log.exists())
+
+        # 4. record_watcher_start_metadata writes metadata header
+        target_log = self.feature_dir / "recorded.log"
+        record_watcher_start_metadata(target_log, "test-feat", 3600, pid=12345)
+        content = target_log.read_text(encoding="utf-8")
+        self.assertIn("=== Watcher Spawn Session Started:", content)
+        self.assertIn("Feature: test-feat", content)
+        self.assertIn("Timeout: 3600s", content)
+        self.assertIn("PID=12345", content)
+
+        # 5. cleanup_stale_pid_file
+        pid_file = self.feature_dir / "stale.pid"
+        pid_file.write_text("999999\n", encoding="utf-8")
+        self.assertTrue(cleanup_stale_pid_file(pid_file))
+        self.assertFalse(pid_file.exists())
+
+        # 6. get_active_watcher_pid with live PID and dead PID
+        pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
+        self.assertEqual(get_active_watcher_pid(pid_file), os.getpid())
+
+        pid_file.write_text("999999\n", encoding="utf-8")
+        self.assertIsNone(get_active_watcher_pid(pid_file))
+
+    def test_edge_auto_log_redirection_and_append_across_sessions(self) -> None:
+        """
+        [EDGE-AUTO-LOG-01] Validates that multiple auto-spawn sessions append process
+        start metadata and detachment logs cleanly to .watcher.log without truncating.
+        """
+        from scripts.internal.implement_spawn import auto_fork_background_watcher
+
+        # First session
+        res1 = auto_fork_background_watcher(
+            root_dir=self.temp_dir,
+            feature_dir=self.feature_dir,
+            timeout=3600,
+        )
+        self.assertTrue(res1.success)
+        self.assertIsNotNone(res1.pid)
+        self.assertTrue(self.log_file.is_file())
+        content1 = self.log_file.read_text(encoding="utf-8")
+        self.assertIn("=== Watcher Spawn Session Started:", content1)
+        self.assertIn(f"Feature: {self.feature_slug}", content1)
+        self.assertIn("Timeout: 3600s", content1)
+        self.assertIn(f"=== Watcher Process Detached (PID: {res1.pid}", content1)
+
+        # Simulate existing process finished/cleaned up so second session can run
+        self.pid_file.unlink(missing_ok=True)
+
+        # Second session with custom timeout
+        res2 = auto_fork_background_watcher(
+            root_dir=self.temp_dir,
+            feature_dir=self.feature_dir,
+            timeout=1800,
+        )
+        self.assertTrue(res2.success)
+        self.assertIsNotNone(res2.pid)
+        content2 = self.log_file.read_text(encoding="utf-8")
+        # Both sessions must be present in the log (clean append)
+        self.assertIn(f"=== Watcher Process Detached (PID: {res1.pid}", content2)
+        self.assertIn(f"=== Watcher Process Detached (PID: {res2.pid}", content2)
+        self.assertIn("Timeout: 1800s", content2)
+
+    def test_edge_auto_log_rotation_on_size_bounds(self) -> None:
+        """
+        [EDGE-AUTO-LOG-01] Validates that when .watcher.log reaches log_max_bytes,
+        auto_fork_background_watcher rotates the existing log and initializes a fresh log.
+        """
+        from scripts.internal.implement_spawn import auto_fork_background_watcher
+
+        # Pre-seed log with 500 bytes of dummy text
+        self.log_file.write_text("H" * 500, encoding="utf-8")
+
+        res = auto_fork_background_watcher(
+            root_dir=self.temp_dir,
+            feature_dir=self.feature_dir,
+            timeout=3600,
+            log_max_bytes=250,
+        )
+        self.assertTrue(res.success)
+        self.assertIsNotNone(res.pid)
+
+        # Check backup file created
+        backups = list(self.feature_dir.glob(".watcher.log.*"))
+        self.assertEqual(len(backups), 1, "Expected exactly 1 rotated backup log")
+        self.assertEqual(backups[0].read_text(encoding="utf-8"), "H" * 500)
+
+        # Check fresh log file contains startup metadata and PID
+        fresh_content = self.log_file.read_text(encoding="utf-8")
+        self.assertIn("=== Watcher Spawn Session Started:", fresh_content)
+        self.assertIn(f"PID: {res.pid}", fresh_content)
+
+    def test_edge_auto_log_diagnostic_readability_no_exclusive_lock(self) -> None:
+        """
+        [EDGE-AUTO-LOG-01] Ensures that .watcher.log is opened without exclusive file locking,
+        allowing diagnostic tools to read and tail logs while the watcher is running.
+        """
+        from scripts.internal.implement_spawn import auto_fork_background_watcher
+
+        res = auto_fork_background_watcher(
+            root_dir=self.temp_dir,
+            feature_dir=self.feature_dir,
+            timeout=3600,
+        )
+        self.assertTrue(res.success)
+
+        # Concurrently read .watcher.log using normal open('r') and verify permissions
+        with open(self.log_file, "r", encoding="utf-8") as diag_reader:
+            lines = diag_reader.readlines()
+            self.assertTrue(len(lines) >= 1)
+
+        # File mode permissions should allow group/other read (0o644)
+        stat_mode = self.log_file.stat().st_mode & 0o777
+        self.assertTrue(bool(stat_mode & 0o444), f"Expected read permissions on {self.log_file}, got octal {oct(stat_mode)}")
+
+    def test_edge_auto_pid_liveness_reuse_existing_watcher(self) -> None:
+        """
+        [EDGE-AUTO-PID-01] Validates that when an active watcher PID is in .watcher.pid,
+        a subsequent auto-spawn invocation detects process liveness, returns is_existing=True,
+        and avoids launching a duplicate watcher process.
+        """
+        from scripts.internal.implement_spawn import (
+            _ACTIVE_DETACHED_PROCS,
+            auto_fork_background_watcher,
+        )
+
+        res1 = auto_fork_background_watcher(
+            root_dir=self.temp_dir,
+            feature_dir=self.feature_dir,
+            timeout=3600,
+        )
+        self.assertTrue(res1.success)
+        self.assertFalse(res1.is_existing)
+        orig_proc_count = len(_ACTIVE_DETACHED_PROCS)
+
+        # Second call while process is still alive
+        res2 = auto_fork_background_watcher(
+            root_dir=self.temp_dir,
+            feature_dir=self.feature_dir,
+            timeout=3600,
+        )
+        self.assertTrue(res2.success)
+        self.assertTrue(res2.is_existing)
+        self.assertEqual(res2.pid, res1.pid)
+        self.assertEqual(len(_ACTIVE_DETACHED_PROCS), orig_proc_count, "Must not spawn redundant detached process")
+        self.assertIn("already active", res2.diagnostic)
+        self.assertIn(f"PID: {res1.pid}", res2.diagnostic)
+
+    def test_edge_auto_pid_liveness_cleanup_stale_pid_and_respawn(self) -> None:
+        """
+        [EDGE-AUTO-PID-01] Validates that when .watcher.pid holds a stale or non-existent PID,
+        the spawner cleans up the stale PID file and launches a fresh watcher process.
+        """
+        from scripts.internal.implement_spawn import (
+            auto_fork_background_watcher,
+            is_process_alive,
+        )
+
+        # Write a non-existent dead PID
+        dead_pid = 999999
+        while is_process_alive(dead_pid):
+            dead_pid += 1
+        self.pid_file.write_text(f"{dead_pid}\n", encoding="utf-8")
+
+        res = auto_fork_background_watcher(
+            root_dir=self.temp_dir,
+            feature_dir=self.feature_dir,
+            timeout=3600,
+        )
+        self.assertTrue(res.success)
+        self.assertFalse(res.is_existing)
+        self.assertNotEqual(res.pid, dead_pid)
+        current_pid = int(self.pid_file.read_text(encoding="utf-8").strip())
+        self.assertEqual(current_pid, res.pid)
+
+    def test_cli_wrapper_help_exposes_timeout_and_watch(self) -> None:
+        """
+        Validates that scripts/implement-spawn.sh --help exposes --timeout with default of 3600s
+        and clear usage text.
+        """
+        sh_path = REPO_ROOT / "scripts" / "implement-spawn.sh"
+        self.assertTrue(sh_path.is_file())
+
+        proc = subprocess.run(
+            [str(sh_path), "--help"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("--timeout", proc.stdout)
+        self.assertIn("default: 3600", proc.stdout)
+        self.assertIn("--watch", proc.stdout)
+        self.assertIn("--auto", proc.stdout)
+
+    def test_cli_wrapper_timeout_argument_parsing(self) -> None:
+        """
+        Validates argument parser handling of --timeout parameter with default and custom values.
+        """
+        from scripts.internal.implement_spawn import create_argument_parser
+
+        parser = create_argument_parser(REPO_ROOT)
+
+        # Default timeout
+        args_default = parser.parse_args(["--frontier", "--auto"])
+        self.assertEqual(args_default.timeout, 3600)
+
+        # Custom timeout
+        args_custom = parser.parse_args(["--frontier", "--auto", "--timeout", "1200"])
+        self.assertEqual(args_custom.timeout, 1200)
+
+    def test_frontier_auto_spawns_watcher_with_pid_and_log(self) -> None:
+        """
+        [EDGE-AUTO-PID-01] & [EDGE-AUTO-LOG-01] Full integration test via implement_spawn_entrypoint:
+        ./scripts/implement-spawn.sh --frontier --auto spawns worker, creates .watcher.pid and .watcher.log,
+        and subsequent call reuses existing watcher.
+        """
+        from scripts.internal.implement_spawn import implement_spawn_entrypoint
+
+        status = implement_spawn_entrypoint(
+            ["--frontier", "--auto", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertEqual(status.exit_code, 0)
+        self.assertTrue(self.pid_file.is_file())
+        self.assertTrue(self.log_file.is_file())
+
+        first_pid = int(self.pid_file.read_text(encoding="utf-8").strip())
+
+        # Second invocation
+        status2 = implement_spawn_entrypoint(
+            ["--frontier", "--auto", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        # Should still exit 0, and reuse first_pid if ticket is still unblocked or report existing watcher
+        self.assertEqual(status2.exit_code, 0)
+        self.assertTrue(self.pid_file.is_file())
+        second_pid = int(self.pid_file.read_text(encoding="utf-8").strip())
+        self.assertEqual(second_pid, first_pid)
+
+
+class TestImplementSpawnIntegrationReactiveAutoAdvance(unittest.TestCase):
+    """
+    Ticket 07: Reactive Auto-Advance & Reconcile Integration Suite.
+    Validates [REAC-SPAWN-01] and [GATE-01].
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="test_spawn_integration_")
+        self.feature_slug = "test-feature"
+        self.feature_dir = Path(self.temp_dir) / ".scratch" / self.feature_slug
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.mock_script = Path(self.temp_dir) / "mock_agentapi.py"
+        self.log_file = Path(self.temp_dir) / "mock_agentapi.log"
+
+        # Mock agentapi script returning valid conversation JSON payload
+        mock_code = (
+            "#!/usr/bin/env python3\n"
+            "import json\n"
+            "import sys\n\n"
+            f"log_file = {repr(str(self.log_file))}\n"
+            "with open(log_file, 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(sys.argv) + '\\n')\n\n"
+            "if len(sys.argv) > 1 and sys.argv[1] == 'new-conversation':\n"
+            "    out = {'conversationId': 'conv-auto-spawn-002', 'status': 'created'}\n"
+            "    print(json.dumps(out))\n"
+            "    sys.exit(0)\n"
+            "elif len(sys.argv) > 1 and sys.argv[1] == 'send-message':\n"
+            "    print(json.dumps({'status': 'delivered'}))\n"
+            "    sys.exit(0)\n"
+            "else:\n"
+            "    print(json.dumps({'status': 'ok'}))\n"
+            "    sys.exit(0)\n"
+        )
+        self.mock_script.write_text(mock_code, encoding="utf-8")
+        self.mock_script.chmod(0o755)
+
+        # Initialize mock git repository
+        subprocess.run(["git", "init"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=self.temp_dir, capture_output=True, check=True)
+        (Path(self.temp_dir) / "README.md").write_text("# Test Repo\n", encoding="utf-8")
+        subprocess.run(["git", "add", "README.md"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "initial commit"], cwd=self.temp_dir, capture_output=True, check=True)
+
+    def tearDown(self) -> None:
+        from scripts.internal.implement_spawn import _ACTIVE_DETACHED_PROCS
+
+        for proc in list(_ACTIVE_DETACHED_PROCS):
+            try:
+                proc.kill()
+                proc.wait(timeout=1.0)
+            except Exception:
+                pass
+        _ACTIVE_DETACHED_PROCS.clear()
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_reactive_auto_advance_e2e_watcher_completion_spawns_next_ticket(self) -> None:
+        """
+        [REAC-SPAWN-01]: GIVEN the Command Center session in standby state awaiting worker completion,
+        WHEN the background watcher task detects ticket completion and exits 0,
+        THEN the Command Center awakens via <SYSTEM_MESSAGE>, verifies the commit on HEAD,
+        updates the on-disk task graph, and in --auto mode immediately spawns the next frontier
+        ticket with an auto-forked watcher without manual re-prompting.
+        """
+        from scripts.internal.implement_spawn import (
+            implement_spawn_entrypoint,
+            is_process_alive,
+            watch_for_signals,
+        )
+
+        # 1. Setup session and issues: Ticket 01 in-progress, Ticket 02 ready-for-agent blocked by 01
+        session_data = {
+            "feature": self.feature_slug,
+            "createdAt": "2026-11-14T00:00:00Z",
+            "activePhase": "implementation",
+            "commandCenterConvId": "conv-cc-standby-001",
+            "fixLoopCount": 0,
+            "reviewedCommits": [],
+        }
+        (self.feature_dir / "session.json").write_text(json.dumps(session_data, indent=2), encoding="utf-8")
+
+        ticket_01 = (
+            "---\n"
+            "id: 01\n"
+            "title: Foundation Scaffolding\n"
+            "status: in-progress\n"
+            "---\n"
+            "# 01: Foundation Scaffolding\n"
+        )
+        (self.issues_dir / "01-foundation.md").write_text(ticket_01, encoding="utf-8")
+
+        ticket_02 = (
+            "---\n"
+            "id: 02\n"
+            "title: Reactive Engine\n"
+            "status: ready-for-agent\n"
+            "blocked-by: 01\n"
+            "---\n"
+            "# 02: Reactive Engine\n"
+            "**Blocked by:** 01: Foundation Scaffolding\n"
+        )
+        (self.issues_dir / "02-reactive-engine.md").write_text(ticket_02, encoding="utf-8")
+
+        task_graph = (
+            "# 🧭 Task Graph: Test Feature\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| [01](issues/01-foundation.md) | Foundation Scaffolding | None | 🟡 in-progress | - |\n"
+            "| [02](issues/02-reactive-engine.md) | Reactive Engine | 01 | ⏳ ready-for-agent | - |\n"
+        )
+        (self.feature_dir / "task-graph.md").write_text(task_graph, encoding="utf-8")
+
+        # 2. Worker simulates completing Ticket 01: commits slice to HEAD and drops signal token
+        slice_file = Path(self.temp_dir) / "src" / "foundation.py"
+        slice_file.parent.mkdir(parents=True, exist_ok=True)
+        slice_file.write_text("# foundation slice\n", encoding="utf-8")
+        subprocess.run(["git", "add", "src/foundation.py"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "feat(01): complete foundation scaffolding"], cwd=self.temp_dir, capture_output=True, check=True)
+        head_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.temp_dir, capture_output=True, text=True, check=True).stdout.strip()
+
+        token_file = self.feature_dir / ".pending_signal_01.json"
+        token_file.write_text(
+            json.dumps({
+                "ticketId": "01",
+                "commitSha": head_sha,
+                "commandCenterConvId": "conv-cc-standby-001",
+            }),
+            encoding="utf-8",
+        )
+        self.assertTrue(token_file.is_file())
+
+        # 3. Background watcher task detects token and exits 0
+        watch_code, watch_msg = watch_for_signals(
+            root_dir=Path(self.temp_dir),
+            feature_dir=self.feature_dir,
+            timeout=10,
+        )
+        self.assertEqual(watch_code, 0)
+        self.assertIn("SIGNAL_RECEIVED: Ticket 01 completed", watch_msg)
+        self.assertFalse(token_file.exists(), "Watcher must unlink signal token upon detection")
+
+        # 4. Command Center awakens via <SYSTEM_MESSAGE> notification and executes implement-spawn in --auto mode
+        sys_message = f"<SYSTEM_MESSAGE> Background task completed: {watch_msg}"
+        status = implement_spawn_entrypoint(
+            ["--signal", sys_message, "--auto", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertEqual(status.exit_code, 0, f"Command Center auto-advance failed: {status.message}")
+        self.assertEqual(status.target_tickets, ["02"])
+        self.assertIn("02", status.spawned_conversations)
+        self.assertEqual(status.spawned_conversations["02"], "conv-auto-spawn-002")
+
+        # 5. Verify on-disk task graph updated: Ticket 01 resolved with commit SHA, Ticket 02 claimed/in-progress
+        tg_text = (self.feature_dir / "task-graph.md").read_text(encoding="utf-8")
+        self.assertIn("✅ resolved", tg_text)
+        self.assertIn(head_sha[:7], tg_text)
+        self.assertIn("🟡 in-progress", tg_text)
+
+        # Verify issues frontmatter updated on disk
+        t1_text = (self.issues_dir / "01-foundation.md").read_text(encoding="utf-8")
+        self.assertIn("status: resolved", t1_text.lower())
+        t2_text = (self.issues_dir / "02-reactive-engine.md").read_text(encoding="utf-8")
+        self.assertIn("status: in-progress", t2_text.lower())
+
+        # 6. Verify auto-forked background watcher spawned for next ticket
+        pid_file = self.feature_dir / ".watcher.pid"
+        log_file = self.feature_dir / ".watcher.log"
+        self.assertTrue(pid_file.is_file(), "Auto-forked watcher PID file must exist on disk")
+        self.assertTrue(log_file.is_file(), "Auto-forked watcher log file must exist on disk")
+        watcher_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        self.assertTrue(is_process_alive(watcher_pid), f"Watcher process {watcher_pid} must be running")
+
+    def test_reactive_auto_advance_preflight_reconciles_commits_with_zero_seam_inference(self) -> None:
+        """
+        [GATE-01]: GIVEN an active Command Center session before tab spawning with historical commits on HEAD,
+        WHEN /implement-spawn is invoked,
+        THEN the engine executes pre-flight reconciliation, audits commit messages for explicit
+        ticket identifiers, strictly enforces Zero Seam-Only Inference, and refreshes the active DAG frontier.
+        """
+        from scripts.internal.implement_spawn import (
+            implement_spawn_entrypoint,
+        )
+
+        # 1. Setup feature DAG:
+        # - Ticket 01: in-progress, Seam: src/auth.py
+        # - Ticket 02: ready-for-agent, blocked by 01, Seam: src/profile.py
+        # - Ticket 03: ready-for-agent, Seam: src/utils.py
+        ticket_01 = (
+            "---\n"
+            "id: 01\n"
+            "title: Auth Module\n"
+            "status: in-progress\n"
+            "---\n"
+            "# 01: Auth Module\n"
+            "**Seam:** src/auth.py\n"
+        )
+        (self.issues_dir / "01-auth.md").write_text(ticket_01, encoding="utf-8")
+
+        ticket_02 = (
+            "---\n"
+            "id: 02\n"
+            "title: Profile Service\n"
+            "status: ready-for-agent\n"
+            "blocked-by: 01\n"
+            "---\n"
+            "# 02: Profile Service\n"
+            "**Blocked by:** 01: Auth Module\n"
+            "**Seam:** src/profile.py\n"
+        )
+        (self.issues_dir / "02-profile.md").write_text(ticket_02, encoding="utf-8")
+
+        ticket_03 = (
+            "---\n"
+            "id: 03\n"
+            "title: Utility Helpers\n"
+            "status: ready-for-agent\n"
+            "---\n"
+            "# 03: Utility Helpers\n"
+            "**Seam:** src/utils.py\n"
+        )
+        (self.issues_dir / "03-utils.md").write_text(ticket_03, encoding="utf-8")
+
+        task_graph = (
+            "# 🧭 Task Graph: Test Feature\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| [01](issues/01-auth.md) | Auth Module | None | 🟡 in-progress | - |\n"
+            "| [02](issues/02-profile.md) | Profile Service | 01 | ⏳ ready-for-agent | - |\n"
+            "| [03](issues/03-utils.md) | Utility Helpers | None | ⏳ ready-for-agent | - |\n"
+        )
+        (self.feature_dir / "task-graph.md").write_text(task_graph, encoding="utf-8")
+
+        # 2. Historical commits on HEAD:
+        # Commit A: Touches src/utils.py (Ticket 03's seam) WITHOUT explicit ticket token in commit message
+        src_dir = Path(self.temp_dir) / "src"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        (src_dir / "utils.py").write_text("# utility functions\n", encoding="utf-8")
+        subprocess.run(["git", "add", "src/utils.py"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "refactor(utils): incidental cleanup and optimization"], cwd=self.temp_dir, capture_output=True, check=True)
+
+        # Commit B: Touches src/auth.py WITH explicit ticket identifier [01]
+        (src_dir / "auth.py").write_text("# auth functions\n", encoding="utf-8")
+        subprocess.run(["git", "add", "src/auth.py"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "feat(ticket-01): implement auth module [01]"], cwd=self.temp_dir, capture_output=True, check=True)
+        commit_01_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.temp_dir, capture_output=True, text=True, check=True).stdout.strip()
+
+        # 3. Invoke implement-spawn in frontier mode
+        status = implement_spawn_entrypoint(
+            ["--frontier", "--limit", "1", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertEqual(status.exit_code, 0, f"Frontier execution failed: {status.message}")
+
+        # 4. Verify pre-flight reconciliation audited commit messages:
+        # Ticket 01 has explicit token -> reconciled to resolved
+        t1_text = (self.issues_dir / "01-auth.md").read_text(encoding="utf-8")
+        self.assertIn("status: resolved", t1_text.lower())
+
+        # Ticket 03 touched file seam but had NO explicit token -> strictly NOT reconciled (Zero Seam-Only Inference)
+        t3_text = (self.issues_dir / "03-utils.md").read_text(encoding="utf-8")
+        self.assertNotIn("status: resolved", t3_text.lower())
+        self.assertIn("status: ready-for-agent", t3_text.lower())
+
+        # 5. Verify task-graph.md reflects truth
+        tg_text = (self.feature_dir / "task-graph.md").read_text(encoding="utf-8")
+        self.assertIn("✅ resolved", tg_text)
+        self.assertIn(commit_01_sha[:7], tg_text)
+
+        # 6. Verify DAG frontier refresh: Ticket 01 resolution unblocked Ticket 02; Ticket 02 was spawned
+        self.assertEqual(status.target_tickets, ["02"])
+        self.assertIn("02", status.spawned_conversations)
+
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

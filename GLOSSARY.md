@@ -774,6 +774,19 @@ _Avoid_: Blind parallel frontier, file race condition, concurrent same-file edit
 The static DAG and runtime validation check (in `/to-tickets` and `/implement-spawn`) that inspects the `**Seam:**` metadata across all candidate frontier tickets and rejects concurrent multi-tab dispatch if duplicate target file paths are detected, automatically forcing sequential execution.
 _Avoid_: Unchecked multi-tab launch, silent file overwrite, git collision ignore
 
+**Strict Commit Reconciliation**:
+The deterministic ticket-to-commit matching rule requiring explicit ticket identifiers (`ticket <id>`, `[<id>]`, `(#<id>)`) in Git commit messages, strictly barring heuristic inference based purely on modified file seams (*Zero Seam-Only Inference*).
+_Avoid_: Heuristic matching, seam-based commit matching, bare number inference
+
+**Hybrid Watcher**:
+A zero-token background observation daemon combining low-latency (2-second) local filesystem polling on completion tokens (`.pending_signal_<tid>.json`) with periodic (5-minute) non-disruptive heartbeat logs and extended lifecycle bounds (3600s), eliminating premature timeout wakeups on long-running tickets.
+_Avoid_: Cron poller, hard-timeout watcher, chat-polling watcher
+
+**Unified Auto-Backgrounding**:
+The execution contract in `implement-spawn.sh --auto` that automatically forks and detaches the filesystem background watcher process directly upon spawning worker tabs, guaranteeing persistent monitoring without requiring secondary orchestrator tool dispatches.
+_Avoid_: Manual watcher dispatch, multi-step tab spawning, orchestrator memory dependency
+
+
 
 
 
