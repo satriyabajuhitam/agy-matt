@@ -1094,12 +1094,12 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
   - Phase 7: Pull Request & Sync ⬜ Pending
   - Phase 8: Retrospective ⬜ Pending
 
-### Implementation Progress (2 / 14 Tickets Resolved)
+### Implementation Progress (3 / 14 Tickets Resolved)
 - [x] [**`01-prune-implement-spec-and-restore-25-skill-suite.md`**](./.scratch/swarm-main-flow-optimization/issues/01-prune-implement-spec-and-restore-25-skill-suite.md) *(Resolved in `5ff0acb`)*: Decommission implement-spec Skill, Sub-Trigger A1, and Restore Canonical 25-Skill Suite (`[PRUNE-01]`, `[RESTORE-01]`).
 - [ ] [**`02-decommissioned-skill-rejection-and-idempotent-cleanup-gate.md`**](./.scratch/swarm-main-flow-optimization/issues/02-decommissioned-skill-rejection-and-idempotent-cleanup-gate.md): Enforce Decommissioned implement-spec Rejection and Idempotent Cleanup Gate in ManifestValidator.
 - [ ] [**`03-worker-model-inheritance-and-override-precedence.md`**](./.scratch/swarm-main-flow-optimization/issues/03-worker-model-inheritance-and-override-precedence.md): Standardize Coordinator Model Inheritance and Explicit Override Precedence in implement_spawn.
 - [ ] [**`04-worker-model-validation-and-cli-flag-omission-on-inherit.md`**](./.scratch/swarm-main-flow-optimization/issues/04-worker-model-validation-and-cli-flag-omission-on-inherit.md): Validate Worker Model Arguments and Omit --model CLI Flag When Inheriting Coordinator Model.
-- [ ] [**`05-first-attempt-unsandboxed-execution-in-subagent-briefs.md`**](./.scratch/swarm-main-flow-optimization/issues/05-first-attempt-unsandboxed-execution-in-subagent-briefs.md): Codify First-Attempt Unsandboxed Execution in Subagent Briefs and Single-Ticket Termination Boundary.
+- [x] [**`05-first-attempt-unsandboxed-execution-in-subagent-briefs.md`**](./.scratch/swarm-main-flow-optimization/issues/05-first-attempt-unsandboxed-execution-in-subagent-briefs.md) *(Resolved in `9b590ce`)*: Codify First-Attempt Unsandboxed Execution in Subagent Briefs and Single-Ticket Termination Boundary (`[SANDBOX-01]`, `[TERM-01]`).
 - [ ] [**`06-sandbox-guardrail-integrity-gate-and-atomic-command-discipline.md`**](./.scratch/swarm-main-flow-optimization/issues/06-sandbox-guardrail-integrity-gate-and-atomic-command-discipline.md): Implement Sandbox Guardrail Integrity Check and Atomic Unsandboxed Command Discipline.
 - [ ] [**`07-zero-copy-stage1-on-disk-report-and-pointer-handoff.md`**](./.scratch/swarm-main-flow-optimization/issues/07-zero-copy-stage1-on-disk-report-and-pointer-handoff.md): Establish Zero-Copy On-Disk Stage 1 Report Persistence and Pointer Handoff in /implement.
 - [ ] [**`08-missing-stage1-report-rejection-and-single-ticket-termination-bounds.md`**](./.scratch/swarm-main-flow-optimization/issues/08-missing-stage1-report-rejection-and-single-ticket-termination-bounds.md): Enforce Missing Stage 1 Report Rejection and Multi-Ticket Frontier Draining Restriction.
