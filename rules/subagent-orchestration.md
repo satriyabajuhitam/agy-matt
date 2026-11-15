@@ -61,7 +61,7 @@ When delegating tasks to any subagent via `invoke_subagent`, the primary orchest
 </verification_gate>
 
 <strict_guardrails>
-{Core invariants: zero any, no internal mocking, preserve settled architecture, no lazy truncation, Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5. Subagents report stage completion without ticket-level resolution status, Prohibition of Intermediate Commits [PRUNE-01]: subagents report completion via send_message with changes staged or in the working tree without committing to HEAD, and host environment invariant: execute terminal commands with BypassSandbox: true}
+{Core invariants: zero any, no internal mocking, preserve settled architecture, no lazy truncation, Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5. Subagents report stage completion without ticket-level resolution status, Prohibition of Intermediate Commits [PRUNE-01]: subagents report completion via send_message with changes staged or in the working tree without committing to HEAD, and First-Attempt Unsandboxed Execution [SANDBOX-01]: on Linux hosts, pass BypassSandbox: true on the very first run_command call without attempting BypassSandbox: false first, preventing "readonly /etc/*: globs not supported" sandbox configuration failures}
 </strict_guardrails>
 
 <completion_protocol>
@@ -74,7 +74,7 @@ When delegating tasks to any subagent via `invoke_subagent`, the primary orchest
 2. `<context_pointers>`: High-signal pointers (`file.ts#L10-L50`) identifying relevant files without pasting file bodies.
 3. `<architectural_seam>`: The highest public boundary or seam where behavior is observed and verified.
 4. `<verification_gate>`: Deterministic shell command (`npm test`, `tsc --noEmit`, `./scripts/verify-plugin-integrity.sh`) providing indisputable proof.
-5. `<strict_guardrails>`: Mandatory engineering constraints (e.g. zero `any`, ban on mocking internals, anti-truncation, Ticket Mutation Prohibition: NEVER edit ticket files in `.scratch/` or set `Status: resolved`, subagents report stage completion without ticket-level resolution status, Prohibition of Intermediate Commits [PRUNE-01] without committing to HEAD, and host sandbox incompatibility: execute bash commands with `BypassSandbox: true`).
+5. `<strict_guardrails>`: Mandatory engineering constraints (e.g. zero `any`, ban on mocking internals, anti-truncation, Ticket Mutation Prohibition: NEVER edit ticket files in `.scratch/` or set `Status: resolved`, subagents report stage completion without ticket-level resolution status, Prohibition of Intermediate Commits [PRUNE-01] without committing to HEAD, and First-Attempt Unsandboxed Execution [SANDBOX-01]: execute bash commands with `BypassSandbox: true` on the very first `run_command` call on Linux hosts without attempting `BypassSandbox: false` first to eliminate `readonly /etc/*: globs not supported` sandbox retry turns).
 6. `<completion_protocol>`: Precise handover format for `send_message` so the parent orchestrator can reactively integrate without ambiguity.
 
 ---

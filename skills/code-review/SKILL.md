@@ -57,11 +57,12 @@ Autonomously resolve the active spec file from `.scratch/<feature-slug>/spec.md`
 ### Step 4: Dispatch Parallel Subagents via `invoke_subagent` ([EVLP-01])
 Spawn both reviews in parallel using Antigravity's native `invoke_subagent` with the bundled reviewer agent (`agents/code-reviewer.md`).
 
-**Ephemeral Reviewer Prompting Invariant ([EVLP-01])**:
-Prompts dispatched to `code-reviewer` MUST enforce the standardized Three-Tag Contract (`<original_task>`, `<context_pointers>`, `<instructions>`):
+**Ephemeral Reviewer Prompting Invariant ([EVLP-01], [SANDBOX-01])**:
+Prompts dispatched to `code-reviewer` MUST enforce the standardized Three-Tag Contract (`<original_task>`, `<context_pointers>`, `<instructions>`) along with `<strict_guardrails>`:
 - `<original_task>`: Encloses target diff boundaries (e.g. `git diff <fixed-point>...HEAD`).
 - `<context_pointers>`: Encloses rules, repository standards (`rules/AGENTS.md`, `CODING_STANDARDS.md`), the Fowler smell baseline (`resources/fowler-smells.md`), or originating spec pointers (`<spec_path_or_content>`).
 - `<instructions>`: Encloses review and reporting directives (e.g. hard standard violations, Tripartite Spec Audit, concise limits).
+- `<strict_guardrails>`: Encloses mandatory execution constraints: First-Attempt Unsandboxed Execution ([SANDBOX-01]) explicitly mandating `BypassSandbox: true` on the very first `run_command` call on Linux hosts without attempting `BypassSandbox: false` first, eliminating "readonly /etc/*: globs not supported" sandbox retry turns.
 
 **Single-Notification Stream Invariant ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
 - **Turn 1 (Silent Dispatch)**: Execute `invoke_subagent` silently without pre-call chat announcements or speculative commentary.
@@ -77,14 +78,14 @@ Prompts dispatched to `code-reviewer` MUST enforce the standardized Three-Tag Co
     {
       "TypeName": "code-reviewer",
       "Role": "Standards Reviewer",
-      "Model": "flash",
-      "Prompt": "<original_task>\nReview git diff <fixed-point>...HEAD\n</original_task>\n<context_pointers>\nRepository standards: rules/AGENTS.md, CODING_STANDARDS.md\nFowler baseline: skills/code-review/resources/fowler-smells.md\n</context_pointers>\n<instructions>\nReport hard standard violations and smell judgement calls with file paths and hunks. Limit to 400 words.\n</instructions>"
+      "Model": "inherit",
+      "Prompt": "<original_task>\nReview git diff <fixed-point>...HEAD\n</original_task>\n<context_pointers>\nRepository standards: rules/AGENTS.md, CODING_STANDARDS.md\nFowler baseline: skills/code-review/resources/fowler-smells.md\n</context_pointers>\n<instructions>\nReport hard standard violations and smell judgement calls with file paths and hunks. Limit to 400 words.\n</instructions>\n<strict_guardrails>\nFirst-Attempt Unsandboxed Execution [SANDBOX-01]: on Linux hosts, pass BypassSandbox: true on the very first run_command call without attempting BypassSandbox: false first, preventing 'readonly /etc/*: globs not supported' sandbox retry turns.\n</strict_guardrails>"
     },
     {
       "TypeName": "code-reviewer",
       "Role": "Spec Conformance Reviewer",
-      "Model": "flash",
-      "Prompt": "<original_task>\nReview git diff <fixed-point>...HEAD\n</original_task>\n<context_pointers>\nOriginating specification: <spec_path_or_content>\n</context_pointers>\n<instructions>\nExecute the Tripartite Spec Audit: 1. Were all ADDED scenarios covered by passing behavior tests at public seams? 2. Were all MODIFIED behaviors verified without breaking preserved baseline scenarios? 3. Were all REMOVED requirements completely excised with zero lingering call sites? Quote spec lines and scenario tags. Limit to 400 words.\n</instructions>"
+      "Model": "inherit",
+      "Prompt": "<original_task>\nReview git diff <fixed-point>...HEAD\n</original_task>\n<context_pointers>\nOriginating specification: <spec_path_or_content>\n</context_pointers>\n<instructions>\nExecute the Tripartite Spec Audit: 1. Were all ADDED scenarios covered by passing behavior tests at public seams? 2. Were all MODIFIED behaviors verified without breaking preserved baseline scenarios? 3. Were all REMOVED requirements completely excised with zero lingering call sites? Quote spec lines and scenario tags. Limit to 400 words.\n</instructions>\n<strict_guardrails>\nFirst-Attempt Unsandboxed Execution [SANDBOX-01]: on Linux hosts, pass BypassSandbox: true on the very first run_command call without attempting BypassSandbox: false first, preventing 'readonly /etc/*: globs not supported' sandbox retry turns.\n</strict_guardrails>"
     }
   ]
 }
