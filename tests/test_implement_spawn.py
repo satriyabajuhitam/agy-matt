@@ -1563,12 +1563,12 @@ class TestStarterPromptAndModelConfig(unittest.TestCase):
             build_worker_prompt("   ")
 
         # =========================================================================
-        # 2. [EDGE-SPAWN-01]: Model parameter override precedence & validation
+        # 2. [EDGE-SPAWN-01] & [MODEL-01]: Model parameter override precedence & validation
         # =========================================================================
-        # Precedence Priority 3: Default "flash" when no override and no env var
+        # Precedence Priority 3: Default "inherit" when no override and no env var
         clean_env: dict[str, str] = {}
-        self.assertEqual(resolve_worker_model(None, env=clean_env), "flash")
-        self.assertEqual(resolve_worker_model(env=clean_env), "flash")
+        self.assertEqual(resolve_worker_model(None, env=clean_env), "inherit")
+        self.assertEqual(resolve_worker_model(env=clean_env), "inherit")
 
         # Precedence Priority 2: AGY_WORKER_MODEL environment variable
         env_with_model = {"AGY_WORKER_MODEL": "flash_lite"}
@@ -1588,12 +1588,12 @@ class TestStarterPromptAndModelConfig(unittest.TestCase):
         self.assertEqual(resolve_worker_model("", env=env_with_model), "flash_lite")
         self.assertEqual(resolve_worker_model("   ", env=env_with_model), "flash_lite")
 
-        # Empty explicit override and empty env var fall back to default "flash"
+        # Empty explicit override and empty env var fall back to default "inherit"
         env_empty = {"AGY_WORKER_MODEL": ""}
         env_ws = {"AGY_WORKER_MODEL": "   "}
-        self.assertEqual(resolve_worker_model("", env=env_empty), "flash")
-        self.assertEqual(resolve_worker_model("   ", env=env_ws), "flash")
-        self.assertEqual(resolve_worker_model(None, env=env_empty), "flash")
+        self.assertEqual(resolve_worker_model("", env=env_empty), "inherit")
+        self.assertEqual(resolve_worker_model("   ", env=env_ws), "inherit")
+        self.assertEqual(resolve_worker_model(None, env=env_empty), "inherit")
 
         # Non-empty validation:
         # validate_worker_model validates non-empty string
@@ -1632,6 +1632,21 @@ class TestStarterPromptAndModelConfig(unittest.TestCase):
             else:
                 os.environ.pop("AGY_WORKER_MODEL", None)
 
+        # 3C: Default model inheritance when --model flag omitted and AGY_WORKER_MODEL unset
+        self._create_ticket("03-cache.md", "03", "Cache Service", "ready-for-agent", "None")
+        st_default = implement_spawn_entrypoint(["03", "--root", str(self.temp_dir)])
+        self.assertEqual(st_default.exit_code, 0)
+        self.assertEqual(st_default.model, "inherit")
+
+        # 3D: [ERR-MODEL-01] Empty or whitespace-only --model argument returns exit code 1 with diagnostic
+        st_err_empty = implement_spawn_entrypoint(["01", "--model", "", "--root", str(self.temp_dir)])
+        self.assertEqual(st_err_empty.exit_code, 1)
+        self.assertIn("🛑 [ERR-CONFIG-FAILED] Invalid model configuration", st_err_empty.message)
+
+        st_err_ws = implement_spawn_entrypoint(["01", "--model", "   ", "--root", str(self.temp_dir)])
+        self.assertEqual(st_err_ws.exit_code, 1)
+        self.assertIn("🛑 [ERR-CONFIG-FAILED] Invalid model configuration", st_err_ws.message)
+
     def test_starter_prompt_and_model_overrides_markdown_links_and_shorthands(self) -> None:
         """
         Validates markdown link syntax, raw filename, and integer/shorthand ticket identifiers.
@@ -1660,13 +1675,13 @@ class TestStarterPromptAndModelConfig(unittest.TestCase):
         """
         matrix = [
             # (flag, env_val, expected)
-            (None, None, "flash"),
-            (None, "", "flash"),
-            (None, "   ", "flash"),
+            (None, None, "inherit"),
+            (None, "", "inherit"),
+            (None, "   ", "inherit"),
             (None, "flash_lite", "flash_lite"),
             (None, "inherit", "inherit"),
-            ("", None, "flash"),
-            ("", "", "flash"),
+            ("", None, "inherit"),
+            ("", "", "inherit"),
             ("   ", "flash_lite", "flash_lite"),
             ("pro", None, "pro"),
             ("pro", "", "pro"),
@@ -2087,6 +2102,118 @@ else:
         err_output = stderr_buf.getvalue()
         self.assertIn("🛑 [ERR-SPAWN-FAILED]", err_output)
         self.assertIn("````bash", err_output)
+
+    def test_coordinator_model_inheritance_omits_cli_flag(self) -> None:
+        """
+        [MODEL-01], [MODEL-02], [EDGE-MODEL-01]:
+        Validates that spawn_conversation_tab defaults model to 'inherit',
+        omits --model CLI flag when model is 'inherit', passes --model=<name>
+        when explicit model is provided, and SpawnTabResult/SpawnExitStatus default to 'inherit'.
+        """
+        t_path = self.issues_dir / "07-model-test.md"
+        t_path.write_text(
+            "# 07: Model Inheritance Test\n\n"
+            "**Status:** ready-for-agent\n"
+            "**Blocked by:** None\n\n"
+            "Implementation details.\n",
+            encoding="utf-8",
+        )
+
+        os.environ["MOCK_AGENTAPI_MODE"] = "success"
+        os.environ["MOCK_AGENTAPI_SCHEMA"] = "nested"
+        os.environ["MOCK_AGENTAPI_UUID"] = "model-uuid-7777-8888-9999-000000000000"
+
+        # Case 1: Default model (omitted) -> defaults to 'inherit' and omits --model in agentapi command
+        res_default = spawn_conversation_tab(
+            "07",
+            root_dir=self.temp_dir,
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertTrue(res_default.success)
+        self.assertEqual(res_default.model, "inherit")
+
+        lines = self.log_file.read_text(encoding="utf-8").strip().splitlines()
+        last_args = json.loads(lines[-1])
+        model_flags = [arg for arg in last_args if arg.startswith("--model=")]
+        self.assertEqual(model_flags, [], "Must omit --model flag when inheriting coordinator model")
+
+        # Case 2: Explicit model="inherit" -> omits --model in agentapi command
+        res_inherit = spawn_conversation_tab(
+            "07",
+            model="inherit",
+            root_dir=self.temp_dir,
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertTrue(res_inherit.success)
+        self.assertEqual(res_inherit.model, "inherit")
+
+        lines = self.log_file.read_text(encoding="utf-8").strip().splitlines()
+        last_args = json.loads(lines[-1])
+        model_flags = [arg for arg in last_args if arg.startswith("--model=")]
+        self.assertEqual(model_flags, [], "Must omit --model flag when explicit model is 'inherit'")
+
+        # Case 3: Explicit non-inherit model (e.g. 'pro') -> includes --model=pro
+        res_pro = spawn_conversation_tab(
+            "07",
+            model="pro",
+            root_dir=self.temp_dir,
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertTrue(res_pro.success)
+        self.assertEqual(res_pro.model, "pro")
+
+        lines = self.log_file.read_text(encoding="utf-8").strip().splitlines()
+        last_args = json.loads(lines[-1])
+        model_flags = [arg for arg in last_args if arg.startswith("--model=")]
+        self.assertEqual(model_flags, ["--model=pro"], "Must pass --model=pro when explicit model is provided")
+
+        # Case 4: Explicit non-inherit model (e.g. 'flash') -> includes --model=flash
+        res_flash = spawn_conversation_tab(
+            "07",
+            model="flash",
+            root_dir=self.temp_dir,
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertTrue(res_flash.success)
+        self.assertEqual(res_flash.model, "flash")
+
+        lines = self.log_file.read_text(encoding="utf-8").strip().splitlines()
+        last_args = json.loads(lines[-1])
+        model_flags = [arg for arg in last_args if arg.startswith("--model=")]
+        self.assertEqual(model_flags, ["--model=flash"], "Must pass --model=flash when explicit model is 'flash'")
+
+        # Case 5: Structured class defaults
+        tab_res = SpawnTabResult(True, "07")
+        self.assertEqual(tab_res.model, "inherit")
+
+        exit_st = SpawnExitStatus(0)
+        self.assertEqual(exit_st.model, "inherit")
+
+    def test_main_flow_runbooks_model_inheritance(self) -> None:
+        """
+        [MODEL-01]: Main Flow skill runbooks must specify 'Model': 'inherit'
+        and contain zero hardcoded 'Model': 'flash' overrides.
+        """
+        main_flow_runbooks = [
+            REPO_ROOT / "skills" / "code-review" / "SKILL.md",
+            REPO_ROOT / "skills" / "security-audit" / "SKILL.md",
+            REPO_ROOT / "skills" / "implement" / "SKILL.md",
+            REPO_ROOT / "skills" / "to-spec" / "SKILL.md",
+        ]
+
+        for rb_path in main_flow_runbooks:
+            self.assertTrue(rb_path.exists(), f"{rb_path} must exist")
+            content = rb_path.read_text(encoding="utf-8")
+            self.assertNotIn(
+                '"Model": "flash"',
+                content,
+                f"{rb_path} contains hardcoded 'Model': 'flash' override",
+            )
+            self.assertIn(
+                '"Model": "inherit"',
+                content,
+                f"{rb_path} must specify 'Model': 'inherit'",
+            )
 
 
 

@@ -98,7 +98,7 @@ class SpawnExitStatus(int):
         inst.message = message
         inst.target_tickets = list(target_tickets or [])
         inst.spawned_conversations = dict(spawned_conversations or {})
-        inst.model = model or "flash"
+        inst.model = model or "inherit"
         return inst
 
 
@@ -339,7 +339,7 @@ class SpawnTabResult:
         conversation_id: str | None = None,
         fallback_command: str | None = None,
         prompt: str = "",
-        model: str = "flash",
+        model: str = "inherit",
         title: str = "",
         diagnostic: str = "",
         rolled_back: Sequence[str] | None = None,
@@ -1747,13 +1747,13 @@ def validate_worker_model(model: str | None) -> str:
 def resolve_worker_model(
     model_override: str | None = None,
     env: Mapping[str, str] | None = None,
-    default_model: str = "flash",
+    default_model: str = "inherit",
 ) -> str:
     """
-    [EDGE-SPAWN-01]: Resolves the worker LLM model tier following strict precedence:
+    [EDGE-SPAWN-01] & [MODEL-01]: Resolves the worker LLM model tier following strict precedence:
     1. Explicit model_override CLI flag/argument (if provided and non-empty)
     2. AGY_WORKER_MODEL environment variable (if set and non-empty)
-    3. Default model ('flash')
+    3. Default model ('inherit')
 
     Validates that the resolved model string is non-empty.
     """
@@ -2104,7 +2104,7 @@ def spawn_conversation_tab(
     ticket: str | Path | dict[str, Any] | Sequence[Any],
     *,
     prompt: str | None = None,
-    model: str = "flash",
+    model: str = "inherit",
     title: str | None = None,
     root_dir: Path | str | None = None,
     feature_dir: Path | str | None = None,
@@ -2188,18 +2188,20 @@ def spawn_conversation_tab(
             rolled_back=[],
         )
 
+    model_flags: list[str] = [f"--model={resolved_model}"] if resolved_model != "inherit" else []
+
     if isinstance(active_exec, (list, tuple)):
         cmd: list[str] = list(active_exec) + [
             "new-conversation",
             f"--title={title_val}",
-            f"--model={resolved_model}",
+        ] + model_flags + [
             prompt_val,
         ]
     elif isinstance(active_exec, str) and " " in active_exec:
         cmd = shlex.split(active_exec) + [
             "new-conversation",
             f"--title={title_val}",
-            f"--model={resolved_model}",
+        ] + model_flags + [
             prompt_val,
         ]
     else:
@@ -2207,7 +2209,7 @@ def spawn_conversation_tab(
             str(active_exec),
             "new-conversation",
             f"--title={title_val}",
-            f"--model={resolved_model}",
+        ] + model_flags + [
             prompt_val,
         ]
 
@@ -3336,7 +3338,7 @@ def handle_reactive_signal(
                 try:
                     resolved_worker_model = resolve_worker_model(model)
                 except Exception:
-                    resolved_worker_model = "flash"
+                    resolved_worker_model = "inherit"
 
                 spawn_res = spawn_conversation_tab(
                     next_ticket,
@@ -3974,7 +3976,7 @@ def build_parser(discovered_root: Path) -> argparse.ArgumentParser:
     parser.add_argument(
         "--model",
         default=None,
-        help="LLM model name to supply to agentapi new-conversation (default: flash).",
+        help="LLM model name to supply to agentapi new-conversation (default: inherit).",
     )
     parser.add_argument(
         "--root",
@@ -4055,9 +4057,12 @@ def implement_spawn_entrypoint(
                 except Exception:
                     pass
 
-    # [EDGE-SPAWN-01]: Resolve worker model tier following CLI override > env var > default
+    # [EDGE-SPAWN-01] & [ERR-MODEL-01]: Resolve worker model tier following CLI override > env var > default
     try:
-        resolved_model = resolve_worker_model(getattr(args, "model", None))
+        raw_model_arg = getattr(args, "model", None)
+        if raw_model_arg is not None:
+            validate_worker_model(raw_model_arg)
+        resolved_model = resolve_worker_model(raw_model_arg)
     except ValueError as exc:
         return SpawnExitStatus(1, message=f"🛑 [ERR-CONFIG-FAILED] Invalid model configuration: {exc}")
 
