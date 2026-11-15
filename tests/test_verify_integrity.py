@@ -371,24 +371,12 @@ class TestFrontmatterValidator(unittest.TestCase):
 
     def test_skills_harmonized_slicing_content(self):
         to_tickets = REPO_ROOT / "skills" / "to-tickets" / "SKILL.md"
-        worktree_swarm = REPO_ROOT / "skills" / "implement-spec" / "references" / "WORKTREE-SWARM.md"
-        implement_spec = REPO_ROOT / "skills" / "implement-spec" / "SKILL.md"
 
         if to_tickets.exists():
             content = to_tickets.read_text(encoding="utf-8")
             self.assertIn("Foundation-First Slicing", content)
             self.assertIn("Ticket 01 (Foundation Horizontal)", content)
             self.assertNotIn("Never cut horizontally", content)
-
-        if worktree_swarm.exists():
-            content = worktree_swarm.read_text(encoding="utf-8")
-            self.assertIn("Foundation-First Slicing", content)
-            self.assertIn("Ticket 01: Foundation Horizontal", content)
-
-        if implement_spec.exists():
-            content = implement_spec.read_text(encoding="utf-8")
-            self.assertIn("Foundation-First Slicing", content)
-            self.assertIn("Unified Slicing Protocol", content)
 
 
 class TestManifestValidator(unittest.TestCase):
@@ -2839,7 +2827,7 @@ class TestModularSubagentOrchestrationRules(unittest.TestCase):
         # Check self-contained trigger content preservation
         trigger_a_text = (orch_dir / "trigger-a-spec-and-implementation.md").read_text(encoding="utf-8")
         self.assertIn("Trigger A", trigger_a_text)
-        self.assertIn("Sub-Trigger A1", trigger_a_text)
+        self.assertNotIn("Sub-Trigger A1", trigger_a_text)
         self.assertIn("Sub-Trigger A2", trigger_a_text)
         self.assertIn("Sub-Trigger A3", trigger_a_text)
         self.assertIn("Sub-Trigger A4", trigger_a_text)
@@ -3343,6 +3331,217 @@ class TestManifestValidatorPolyglotRuleInclusionAndSizeCeiling(unittest.TestCase
             _, errors = self.validator.validate_rules(rules_dir)
             not_included = [e for e in errors if e.category == "RULE_NOT_INCLUDED"]
             self.assertTrue(len(not_included) >= 1, f"Expected RULE_NOT_INCLUDED when directive has wrong label, got: {errors}")
+
+
+class TestManifestDecommissionImplementSpec(unittest.TestCase):
+    """
+    Tests for Ticket 01: [PRUNE] Decommission implement-spec Skill, Sub-Trigger A1,
+    and Restore Canonical 25-Skill Suite.
+    Covers [DECOM-01], [DECOM-02], [ERR-DECOM-01], [EDGE-DECOM-01].
+    """
+
+    def setUp(self) -> None:
+        self.validator = ManifestValidator()
+
+    def test_manifest_decom_01_canonical_25_skills_and_zero_implement_spec(self) -> None:
+        """[DECOM-01] plugin.json declares 25 canonical skills with zero implement-spec artifacts and updated DAG routing."""
+        manifest_path = REPO_ROOT / "plugin.json"
+        skills_dir = REPO_ROOT / "skills"
+        evals_dir = REPO_ROOT / "evals" / "cases"
+
+        manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        skills_list = manifest_data.get("skills", [])
+        suggested_prompts = manifest_data.get("suggestedPrompts", [])
+
+        self.assertEqual(len(skills_list), 25, f"plugin.json must declare exactly 25 skills, got {len(skills_list)}")
+        self.assertFalse(
+            any("implement-spec" in entry for entry in skills_list),
+            "plugin.json 'skills' must have zero entries for implement-spec",
+        )
+        self.assertFalse(
+            any("/implement-spec" in prompt for prompt in suggested_prompts),
+            "plugin.json 'suggestedPrompts' must have zero entries for /implement-spec",
+        )
+
+        self.assertFalse((skills_dir / "implement-spec").exists(), "skills/implement-spec/ directory must not exist")
+        self.assertFalse(
+            (evals_dir / "implement-spec.json").exists(),
+            "evals/cases/implement-spec.json must not exist",
+        )
+
+        ask_matt = (skills_dir / "ask-matt" / "SKILL.md").read_text(encoding="utf-8")
+        to_tickets = (skills_dir / "to-tickets" / "SKILL.md").read_text(encoding="utf-8")
+
+        self.assertNotIn("/implement-spec", ask_matt, "skills/ask-matt/SKILL.md must not route to /implement-spec")
+        self.assertIn("/implement-spawn", ask_matt, "skills/ask-matt/SKILL.md must route multi-ticket DAG to /implement-spawn")
+        self.assertIn("/swarm", ask_matt, "skills/ask-matt/SKILL.md must mention opt-in native /swarm")
+
+        self.assertNotIn("/implement-spec", to_tickets, "skills/to-tickets/SKILL.md must not route to /implement-spec")
+        self.assertIn("/implement-spawn", to_tickets, "skills/to-tickets/SKILL.md must route multi-ticket DAG to /implement-spawn")
+        self.assertIn("/swarm", to_tickets, "skills/to-tickets/SKILL.md must mention opt-in native /swarm")
+
+        manifest_errors = self.validator.validate_manifest(manifest_path, skills_dir)
+        self.assertEqual(manifest_errors, [], f"Expected 0 manifest errors, got: {manifest_errors}")
+
+    def test_manifest_decom_02_rule_budget_and_routing_evaluation(self) -> None:
+        """[DECOM-02] Sub-Trigger A1 excised from rules, AGENTS.md strictly below MAX_EXPANDED_RULE_BYTES, routing loads 25 skills."""
+        from scripts.internal import verify_routing
+
+        trigger_a = (REPO_ROOT / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md").read_text(encoding="utf-8")
+        agents_rule = (REPO_ROOT / "rules" / "AGENTS.md").read_text(encoding="utf-8")
+        subagent_rule = (REPO_ROOT / "rules" / "subagent-orchestration.md").read_text(encoding="utf-8")
+
+        self.assertNotIn("Sub-Trigger A1", trigger_a, "Sub-Trigger A1 must be excised from trigger-a-spec-and-implementation.md")
+        self.assertNotIn("/implement-spec", trigger_a, "/implement-spec must be excised from trigger-a-spec-and-implementation.md")
+        self.assertNotIn("Sub-Trigger A1", agents_rule, "Sub-Trigger A1 must not appear in rules/AGENTS.md")
+        self.assertNotIn("Sub-Trigger A1", subagent_rule, "Sub-Trigger A1 must be excised from rules/subagent-orchestration.md")
+        self.assertNotIn("/implement-spec", subagent_rule, "/implement-spec must be excised from rules/subagent-orchestration.md")
+
+        expanded_bytes, size_errors = self.validator.validate_rule_size_limit(REPO_ROOT / "rules")
+        self.assertEqual(size_errors, [], f"Rule size limit check failed: {size_errors}")
+        self.assertLess(
+            expanded_bytes,
+            self.validator.MAX_EXPANDED_RULE_BYTES,
+            f"Expanded rules/AGENTS.md ({expanded_bytes} bytes) must be strictly below {self.validator.MAX_EXPANDED_RULE_BYTES}",
+        )
+        self.assertLess(
+            expanded_bytes,
+            19628,
+            f"Expanded rules/AGENTS.md ({expanded_bytes} bytes) must reclaim headroom below the 19,628-byte baseline",
+        )
+
+        success, summary = verify_routing.run_routing_evaluation(
+            skills_dir=REPO_ROOT / "skills",
+            evals_dir=REPO_ROOT / "evals" / "cases",
+            min_accuracy=0.95,
+        )
+        self.assertTrue(success, f"Routing evaluation failed:\n{summary}")
+        self.assertIn("Loaded 25 skills", summary)
+        self.assertIn("Loaded 25 evaluation case files", summary)
+        self.assertIn("Errors: 0", summary)
+
+    def test_manifest_err_decom_01_rejects_stale_implement_spec_and_sub_trigger_a1(self) -> None:
+        """[ERR-DECOM-01] ManifestValidator detects reintroduced implement-spec in plugin.json, disk orphan, or Sub-Trigger A1 in rules."""
+        import shutil
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            for subdir in ("skills", "agents", "rules", "evals"):
+                shutil.copytree(REPO_ROOT / subdir, tmp_root / subdir)
+            for root_file in ("plugin.json", "hooks.json", "icon.png"):
+                shutil.copy2(REPO_ROOT / root_file, tmp_root / root_file)
+
+            # Case 1: Reintroduced ./skills/implement-spec and /implement-spec prompt in plugin.json
+            manifest_path = tmp_root / "plugin.json"
+            manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if "./skills/implement-spec" not in manifest_data["skills"]:
+                manifest_data["skills"].append("./skills/implement-spec")
+            manifest_data["suggestedPrompts"].append("Run (/implement-spec) to drain spec")
+            manifest_path.write_text(json.dumps(manifest_data, indent=2), encoding="utf-8")
+
+            m_errors = self.validator.validate_manifest(manifest_path, tmp_root / "skills")
+            self.assertTrue(
+                any(e.file_path == manifest_path and "implement-spec" in e.message for e in m_errors),
+                f"validate_manifest must emit ValidationError pointing to plugin.json when implement-spec is listed, got: {m_errors}",
+            )
+            _, decom_errors_manifest = self.validator.validate_decommissioned_implement_spec(tmp_root)
+            self.assertTrue(
+                any(
+                    e.file_path == manifest_path and "Skills manifest entry" in e.message
+                    for e in decom_errors_manifest
+                ),
+                f"validate_decommissioned_implement_spec must catch implement-spec in skills list, got: {decom_errors_manifest}",
+            )
+            self.assertTrue(
+                any(
+                    e.file_path == manifest_path and "Suggested prompt" in e.message
+                    for e in decom_errors_manifest
+                ),
+                f"validate_decommissioned_implement_spec must catch /implement-spec in suggestedPrompts, got: {decom_errors_manifest}",
+            )
+
+            # Case 2: Orphan skills/implement-spec/ directory and orphan evals/cases/implement-spec.json
+            manifest_data["skills"] = [s for s in manifest_data["skills"] if "implement-spec" not in s]
+            manifest_data["suggestedPrompts"] = [p for p in manifest_data["suggestedPrompts"] if "/implement-spec" not in p]
+            manifest_path.write_text(json.dumps(manifest_data, indent=2), encoding="utf-8")
+            orphan_dir = tmp_root / "skills" / "implement-spec"
+            orphan_dir.mkdir(parents=True, exist_ok=True)
+            (orphan_dir / "SKILL.md").write_text("---\nname: implement-spec\ndescription: Legacy\n---\n", encoding="utf-8")
+            orphan_eval = tmp_root / "evals" / "cases" / "implement-spec.json"
+            orphan_eval.write_text('{"skill": "implement-spec", "cases": []}\n', encoding="utf-8")
+
+            _, decom_errors_disk = self.validator.validate_decommissioned_implement_spec(tmp_root)
+            self.assertTrue(
+                any(orphan_dir in (e.file_path, e.file_path.parent) and "implement-spec" in e.message for e in decom_errors_disk),
+                f"validate_decommissioned_implement_spec must pinpoint orphan skills/implement-spec/, got: {decom_errors_disk}",
+            )
+            self.assertTrue(
+                any(e.file_path == orphan_eval and e.category == "DECOMMISSIONED_EVAL_ORPHAN" for e in decom_errors_disk),
+                f"validate_decommissioned_implement_spec must pinpoint orphan evals/cases/implement-spec.json, got: {decom_errors_disk}",
+            )
+
+            # Case 3: Stale Sub-Trigger A1 reference in trigger-a and rules/AGENTS.md, plus stale refs in arbitrary skill & eval case
+            shutil.rmtree(orphan_dir)
+            orphan_eval.unlink()
+            trigger_a_path = tmp_root / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md"
+            trigger_a_path.write_text(
+                trigger_a_path.read_text(encoding="utf-8") + "\n#### Sub-Trigger A1: Stale Legacy\n",
+                encoding="utf-8",
+            )
+            agents_rule_path = tmp_root / "rules" / "AGENTS.md"
+            agents_rule_path.write_text(
+                agents_rule_path.read_text(encoding="utf-8") + "\n- Sub-Trigger A1 legacy pointer\n",
+                encoding="utf-8",
+            )
+            retro_skill_path = tmp_root / "skills" / "retro" / "SKILL.md"
+            retro_skill_path.write_text(
+                retro_skill_path.read_text(encoding="utf-8") + "\nUse `/implement-spec` to drain.\n",
+                encoding="utf-8",
+            )
+            implement_eval_path = tmp_root / "evals" / "cases" / "implement.json"
+            implement_eval_path.write_text(
+                implement_eval_path.read_text(encoding="utf-8").replace('"implement"', '"implement-spec"', 1),
+                encoding="utf-8",
+            )
+            _, decom_errors_rule = self.validator.validate_decommissioned_implement_spec(tmp_root)
+            self.assertTrue(
+                any(e.file_path == trigger_a_path and "Sub-Trigger A1" in e.message for e in decom_errors_rule),
+                f"validate_decommissioned_implement_spec must pinpoint trigger-a rule path, got: {decom_errors_rule}",
+            )
+            self.assertTrue(
+                any(e.file_path == agents_rule_path and "Sub-Trigger A1" in e.message for e in decom_errors_rule),
+                f"validate_decommissioned_implement_spec must pinpoint rules/AGENTS.md, got: {decom_errors_rule}",
+            )
+            self.assertTrue(
+                any(e.file_path == retro_skill_path and "/implement-spec" in e.message for e in decom_errors_rule),
+                f"validate_decommissioned_implement_spec must pinpoint arbitrary skill file, got: {decom_errors_rule}",
+            )
+            self.assertTrue(
+                any(e.file_path == implement_eval_path and "implement-spec" in e.message for e in decom_errors_rule),
+                f"validate_decommissioned_implement_spec must pinpoint eval case JSON, got: {decom_errors_rule}",
+            )
+
+            # Case 4: run_integrity_check returns exit code 1 when stale Sub-Trigger A1 is present
+            exit_code = run_integrity_check(tmp_root, verbose=False, no_color=True, check_collisions=False)
+            self.assertEqual(exit_code, 1, "run_integrity_check must exit 1 on stale Sub-Trigger A1 reference")
+
+    def test_manifest_edge_decom_01_idempotent_when_implement_spec_absent(self) -> None:
+        """[EDGE-DECOM-01] Repeated verification passes with exit code 0 when implement-spec artifacts are absent."""
+        script = REPO_ROOT / "scripts" / "verify-plugin-integrity.sh"
+        for run_idx in range(2):
+            proc = subprocess.run(
+                [str(script)],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"Run {run_idx + 1} of verify-plugin-integrity.sh failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+            )
+            self.assertNotIn("FileNotFoundError", proc.stderr)
+            self.assertIn("25 skills", proc.stdout)
 
 
 if __name__ == "__main__":

@@ -81,14 +81,14 @@ When delegating tasks to any subagent via `invoke_subagent`, the primary orchest
 
 ## 4. Swarm Orchestration & Concurrency Lifecycle
 
-1. **Sequential Dependency Draining & Concurrency Management**: Under `/implement-spec` ([ADR 0036](../docs/adr/0036-guarded-autonomous-pipeline.md)), tickets on the active DAG frontier are processed via **Sequential Dependency Draining** directly on the **integration branch HEAD**. Speculative parallel worktree allocations and multi-tab worker pools are retired to eliminate git merge conflicts and file contention.
+1. **Multi-Ticket DAG Orchestration & Concurrency Management**: Under Command Center orchestration (`/implement-spawn` or opt-in native `/swarm`), tickets on the active DAG frontier are dispatched via isolated worker tabs or conflict-free parallel seams. Speculative cross-conversation ConnectRPC signaling is retired in favor of filesystem watchers and native messaging.
 2. **Reactive Wakeup Invariant**: Do NOT poll `manage_subagents` in a loop. Antigravity automatically notifies and wakes the parent orchestrator when a subagent sends a message or completes.
 3. **Double-Verification Gate & HEAD Commit**:
    - When an implementer subagent reports `BUILDER_GREEN` or stage completion via `send_message`, verify the slice via the Double-Verification Gate (`tsc --noEmit` and targeted test commands with anti-tautology scenario tags).
    - Once verified with clean exit code 0, commit changes to the integration branch HEAD and resolve the ticket via `scripts/resolve-ticket.sh`.
 4. **Frontier Recalculation ([TERM-02])**:
-   - Once resolved and committed, update the task graph DAG. Tickets whose prerequisites are now met enter the active **Frontier** and are sequentially drained directly on HEAD.
-   - **Sub-Trigger A1 Exclusivity**: Autonomous frontier recalculation and multi-ticket worker dispatch is exclusively permitted under `/implement-spec` (Sub-Trigger A1). In single-ticket execution under `/implement` (Sub-Trigger A2), frontier recalculation and autonomous dispatch of downstream tickets is strictly barred; execution must terminate immediately upon resolving the assigned ticket ([TERM-01], [TERM-02]).
+   - Once resolved and committed, update the task graph DAG. Tickets whose prerequisites are now met enter the active **Frontier** for Command Center dispatch.
+   - **Multi-Ticket Orchestration Exclusivity**: Autonomous frontier recalculation and multi-ticket worker dispatch is exclusively reserved for `/implement-spawn` and opt-in native `/swarm`. In single-ticket execution under `/implement` (Sub-Trigger A2), frontier recalculation and autonomous dispatch of downstream tickets is strictly barred; execution must terminate immediately upon resolving the assigned ticket ([TERM-01], [TERM-02]).
 5. **Clean Teardown**: Upon completing the entire flow, prune temporary branches using `scripts/prune-worktrees.sh`.
 6. **Single-Ticket Micro-Swarm Lifecycle**:
    - In Sub-Trigger A2 (`Workspace: "inherit"`), execution is serial (Stage 1 Builder followed by Stage 2 Active Improvement Worker).

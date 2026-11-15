@@ -676,18 +676,6 @@ class TestMilestoneNotificationStream(unittest.TestCase):
             "skills/code-review/SKILL.md must document ban on conversational preambles",
         )
 
-        imp_spec_path = REPO_ROOT / "skills" / "implement-spec" / "SKILL.md"
-        imp_spec_content = imp_spec_path.read_text(encoding="utf-8")
-        self.assertIn(
-            "Single-Notification Stream Invariant",
-            imp_spec_content,
-            "skills/implement-spec/SKILL.md must document Single-Notification Stream Invariant",
-        )
-        self.assertRegex(
-            imp_spec_content,
-            r"(?i)preamble",
-            "skills/implement-spec/SKILL.md must document ban on conversational preambles",
-        )
 
 
 
@@ -1813,8 +1801,8 @@ class TestSingleTicketTerminationInvariant(unittest.TestCase):
         agents_content = agents_path.read_text(encoding="utf-8")
         self.assertIn("Single-Ticket Termination Invariant", agents_content)
 
-    def test_term_02_frontier_draining_exclusivity_for_implement_spec(self):
-        """[TERM-02] Autonomous frontier recalculation and multi-ticket worker dispatch is exclusively permitted under /implement-spec."""
+    def test_term_02_frontier_draining_exclusivity_for_implement_spawn(self):
+        """[TERM-02] Autonomous frontier recalculation and multi-ticket worker dispatch is exclusively permitted under /implement-spawn or opt-in native /swarm."""
         imp_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
         imp_content = imp_path.read_text(encoding="utf-8")
         self.assertIn("[TERM-02]", imp_content)
@@ -1824,7 +1812,7 @@ class TestSingleTicketTerminationInvariant(unittest.TestCase):
         self.assertIn("[TERM-02]", orch_content)
         self.assertRegex(
             orch_content,
-            r"(?i)(?:exclusively\s+reserved\s+for|exclusively\s+permitted\s+under)\s+`?/implement-spec`?",
+            r"(?i)(?:exclusively\s+reserved\s+for|exclusively\s+permitted\s+under)\s+`?/implement-spawn`?",
         )
 
         guard_path = REPO_ROOT / "rules" / "gemini-behavior-guardrails.md"
@@ -1835,7 +1823,7 @@ class TestSingleTicketTerminationInvariant(unittest.TestCase):
         self.assertIsNotNone(s4_match)
         s4 = s4_match.group(0)
         self.assertIn("[TERM-02]", s4)
-        self.assertRegex(s4, r"(?i)(?:exclusively\s+reserved\s+for|exclusively\s+permitted\s+under)\s+`?/implement-spec`?")
+        self.assertRegex(s4, r"(?i)(?:exclusively\s+reserved\s+for|exclusively\s+permitted\s+under)\s+`?/implement-spawn`?")
 
     def test_term_01_and_02_manifest_validator_integrity_check(self):
         """[TERM-01] [TERM-02] Verifies ManifestValidator.validate_single_ticket_termination_invariants mechanical check."""

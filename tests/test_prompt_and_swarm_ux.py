@@ -270,64 +270,6 @@ class TestStructuredSubagentBrief(unittest.TestCase):
         self.assertIn("<strict_guardrails>", content)
         self.assertIn("<completion_protocol>", content)
 
-    def test_implement_spec_skill_dispatch_brief_example(self):
-        skill_file = REPO_ROOT / "skills" / "implement-spec" / "SKILL.md"
-        self.assertTrue(skill_file.is_file(), "skills/implement-spec/SKILL.md must exist")
-        content = skill_file.read_text(encoding="utf-8")
-
-        # Must contain explicit runnable examples of the 6-field brief
-        self.assertIn(
-            "<role_and_objective>",
-            content,
-            "skills/implement-spec/SKILL.md must show <role_and_objective> in dispatch example",
-        )
-        self.assertIn(
-            "<context_pointers>",
-            content,
-            "skills/implement-spec/SKILL.md must show <context_pointers> in dispatch example",
-        )
-        self.assertIn(
-            "<architectural_seam>",
-            content,
-            "skills/implement-spec/SKILL.md must show <architectural_seam> in dispatch example",
-        )
-        self.assertIn(
-            "<verification_gate>",
-            content,
-            "skills/implement-spec/SKILL.md must show <verification_gate> in dispatch example",
-        )
-        self.assertIn(
-            "<strict_guardrails>",
-            content,
-            "skills/implement-spec/SKILL.md must show <strict_guardrails> in dispatch example",
-        )
-        self.assertIn(
-            "<completion_protocol>",
-            content,
-            "skills/implement-spec/SKILL.md must show <completion_protocol> in dispatch example",
-        )
-
-    def test_implement_spec_skill_review_starter_prompt(self):
-        skill_file = REPO_ROOT / "skills" / "implement-spec" / "SKILL.md"
-        content = skill_file.read_text(encoding="utf-8")
-
-        # Step 5 must generate ready-to-run starter prompt for /code-review
-        self.assertIn(
-            "/code-review",
-            content,
-            "skills/implement-spec/SKILL.md must generate starter prompt for /code-review",
-        )
-        self.assertIn(
-            "--spec",
-            content,
-            "skills/implement-spec/SKILL.md starter prompt must pass --spec",
-        )
-        self.assertIn(
-            "Ready-to-Run Starter Prompt",
-            content,
-            "skills/implement-spec/SKILL.md must have Ready-to-Run Starter Prompt section or block",
-        )
-
 
 class TestPromptEngineeringDiscipline(unittest.TestCase):
     """Test suite for Ticket 03: Prompt Engineering Discipline & Meta-Engineering Documentation."""
@@ -894,7 +836,6 @@ Report via send_message: status (COMPLETED), worktree branch ref, commit SHA, an
             REPO_ROOT / "skills" / "writing-for-agents" / "SKILL.md",
             REPO_ROOT / "skills" / "to-tickets" / "SKILL.md",
             REPO_ROOT / "skills" / "implement" / "SKILL.md",
-            REPO_ROOT / "skills" / "implement-spec" / "SKILL.md",
             REPO_ROOT / "skills" / "code-review" / "SKILL.md",
         ]
         total_links = 0
@@ -2785,14 +2726,14 @@ class TestDualAnchorActivationPattern(unittest.TestCase):
         self.assertTrue("fowler" in cr_desc.lower() or "smell" in cr_desc.lower())
         self.assertIn("staged diff", cr_desc.lower())
 
-        # Total skills count on disk must remain exactly 26
+        # Total skills count on disk must remain exactly 25
         skills_dir = REPO_ROOT / "skills"
         skill_dirs = [d for d in skills_dir.iterdir() if d.is_dir() and (d / "SKILL.md").is_file()]
-        self.assertEqual(len(skill_dirs), 26, f"Total skill count on disk must remain exactly 26, got {len(skill_dirs)}")
+        self.assertEqual(len(skill_dirs), 25, f"Total skill count on disk must remain exactly 25, got {len(skill_dirs)}")
 
-        # Manifest skills count in plugin.json must also remain exactly 26
+        # Manifest skills count in plugin.json must also remain exactly 25
         plugin_json = json.loads((REPO_ROOT / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(plugin_json.get("skills", [])), 26, "plugin.json skills array must declare exactly 26 skills")
+        self.assertEqual(len(plugin_json.get("skills", [])), 25, "plugin.json skills array must declare exactly 25 skills")
 
         # Every skill must cleanly pass FrontmatterValidator
         for sdir in skill_dirs:
@@ -2840,12 +2781,12 @@ class TestDualAnchorActivationPattern(unittest.TestCase):
         self.assertNotIn("rules/typescript-standards.md", content)
 
     def test_eval_01_zero_collision_across_all_pairs(self):
-        """[EVAL-01] 26 skills evaluate to 0 warnings and 0 errors across all 325 pairwise comparisons."""
+        """[EVAL-01] 25 skills evaluate to 0 warnings and 0 errors across all 300 pairwise comparisons."""
         from scripts.internal import verify_routing
 
         skills_dir = REPO_ROOT / "skills"
         skills = verify_routing.load_skills(skills_dir)
-        self.assertEqual(len(skills), 26, "Must load exactly 26 skills")
+        self.assertEqual(len(skills), 25, "Must load exactly 25 skills")
 
         matrix = verify_routing.CollisionMatrix(skills, warn_threshold=0.50, error_threshold=0.75)
         collisions = matrix.compute_collisions()
@@ -2853,7 +2794,7 @@ class TestDualAnchorActivationPattern(unittest.TestCase):
         warn_count = sum(1 for c in collisions if c.severity == "WARNING")
         error_count = sum(1 for c in collisions if c.severity == "ERROR")
 
-        self.assertEqual(total_pairs, 325, f"Expected 325 pairwise comparisons, got {total_pairs}")
+        self.assertEqual(total_pairs, 300, f"Expected 300 pairwise comparisons, got {total_pairs}")
         self.assertEqual(warn_count, 0, f"Expected 0 collision warnings, got {warn_count}: {collisions}")
         self.assertEqual(error_count, 0, f"Expected 0 collision errors, got {error_count}: {collisions}")
 
@@ -2913,11 +2854,11 @@ class TestRoutingEvalsCollisionGatesAndManifestSync(unittest.TestCase):
     """
 
     def test_eval_01_check_skill_collisions_method_exists_and_real_repo_clean(self):
-        """[EVAL-01] ManifestValidator.check_skill_collisions evaluates all 325 pairwise comparisons with 0 errors."""
+        """[EVAL-01] ManifestValidator.check_skill_collisions evaluates all 300 pairwise comparisons with 0 errors."""
         validator = ManifestValidator()
         self.assertTrue(hasattr(validator, "check_skill_collisions"), "ManifestValidator must have check_skill_collisions")
         count, errors = validator.check_skill_collisions(REPO_ROOT / "skills")
-        self.assertEqual(count, 325, f"Expected 325 pairwise comparisons across 26 skills, got {count}")
+        self.assertEqual(count, 300, f"Expected 300 pairwise comparisons across 25 skills, got {count}")
         self.assertEqual(errors, [], f"Expected 0 collision errors on real skills, got: {errors}")
 
     def test_eval_01_check_skill_collisions_detects_synthetic_collisions(self):

@@ -13,46 +13,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 class TestFullstackIntegration(unittest.TestCase):
-    def test_implement_spec_step3_invokes_provisioner(self):
-        """
-        User Story 2 & Acceptance Criteria 1:
-        skills/implement-spec/SKILL.md Step 3 must invoke scripts/setup-worktree-env.sh
-        during the worktree creation loop before dispatching subagents.
-        """
-        implement_spec_file = REPO_ROOT / "skills" / "implement-spec" / "SKILL.md"
-        self.assertTrue(implement_spec_file.is_file(), "skills/implement-spec/SKILL.md must exist")
-        content = implement_spec_file.read_text(encoding="utf-8")
-
-        self.assertIn("setup-worktree-env.sh", content, "SKILL.md must reference setup-worktree-env.sh")
-        
-        # Verify that setup-worktree-env.sh is invoked in Step 3
-        step3_idx = content.find("### Step 3: Compute Frontier & Dispatch Worker Swarm")
-        self.assertNotEqual(step3_idx, -1, "Step 3 heading must exist in SKILL.md")
-        step4_idx = content.find("### Step 4:", step3_idx)
-        self.assertNotEqual(step4_idx, -1, "Step 4 heading must exist after Step 3")
-        step3_section = content[step3_idx:step4_idx]
-
-        self.assertIn(
-            "setup-worktree-env.sh",
-            step3_section,
-            "skills/implement-spec/SKILL.md Step 3 must invoke setup-worktree-env.sh before dispatching subagents",
-        )
-
-    def test_worktree_swarm_creation_protocol_references_provisioner(self):
-        """
-        skills/implement-spec/references/WORKTREE-SWARM.md Section 4 must document
-        invoking setup-worktree-env.sh after creating the worktree.
-        """
-        swarm_file = REPO_ROOT / "skills" / "implement-spec" / "references" / "WORKTREE-SWARM.md"
-        self.assertTrue(swarm_file.is_file(), "WORKTREE-SWARM.md must exist")
-        content = swarm_file.read_text(encoding="utf-8")
-
-        self.assertIn(
-            "setup-worktree-env.sh",
-            content,
-            "WORKTREE-SWARM.md must reference setup-worktree-env.sh in Creation Protocol",
-        )
-
     def test_user_stories_cross_component_verification(self):
         """
         Verifies that all 10 user stories from .scratch/track-5-fullstack-adaptations/spec.md

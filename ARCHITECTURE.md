@@ -53,11 +53,11 @@ flowchart TD
             SA8["security-auditor.md<br/>(Semantic Security Auditor)"]
         end
 
-        subgraph SkillsSuite["Skills Ecosystem (skills/ — 26 Skills)"]
+        subgraph SkillsSuite["Skills Ecosystem (skills/ — 25 Skills)"]
             S_GETTING["Getting Started (2)<br/>setup-matt-pocock-skills, ask-matt"]
             S_MAIN["Main Flow (6)<br/>grill-with-docs, to-spec, to-tickets, implement, code-review, retro"]
             S_SHAPING["Shaping (3)<br/>wayfinder, prototype, research"]
-            S_ENG["Engineering (9)<br/>improve-codebase-architecture, diagnosing-bugs, triage, wizard, implement-spec, implement-spawn, codemod, scenario, security-audit"]
+            S_ENG["Engineering (8)<br/>improve-codebase-architecture, diagnosing-bugs, triage, wizard, implement-spawn, codemod, scenario, security-audit"]
             S_REF["Reference Skills (5)<br/>pr, codebase-design, domain-modeling, grilling, tdd"]
             S_PROD["Productivity Skills (1)<br/>writing-for-agents"]
         end
@@ -77,9 +77,9 @@ flowchart TD
 ## 4. Deep Integration with Antigravity Primitives
 
 ### 4.1 Subagent Swarms & Git Worktrees
-In Matt Pocock's original design, `/implement-spec` attempts to manage tickets sequentially in one context or assumes abstract background processes.
+In Matt Pocock's original design, multi-ticket implementation attempts to manage tickets sequentially in one context or assumes abstract background processes.
 - **Antigravity Upgrade**:
-  - `implement-spec` spawns parallel instances of the dedicated subagent [`agents/spec-implementer.md`](./agents/spec-implementer.md).
+  - Multi-ticket DAG orchestration uses [`/implement-spawn`](./skills/implement-spawn/SKILL.md) (spawning isolated worker conversation tabs) or opt-in native `/swarm`, while single-ticket execution via [`/implement`](./skills/implement/SKILL.md) dispatches [`agents/spec-implementer.md`](./agents/spec-implementer.md).
   - Uses `Workspace: "share"` (Git Worktree). Each subagent implements its ticket on an isolated worktree branch without file collisions or merge contention.
   - Subagents communicate completion via the native message bus (`send_message`).
   - **Swarm Hygiene & Environment Provisioning**: Supported by [`scripts/prune-worktrees.sh`](./scripts/prune-worktrees.sh) (removes dead worktree registrations and merged branches) and [`scripts/setup-worktree-env.sh`](./scripts/setup-worktree-env.sh) (replicates test environments and isolated worktree databases).
@@ -152,7 +152,7 @@ Multi-ticket execution across complex DAGs suffers from manual clipboard fatigue
 
 ```text
 /srv/agy-workspaces/booster/agy-matt/
-├── plugin.json               # Plugin manifest (26 skills, 8 agents, suggested prompts)
+├── plugin.json               # Plugin manifest (25 skills, 8 agents, suggested prompts)
 ├── README.md                 # Public documentation and usage instructions
 ├── ARCHITECTURE.md           # Authoritative architectural blueprint (this document)
 ├── PROJECT_STATE.md          # Real-time roadmap tracker & completed tracks
@@ -180,7 +180,7 @@ Multi-ticket execution across complex DAGs suffers from manual clipboard fatigue
 │   ├── prototype-builder.md  # Throwaway logic & UI spike builder
 │   ├── security-auditor.md   # Semantic security auditor (5 vectors & severity gate)
 │   └── spec-implementer.md   # Autonomous ticket builder on Git worktrees
-├── skills/                   # 26 Standalone skill runbooks across 6 categories
+├── skills/                   # 25 Standalone skill runbooks across 6 categories
 │   ├── ask-matt/             # Master flow router & phase boundaries guide
 │   ├── code-review/          # 2-Axis reviewer (Standards & Spec)
 │   ├── codebase-design/      # Deep modules, seams & Design It Twice
@@ -190,7 +190,6 @@ Multi-ticket execution across complex DAGs suffers from manual clipboard fatigue
 │   ├── grill-with-docs/      # Stateful interview orchestrator
 │   ├── grilling/             # Design tree interview primitive
 │   ├── implement/            # Single-ticket TDD execution engine
-│   ├── implement-spec/       # Multi-ticket Git worktree swarm orchestrator
 │   ├── implement-spawn/      # Command Center tab spawner & filesystem watcher
 │   ├── improve-codebase-architecture/ # Deepening survey & visual HTML report
 │   ├── pr/                   # Evidence-driven PR generator & Pre-Release gate

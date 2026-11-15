@@ -14,9 +14,9 @@
 
 ---
 
-## 2. Completed Skills (26 / 26) — 100% Core Milestone Reached! 🎉
+## 2. Completed Skills (25 / 25) — 100% Core Milestone Reached! 🎉
 
-The 26 engineering skills are organized into 6 distinct, cohesive architectural categories:
+The 25 engineering skills are organized into 6 distinct, cohesive architectural categories:
 
 ### 🚀 Getting Started (2 Skills)
 | Skill | Path | Category | Core Responsibility |
@@ -41,14 +41,13 @@ The 26 engineering skills are organized into 6 distinct, cohesive architectural 
 | **`prototype`** | [`skills/prototype/`](./skills/prototype/) | `shaping` | Throwaway spike engine settling design questions. Routes to Logic Prototypes (single-file HTML demo pushing state models) or UI Prototypes (3 radically different variants with floating switcher). |
 | **`research`** | [`skills/research/`](./skills/research/) | `shaping` | Delegated background fact-finding engine. Traces claims to high-trust primary sources (Tier 1/2), generates cited Markdown notes, and enforces bounded subagents to prevent recursive loops. |
 
-### ⚙️ Engineering (9 Skills)
+### ⚙️ Engineering (8 Skills)
 | Skill | Path | Category | Core Responsibility |
 | :--- | :--- | :--- | :--- |
 | **`improve-codebase-architecture`** | [`skills/improve-codebase-architecture/`](./skills/improve-codebase-architecture/) | `engineering` | Architectural survey engine proposing deepening opportunities (turning shallow modules into deep modules). Generates standalone visual HTML reports with side-by-side Before/After diagrams and runs grilling loops. |
 | **`diagnosing-bugs`** | [`skills/diagnosing-bugs/`](./skills/diagnosing-bugs/) | `engineering` | Tight feedback loop for hard bugs, flakiness, and regressions. Enforces red-capable pass/fail signal before hypothesizing, 3-5 ranked falsifiable predictions, tagged debug probes (`[DEBUG-xxxx]`), and regression tests at verified seams. |
 | **`triage`** | [`skills/triage/`](./skills/triage/) | `engineering` | Inbound issue and external PR triage engine. Manages 5-state FSM (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`), verifies claims empirically, detects redundancy and `.out-of-scope/` prior rejections, and writes durable agent briefs. |
 | **`wizard`** | [`skills/wizard/`](./skills/wizard/) | `engineering` | Interactive bash wizard generator for human-only steps (secrets, cloud infra, OAuth, cutovers). Features cross-platform browser opening, idempotent `.env` writes, and GitHub Actions secret synchronization. |
-| **`implement-spec`** | [`skills/implement-spec/`](./skills/implement-spec/) | `engineering` | Multi-ticket task graph orchestrator: computes unblocked frontiers, runs concurrent worker subagents on Git worktrees (`Workspace: "share"`), integrates continuously, and closes specs. |
 | **`implement-spawn`** | [`skills/implement-spawn/`](./skills/implement-spawn/) | `engineering` | Programmatic one-way tab spawner and ticket orchestration engine for the Command Center. Initializes fresh conversation tabs via agentapi new-conversation, enforces pre-flight reconcile, blocker validation gates, atomic claiming, seam collision guards, and mechanical hook-gated auto-chaining. |
 | **`codemod`** | [`skills/codemod/`](./skills/codemod/) | `engineering` | Targeted TypeScript Abstract Syntax Tree (AST) transformer (<2s execution) protected by a deterministic 3-step auto-rollback gate. |
 | **`scenario`** | [`skills/scenario/`](./skills/scenario/) | `engineering` | Dual-mode, type-safe fixture and state generator synthesizing TypeScript factory functions from ORM domain models (in-memory mocks and relational DB seeders). |

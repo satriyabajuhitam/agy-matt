@@ -134,229 +134,11 @@ except ImportError:
 
 
 
-class TestPruneObsoleteContracts(unittest.TestCase):
-    """
-    Verifies excision of obsolete ConnectRPC signals and parallel worktree contracts
-    per ADR 0030 and ADR 0036.
-    """
-
-    def setUp(self):
-        self.implement_spec_skill = REPO_ROOT / "skills" / "implement-spec" / "SKILL.md"
-        self.subagent_rules = REPO_ROOT / "rules" / "subagent-orchestration.md"
-        self.assertTrue(self.implement_spec_skill.is_file(), "skills/implement-spec/SKILL.md must exist")
-        self.assertTrue(self.subagent_rules.is_file(), "rules/subagent-orchestration.md must exist")
-        self.implement_spec_content = self.implement_spec_skill.read_text(encoding="utf-8")
-        self.subagent_rules_content = self.subagent_rules.read_text(encoding="utf-8")
-
-    def test_prune_01_excision_of_connectrpc_and_signals(self):
-        """
-        // Scenario: [PRUNE-01] Excises obsolete agentapi_client.py send, ConnectRPC signal blocks,
-        and socket coordination from skills/implement-spec/SKILL.md and orchestration rules per ADR 0030/0036.
-        """
-        # 1. skills/implement-spec/SKILL.md must not contain obsolete ConnectRPC or socket IPC
-        self.assertNotIn(
-            "agentapi_client.py send",
-            self.implement_spec_content,
-            "skills/implement-spec/SKILL.md must not contain 'agentapi_client.py send'",
-        )
-        self.assertNotIn(
-            "TICKET_RESOLVED_SIGNAL",
-            self.implement_spec_content,
-            "skills/implement-spec/SKILL.md must not contain 'TICKET_RESOLVED_SIGNAL'",
-        )
-        self.assertNotIn(
-            "connectrpc",
-            self.implement_spec_content.lower(),
-            "skills/implement-spec/SKILL.md must not contain 'connectrpc'",
-        )
-
-        # 2. In-band native invoke_subagent orchestration
-        self.assertIn(
-            "invoke_subagent",
-            self.implement_spec_content,
-            "skills/implement-spec/SKILL.md must use native invoke_subagent",
-        )
-        self.assertIn(
-            "send_message",
-            self.implement_spec_content,
-            "skills/implement-spec/SKILL.md must use native send_message",
-        )
-
-        # 3. rules/subagent-orchestration.md Sub-Trigger A1 must not mandate cross-conversation signals
-        sub_trigger_a1_match = re.search(
-            r"#### Sub-Trigger A1:.*?(?=#### Sub-Trigger A2:|\Z)",
-            self.subagent_rules_content,
-            re.DOTALL,
-        )
-        self.assertIsNotNone(sub_trigger_a1_match, "Sub-Trigger A1 must exist in rules/subagent-orchestration.md")
-        a1_text = sub_trigger_a1_match.group(0)
-        self.assertNotIn(
-            "agentapi_client.py send",
-            a1_text,
-            "Sub-Trigger A1 must not contain 'agentapi_client.py send'",
-        )
-        self.assertNotIn(
-            "TICKET_RESOLVED_SIGNAL",
-            a1_text,
-            "Sub-Trigger A1 must not contain 'TICKET_RESOLVED_SIGNAL'",
-        )
-
-    def test_prune_02_retire_speculative_parallel_worktrees_and_pools(self):
-        """
-        // Scenario: [PRUNE-02] Retires speculative parallel worktree allocations (.worktrees/ticket-<NN>)
-        and multi-tab worker pools ([POOL-01], [POOL-02]) in favor of sequential draining directly on the integration branch HEAD.
-        """
-        # 1. skills/implement-spec/SKILL.md must not contain speculative parallel worktree allocations (.worktrees/ticket-<NN> or .worktrees/<ticket-id>)
-        self.assertNotRegex(
-            self.implement_spec_content,
-            r"\.worktrees/(?:ticket-|<ticket-id>|\$\{ticket_id\})",
-            "skills/implement-spec/SKILL.md must not contain speculative parallel worktree allocations (.worktrees/ticket-<NN>)",
-        )
-
-        # 2. skills/implement-spec/SKILL.md must not contain multi-tab worker pools or [POOL-01]/[POOL-02]
-        self.assertNotIn(
-            "[POOL-01]",
-            self.implement_spec_content,
-            "skills/implement-spec/SKILL.md must not reference legacy [POOL-01]",
-        )
-        self.assertNotIn(
-            "[POOL-02]",
-            self.implement_spec_content,
-            "skills/implement-spec/SKILL.md must not reference legacy [POOL-02]",
-        )
-
-        # 3. skills/implement-spec/SKILL.md must mandate Sequential Dependency Draining directly on integration branch HEAD per ADR 0036
-        self.assertIn(
-            "Sequential Dependency Draining",
-            self.implement_spec_content,
-            "skills/implement-spec/SKILL.md must document Sequential Dependency Draining per ADR 0036",
-        )
-        self.assertRegex(
-            self.implement_spec_content,
-            r"(?i)integration\s+branch\s+HEAD",
-            "skills/implement-spec/SKILL.md must specify draining directly on integration branch HEAD",
-        )
-
-        # 4. Mermaid diagram in skills/implement-spec/SKILL.md must not contain parallel isolated worktrees
-        self.assertNotIn(
-            "Parallel Isolated Worktrees",
-            self.implement_spec_content,
-            "Mermaid diagram in skills/implement-spec/SKILL.md must retire 'Parallel Isolated Worktrees'",
-        )
-
-        # 5. rules/subagent-orchestration.md Sub-Trigger A1 must document sequential dependency draining on integration branch HEAD
-        sub_trigger_a1_match = re.search(
-            r"#### Sub-Trigger A1:.*?(?=#### Sub-Trigger A2:|\Z)",
-            self.subagent_rules_content,
-            re.DOTALL,
-        )
-        self.assertIsNotNone(sub_trigger_a1_match)
-        a1_text = sub_trigger_a1_match.group(0)
-        self.assertIn(
-            "Sequential Dependency Draining",
-            a1_text,
-            "rules/subagent-orchestration.md Sub-Trigger A1 must document Sequential Dependency Draining",
-        )
-        self.assertRegex(
-            a1_text,
-            r"(?i)integration\s+branch\s+HEAD",
-            "rules/subagent-orchestration.md Sub-Trigger A1 must specify draining directly on integration branch HEAD",
-        )
-        self.assertNotIn(
-            "Parallel Multi-Ticket Worktree Swarm",
-            a1_text,
-            "rules/subagent-orchestration.md Sub-Trigger A1 heading must retire 'Parallel Multi-Ticket Worktree Swarm'",
-        )
-
-
 class TestCommandCenterIngestion(unittest.TestCase):
     """
     Verifies Command Center Swarm Ingestion & Branch Initialization
     per Track 40 Guarded Pipeline ([INGEST-01], [INGEST-02], [ERR-INGEST-01]).
     """
-
-    def setUp(self):
-        self.implement_spec_skill = REPO_ROOT / "skills" / "implement-spec" / "SKILL.md"
-        self.assertTrue(self.implement_spec_skill.is_file(), "skills/implement-spec/SKILL.md must exist")
-        self.implement_spec_content = self.implement_spec_skill.read_text(encoding="utf-8")
-
-    def test_ingest_01_skill_docs_guarded_pipeline_initialization(self):
-        """
-        // Scenario: [INGEST-01] Valid task graph ingestion and guarded pipeline initialization
-        in skills/implement-spec/SKILL.md.
-        """
-        self.assertIn(
-            "[INGEST-01]",
-            self.implement_spec_content,
-            "skills/implement-spec/SKILL.md must reference scenario [INGEST-01]",
-        )
-        self.assertIn(
-            'executionMode: "guarded-pipeline"',
-            self.implement_spec_content,
-            "skills/implement-spec/SKILL.md must document recording 'executionMode: \"guarded-pipeline\"' in session.json",
-        )
-        self.assertRegex(
-            self.implement_spec_content,
-            r"feat/spec-<feature-slug>",
-            "skills/implement-spec/SKILL.md must document establishing integration branch feat/spec-<feature-slug>",
-        )
-        self.assertIn(
-            "step_1_ingest_spec",
-            self.implement_spec_content,
-            "skills/implement-spec/SKILL.md must contain seam anchor step_1_ingest_spec",
-        )
-        self.assertRegex(
-            self.implement_spec_content,
-            r"(?i)topological.*frontier",
-            "skills/implement-spec/SKILL.md must document computing topological DAG frontier",
-        )
-
-    def test_ingest_02_skill_docs_rejection_of_uninspected_or_dirty_git_state(self):
-        """
-        // Scenario: [INGEST-02] Rejection of uninspected direct execution or dirty git state
-        in skills/implement-spec/SKILL.md.
-        """
-        self.assertIn(
-            "[INGEST-02]",
-            self.implement_spec_content,
-            "skills/implement-spec/SKILL.md must reference scenario [INGEST-02]",
-        )
-        self.assertRegex(
-            self.implement_spec_content,
-            r"(?i)dirty.*working\s+tree",
-            "skills/implement-spec/SKILL.md must document rejecting dirty working tree",
-        )
-        self.assertRegex(
-            self.implement_spec_content,
-            r"(?i)stash|commit",
-            "skills/implement-spec/SKILL.md must instruct operator to commit or stash uncommitted changes",
-        )
-        self.assertRegex(
-            self.implement_spec_content,
-            r"/to-tickets",
-            "skills/implement-spec/SKILL.md must direct operator to run /to-tickets first",
-        )
-
-    def test_err_ingest_01_skill_docs_malformed_anchor_or_corrupted_task_graph(self):
-        """
-        // Scenario: [ERR-INGEST-01] Malformed session anchor schema or corrupted task graph rejection
-        in skills/implement-spec/SKILL.md.
-        """
-        self.assertIn(
-            "[ERR-INGEST-01]",
-            self.implement_spec_content,
-            "skills/implement-spec/SKILL.md must reference scenario [ERR-INGEST-01]",
-        )
-        self.assertRegex(
-            self.implement_spec_content,
-            r"(?i)abort.*exit\s+code\s+1",
-            "skills/implement-spec/SKILL.md must specify aborting with exit code 1 on malformed anchor or corrupted task graph",
-        )
-        self.assertRegex(
-            self.implement_spec_content,
-            r"(?i)schema\s+validation\s+diagnostic",
-            "skills/implement-spec/SKILL.md must document schema validation diagnostic pinpointing parse errors",
-        )
 
     def test_ingest_01_functional_valid_ingestion_and_branch_initialization(self):
         """
@@ -693,68 +475,6 @@ class TestSequentialDraining(unittest.TestCase):
     per Track 40 Guarded Pipeline ([DRAIN-01], [DRAIN-02]).
     """
 
-    def setUp(self):
-        self.implement_spec_skill = REPO_ROOT / "skills" / "implement-spec" / "SKILL.md"
-        self.assertTrue(self.implement_spec_skill.is_file(), "skills/implement-spec/SKILL.md must exist")
-        self.implement_spec_content = self.implement_spec_skill.read_text(encoding="utf-8")
-
-    def test_drain_01_skill_docs_sequential_draining_invariants(self):
-        """
-        // Scenario: [DRAIN-01] Sequential ticket execution directly on integration branch HEAD
-        documented in skills/implement-spec/SKILL.md.
-        """
-        self.assertIn(
-            "[DRAIN-01]",
-            self.implement_spec_content,
-            "skills/implement-spec/SKILL.md must reference scenario [DRAIN-01]",
-        )
-        self.assertIn(
-            'id="step_3_frontier_dispatch"',
-            self.implement_spec_content,
-            "skills/implement-spec/SKILL.md must contain anchor 'step_3_frontier_dispatch'",
-        )
-        self.assertRegex(
-            self.implement_spec_content,
-            r"(?i)sequential(?:ly)?.*(?:integration\s+branch\s+HEAD|on\s+HEAD)",
-            "skills/implement-spec/SKILL.md must document sequential execution on integration branch HEAD",
-        )
-        self.assertRegex(
-            self.implement_spec_content,
-            r"(?i)Ticket\s+\$?(?:N\+1|N\s*\+\s*1)\$?.*strictly\s+after.*Ticket\s+\$?N\$?.*(?:commit|verified)",
-            "skills/implement-spec/SKILL.md must mandate Ticket N+1 strictly after Ticket N verifies and commits to HEAD",
-        )
-        self.assertRegex(
-            self.implement_spec_content,
-            r"(?i)zero\s+parallel\s+worktree",
-            "skills/implement-spec/SKILL.md must specify zero parallel worktrees",
-        )
-
-    def test_drain_02_skill_docs_topological_dependency_ordering(self):
-        """
-        // Scenario: [DRAIN-02] Topological dependency ordering enforcement
-        documented in skills/implement-spec/SKILL.md.
-        """
-        self.assertIn(
-            "[DRAIN-02]",
-            self.implement_spec_content,
-            "skills/implement-spec/SKILL.md must reference scenario [DRAIN-02]",
-        )
-        self.assertRegex(
-            self.implement_spec_content,
-            r"(?i)locked\s+in\s+`?BLOCKED`?\s+status\s+until.*(?:Status:\s*resolved|prerequisites.*resolved)",
-            "skills/implement-spec/SKILL.md must specify dependent tickets locked in BLOCKED status until prerequisites reach Status: resolved",
-        )
-        self.assertRegex(
-            self.implement_spec_content,
-            r"(?i)never\s+(?:dispatches|claims|dispatches\s+or\s+claims)\s+a\s+ticket\s+whose\s+dependencies\s+are\s+unresolved",
-            "skills/implement-spec/SKILL.md must forbid dispatching tickets with unresolved dependencies",
-        )
-        self.assertRegex(
-            self.implement_spec_content,
-            r"(?i)claim-ticket\.sh",
-            "skills/implement-spec/SKILL.md must document claiming tickets via claim-ticket.sh",
-        )
-
     def test_drain_01_functional_sequential_execution_gate(self):
         """
         // Scenario: [DRAIN-01] Functional gate enforces Ticket N+1 begins strictly after
@@ -884,32 +604,6 @@ class TestCircularDependencyDetection(unittest.TestCase):
     Verifies DAG Circular Dependency Detection Engine in scripts/internal/resolve_ticket.py
     per Track 40 Guarded Autonomous Swarm Pipeline ([ERR-DRAIN-01]).
     """
-
-    def setUp(self):
-        self.implement_spec_skill = REPO_ROOT / "skills" / "implement-spec" / "SKILL.md"
-        self.assertTrue(self.implement_spec_skill.is_file(), "skills/implement-spec/SKILL.md must exist")
-        self.implement_spec_content = self.implement_spec_skill.read_text(encoding="utf-8")
-
-    def test_err_drain_01_skill_docs_cycle_detection(self):
-        """
-        // Scenario: [ERR-DRAIN-01] Circular dependency detection in task graph DAG
-        documented in skills/implement-spec/SKILL.md.
-        """
-        self.assertIn(
-            "[ERR-DRAIN-01]",
-            self.implement_spec_content,
-            "skills/implement-spec/SKILL.md must reference scenario [ERR-DRAIN-01]",
-        )
-        self.assertRegex(
-            self.implement_spec_content,
-            r"(?i)circular\s+dependency.*(?:cycle|detect)",
-            "skills/implement-spec/SKILL.md must document circular dependency detection",
-        )
-        self.assertRegex(
-            self.implement_spec_content,
-            r"(?i)halt.*(?:exit\s+code\s+1|diagnostics?)",
-            "skills/implement-spec/SKILL.md must document halting on detected cycles",
-        )
 
     def test_err_drain_01_detect_dag_cycles_mutual_loop(self):
         """
@@ -1121,93 +815,9 @@ class TestInBandMicroSwarm(unittest.TestCase):
     """
 
     def setUp(self):
-        self.implement_spec_skill = REPO_ROOT / "skills" / "implement-spec" / "SKILL.md"
         self.subagent_rules = REPO_ROOT / "rules" / "subagent-orchestration.md"
-        self.assertTrue(self.implement_spec_skill.is_file(), "skills/implement-spec/SKILL.md must exist")
         self.assertTrue(self.subagent_rules.is_file(), "rules/subagent-orchestration.md must exist")
-        self.implement_spec_content = self.implement_spec_skill.read_text(encoding="utf-8")
         self.subagent_rules_content = self.subagent_rules.read_text(encoding="utf-8")
-
-    def test_swarm_01_skill_docs_two_stage_swarm_dispatch(self):
-        """
-        // Scenario: [SWARM-01] In-band two-stage micro-swarm ticket execution
-        documented in skills/implement-spec/SKILL.md at seam id="two_stage_swarm_dispatch".
-        """
-        content = self.implement_spec_content
-        self.assertIn(
-            "[SWARM-01]",
-            content,
-            "skills/implement-spec/SKILL.md must reference scenario [SWARM-01]",
-        )
-        self.assertRegex(
-            content,
-            r'id="two_stage_swarm_dispatch"|#two_stage_swarm_dispatch',
-            "skills/implement-spec/SKILL.md must contain seam anchor 'two_stage_swarm_dispatch'",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)Stage\s+1.*?(?:Builder|spec-implementer)",
-            "skills/implement-spec/SKILL.md must document Stage 1 Builder (spec-implementer)",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)Stage\s+2.*?(?:Active\s+(?:Improvement\s+)?Worker|code-reviewer)",
-            "skills/implement-spec/SKILL.md must document Stage 2 Active Worker (code-reviewer)",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)pristine\s+context\s+window|0\s+prior\s+tokens",
-            "skills/implement-spec/SKILL.md must mandate pristine context window (0 prior tokens)",
-        )
-        self.assertIn(
-            "<original_task>",
-            content,
-            "skills/implement-spec/SKILL.md must document Three-Tag Contract <original_task>",
-        )
-        self.assertIn(
-            "<prior_attempt>",
-            content,
-            "skills/implement-spec/SKILL.md must document Three-Tag Contract <prior_attempt>",
-        )
-        self.assertIn(
-            "<instructions>",
-            content,
-            "skills/implement-spec/SKILL.md must document Three-Tag Contract <instructions>",
-        )
-        self.assertIn(
-            "send_message",
-            content,
-            "skills/implement-spec/SKILL.md must mandate send_message communication",
-        )
-        self.assertNotIn(
-            "agentapi_client.py send",
-            content,
-            "skills/implement-spec/SKILL.md must not use obsolete agentapi_client.py send",
-        )
-
-    def test_swarm_01_subagent_rules_two_stage_micro_swarm(self):
-        """
-        // Scenario: [SWARM-01] rules/subagent-orchestration.md Sub-Trigger A1
-        mandates ephemeral two-stage micro-swarm per claimed ticket.
-        """
-        sub_trigger_a1_match = re.search(
-            r"#### Sub-Trigger A1:.*?(?=#### Sub-Trigger A2:|\Z)",
-            self.subagent_rules_content,
-            re.DOTALL,
-        )
-        self.assertIsNotNone(sub_trigger_a1_match, "Sub-Trigger A1 must exist in rules/subagent-orchestration.md")
-        a1_text = sub_trigger_a1_match.group(0)
-
-        self.assertRegex(
-            a1_text,
-            r"(?i)two-stage\s+micro-swarm|Stage\s+1.*?Stage\s+2",
-            "Sub-Trigger A1 must document two-stage micro-swarm execution",
-        )
-        self.assertIn("spec-implementer", a1_text)
-        self.assertIn("code-reviewer", a1_text)
-        self.assertIn("<original_task>", a1_text)
-        self.assertIn("<prior_attempt>", a1_text)
-        self.assertIn("<instructions>", a1_text)
 
     def test_swarm_01_functional_stage1_builder_brief(self):
         """
@@ -1297,38 +907,6 @@ class TestInBandMicroSwarm(unittest.TestCase):
         self.assertIn("send_message", prompt)
         self.assertNotIn("agentapi_client", prompt)
         self.assertNotIn("connectrpc", prompt.lower())
-
-    def test_swarm_02_skill_docs_coordinator_continuation_and_atomic_resolution(self):
-        """
-        // Scenario: [SWARM-02] Coordinator continuation mandate and atomic ticket resolution
-        documented in skills/implement-spec/SKILL.md.
-        """
-        content = self.implement_spec_content
-        self.assertIn(
-            "[SWARM-02]",
-            content,
-            "skills/implement-spec/SKILL.md must reference scenario [SWARM-02]",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)coordinator\s+continuation\s+mandate",
-            "skills/implement-spec/SKILL.md must document Coordinator Continuation Mandate",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)Double-Verification\s+Gate",
-            "skills/implement-spec/SKILL.md must document Double-Verification Gate",
-        )
-        self.assertRegex(
-            content,
-            r"scripts/resolve-ticket\.sh\s+<ticket-id>\s+<commit-sha>|\./scripts/resolve-ticket\.sh",
-            "skills/implement-spec/SKILL.md must mandate resolve-ticket.sh execution",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)not\s+conclude.*?prematurely|does\s+not\s+conclude\s+its\s+turn",
-            "skills/implement-spec/SKILL.md must state coordinator does not conclude turn on worker send_message",
-        )
 
     def test_swarm_02_functional_coordinator_continuation_gate(self):
         """
@@ -2052,9 +1630,6 @@ class TestCircuitBreakerEngine(unittest.TestCase):
     """
 
     def setUp(self) -> None:
-        self.implement_spec_skill = REPO_ROOT / "skills" / "implement-spec" / "SKILL.md"
-        self.assertTrue(self.implement_spec_skill.is_file(), "skills/implement-spec/SKILL.md must exist")
-        self.implement_spec_content = self.implement_spec_skill.read_text(encoding="utf-8")
         self.tmp = tempfile.mkdtemp()
         self.tmp_path = Path(self.tmp)
 
@@ -2092,38 +1667,6 @@ class TestCircuitBreakerEngine(unittest.TestCase):
         subprocess.run(["git", "add", "."], cwd=repo_dir, check=True, capture_output=True)
         subprocess.run(["git", "commit", "-m", "initial"], cwd=repo_dir, check=True, capture_output=True)
         return repo_dir
-
-    def test_breaker_01_skill_documentation(self) -> None:
-        """
-        // Scenario: [BREAKER-01] Two-cycle verification failure circuit breaker
-        documented in skills/implement-spec/SKILL.md at seam id="circuit_breaker_protocol".
-        """
-        content = self.implement_spec_content
-        self.assertIn(
-            "[BREAKER-01]",
-            content,
-            "skills/implement-spec/SKILL.md must reference scenario [BREAKER-01]",
-        )
-        self.assertRegex(
-            content,
-            r'id="circuit_breaker_protocol"|#circuit_breaker_protocol',
-            "skills/implement-spec/SKILL.md must contain seam anchor 'circuit_breaker_protocol'",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)Circuit\s+Breaker\s+1",
-            "skills/implement-spec/SKILL.md must document Circuit Breaker 1",
-        )
-        self.assertIn(
-            "ESCALATION_VERIFICATION_FAILURE",
-            content,
-            "skills/implement-spec/SKILL.md must reference 'ESCALATION_VERIFICATION_FAILURE'",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)Double-Verification\s+Gate.*?2\s+(?:consecutive\s+)?cycles",
-            "skills/implement-spec/SKILL.md must document halting after 2 consecutive verification failure cycles",
-        )
 
     def test_breaker_01_two_cycle_failure_trips_circuit_breaker(self) -> None:
         """
@@ -2203,38 +1746,6 @@ class TestCircuitBreakerEngine(unittest.TestCase):
 
         self.assertFalse(tripped, "Clean verification must not trip circuit breaker")
         self.assertFalse(payload.get("tripped"))
-
-    def test_breaker_02_skill_documentation(self) -> None:
-        """
-        // Scenario: [BREAKER-02] Git merge collision and dirty working tree circuit breaker
-        documented in skills/implement-spec/SKILL.md at seam id="circuit_breaker_protocol".
-        """
-        content = self.implement_spec_content
-        self.assertIn(
-            "[BREAKER-02]",
-            content,
-            "skills/implement-spec/SKILL.md must reference scenario [BREAKER-02]",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)Circuit\s+Breaker\s+2",
-            "skills/implement-spec/SKILL.md must document Circuit Breaker 2",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)merge\s+conflict|dirty\s+working\s+tree|index\s+lock",
-            "skills/implement-spec/SKILL.md must document merge conflict, dirty working tree, or index lock triggers",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)preserve[s]?\s+(?:local\s+)?workspace\s+state",
-            "skills/implement-spec/SKILL.md must mandate preserving local workspace state",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)prompt[s]?\s+.*?(?:manual\s+)?operator\s+resolution",
-            "skills/implement-spec/SKILL.md must prompt manual operator resolution",
-        )
 
     def test_breaker_02_git_merge_conflict_halts_pipeline(self) -> None:
         """
@@ -2463,9 +1974,6 @@ class TestCircuitBreakerResumption(unittest.TestCase):
     """
 
     def setUp(self) -> None:
-        self.implement_spec_skill = REPO_ROOT / "skills" / "implement-spec" / "SKILL.md"
-        self.assertTrue(self.implement_spec_skill.is_file(), "skills/implement-spec/SKILL.md must exist")
-        self.implement_spec_content = self.implement_spec_skill.read_text(encoding="utf-8")
         self.tmp = tempfile.mkdtemp()
         self.tmp_path = Path(self.tmp)
 
@@ -2542,75 +2050,6 @@ class TestCircuitBreakerResumption(unittest.TestCase):
         subprocess.run(["git", "commit", "-m", "feat: ticket 01 verified commit"], cwd=repo_dir, check=True, capture_output=True)
 
         return repo_dir, base_branch
-
-    def test_breaker_03_skill_documentation(self) -> None:
-        """
-        // Scenario: [BREAKER-03] Blocking evaluation findings circuit breaker
-        documented in skills/implement-spec/SKILL.md at seam id="circuit_breaker_protocol".
-        """
-        content = self.implement_spec_content
-        self.assertIn(
-            "[BREAKER-03]",
-            content,
-            "skills/implement-spec/SKILL.md must reference scenario [BREAKER-03]",
-        )
-        self.assertRegex(
-            content,
-            r'id="circuit_breaker_protocol"|#circuit_breaker_protocol',
-            "skills/implement-spec/SKILL.md must contain seam anchor 'circuit_breaker_protocol'",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)Circuit\s+Breaker\s+3",
-            "skills/implement-spec/SKILL.md must document Circuit Breaker 3",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)CRITICAL|HIGH",
-            "skills/implement-spec/SKILL.md must specify CRITICAL or HIGH severity findings",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)prohibit[s]?\s+(?:pull\s+request|PR)\s+generation|gh\s+pr\s+create",
-            "skills/implement-spec/SKILL.md must document prohibiting pull request generation",
-        )
-        self.assertIn(
-            "ESCALATION_BLOCKING_FINDINGS",
-            content,
-            "skills/implement-spec/SKILL.md must specify ESCALATION_BLOCKING_FINDINGS escalation key",
-        )
-
-    def test_edge_breaker_01_skill_documentation(self) -> None:
-        """
-        // Scenario: [EDGE-BREAKER-01] Idempotent state preservation and resumption on circuit breaker trip
-        documented in skills/implement-spec/SKILL.md.
-        """
-        content = self.implement_spec_content
-        self.assertIn(
-            "[EDGE-BREAKER-01]",
-            content,
-            "skills/implement-spec/SKILL.md must reference scenario [EDGE-BREAKER-01]",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)resum(?:e|ption)",
-            "skills/implement-spec/SKILL.md must document resumption protocol",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)session\.json",
-            "skills/implement-spec/SKILL.md must document inspecting session.json on resumption",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)task-graph\.md",
-            "skills/implement-spec/SKILL.md must document inspecting task-graph.md on resumption",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)without\s+re-executing|strictly\s+from\s+the\s+remaining",
-            "skills/implement-spec/SKILL.md must mandate resuming without re-executing resolved tickets",
-        )
 
     def test_breaker_03_blocking_critical_or_high_findings_trips_circuit_breaker(self) -> None:
         """
@@ -3346,9 +2785,6 @@ class TestCheckpointPostImplementation(unittest.TestCase):
     """
 
     def setUp(self) -> None:
-        self.implement_spec_skill = REPO_ROOT / "skills" / "implement-spec" / "SKILL.md"
-        self.assertTrue(self.implement_spec_skill.is_file(), "skills/implement-spec/SKILL.md must exist")
-        self.implement_spec_content = self.implement_spec_skill.read_text(encoding="utf-8")
         self.tmp = tempfile.mkdtemp()
         self.tmp_path = Path(self.tmp)
 
@@ -3406,80 +2842,6 @@ class TestCheckpointPostImplementation(unittest.TestCase):
         subprocess.run(["git", "commit", "-m", "feat: ticket 01 implementation"], cwd=repo_dir, check=True, capture_output=True)
 
         return repo_dir, base_branch
-
-    def test_check_01_skill_documentation(self) -> None:
-        """
-        // Scenario: [CHECK-01] Checkpoint 1 post-implementation gate pause
-        documented in skills/implement-spec/SKILL.md at seam id="checkpoint_1_post_implementation".
-        """
-        content = self.implement_spec_content
-        self.assertIn(
-            "[CHECK-01]",
-            content,
-            "skills/implement-spec/SKILL.md must reference scenario [CHECK-01]",
-        )
-        self.assertRegex(
-            content,
-            r'id="checkpoint_1_post_implementation"|#checkpoint_1_post_implementation',
-            "skills/implement-spec/SKILL.md must contain seam anchor 'checkpoint_1_post_implementation'",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)Checkpoint\s+1.*?(?:Post-Implementation|Gate)",
-            "skills/implement-spec/SKILL.md must document Checkpoint 1 (Post-Implementation Gate)",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)100%\s+DAG|all\s+tickets.*?resolved",
-            "skills/implement-spec/SKILL.md must specify trigger upon 100% DAG completion",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)diff\s+summar(?:y|ies)|diff\s+stat(?:istics)?",
-            "skills/implement-spec/SKILL.md must document displaying cumulative diff summaries",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)operator\s+sign-off",
-            "skills/implement-spec/SKILL.md must document requesting operator sign-off",
-        )
-        self.assertRegex(
-            content,
-            r"/code-review.*?/security-audit",
-            "skills/implement-spec/SKILL.md must document advancing to /code-review and /security-audit",
-        )
-
-    def test_edge_check_01_skill_documentation(self) -> None:
-        """
-        // Scenario: [EDGE-CHECK-01] Operator rejection at Checkpoint 1 post-implementation gate
-        documented in skills/implement-spec/SKILL.md.
-        """
-        content = self.implement_spec_content
-        self.assertIn(
-            "[EDGE-CHECK-01]",
-            content,
-            "skills/implement-spec/SKILL.md must reference scenario [EDGE-CHECK-01]",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)operator\s+reject(?:ion|s)",
-            "skills/implement-spec/SKILL.md must document operator rejection handling",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)halt[s]?\s+execution\s+cleanly|clean\s+halt",
-            "skills/implement-spec/SKILL.md must document halting execution cleanly on rejection",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)leaves\s+the\s+integration\s+branch\s+HEAD\s+intact|HEAD\s+intact",
-            "skills/implement-spec/SKILL.md must document preserving integration branch HEAD intact",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)/implement\s+<NN>|manual.*?inspect",
-            "skills/implement-spec/SKILL.md must document instructions for manual inspection or running /implement <NN> hotfixes",
-        )
 
     def test_check_01_dag_completion_pauses_at_checkpoint_1_with_diff(self) -> None:
         """
@@ -3818,9 +3180,6 @@ class TestExecutionFlags(unittest.TestCase):
     """
 
     def setUp(self) -> None:
-        self.implement_spec_skill = REPO_ROOT / "skills" / "implement-spec" / "SKILL.md"
-        self.assertTrue(self.implement_spec_skill.is_file(), "skills/implement-spec/SKILL.md must exist")
-        self.implement_spec_content = self.implement_spec_skill.read_text(encoding="utf-8")
         self.tmp = tempfile.mkdtemp()
         self.tmp_path = Path(self.tmp)
 
@@ -3878,85 +3237,6 @@ class TestExecutionFlags(unittest.TestCase):
         subprocess.run(["git", "commit", "-m", "feat: ticket 01 implementation"], cwd=repo_dir, check=True, capture_output=True)
 
         return repo_dir, base_branch
-
-    def test_check_02_skill_documentation(self) -> None:
-        """
-        // Scenario: [CHECK-02] Full autonomous pipeline advancement under auto flag
-        documented in skills/implement-spec/SKILL.md at seam id="execution_flags".
-        """
-        content = self.implement_spec_content
-        self.assertIn(
-            "[CHECK-02]",
-            content,
-            "skills/implement-spec/SKILL.md must reference scenario [CHECK-02]",
-        )
-        self.assertRegex(
-            content,
-            r'id="execution_flags"|#execution_flags',
-            "skills/implement-spec/SKILL.md must contain seam anchor 'execution_flags'",
-        )
-        self.assertRegex(
-            content,
-            r"--auto",
-            "skills/implement-spec/SKILL.md must document the '--auto' flag",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)advances?\s+without\s+pausing\s+at\s+Checkpoint\s+1|without\s+pausing|bypasses?\s+Checkpoint\s+1",
-            "skills/implement-spec/SKILL.md must document advancing past Checkpoint 1 without pausing",
-        )
-        self.assertRegex(
-            content,
-            r"/code-review",
-            "skills/implement-spec/SKILL.md must document executing /code-review",
-        )
-        self.assertRegex(
-            content,
-            r"/security-audit",
-            "skills/implement-spec/SKILL.md must document executing /security-audit",
-        )
-        self.assertRegex(
-            content,
-            r"scripts/verify-spec\.sh\s+--reconcile",
-            "skills/implement-spec/SKILL.md must document reconciling living specifications via scripts/verify-spec.sh --reconcile",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)Checkpoint\s+2.*?(?:Pre-PR|Release\s+Gate)",
-            "skills/implement-spec/SKILL.md must document pausing at Checkpoint 2 (Pre-PR Release Gate)",
-        )
-
-    def test_check_03_skill_documentation(self) -> None:
-        """
-        // Scenario: [CHECK-03] Single-step ticket execution under step flag
-        documented in skills/implement-spec/SKILL.md at seam id="execution_flags".
-        """
-        content = self.implement_spec_content
-        self.assertIn(
-            "[CHECK-03]",
-            content,
-            "skills/implement-spec/SKILL.md must reference scenario [CHECK-03]",
-        )
-        self.assertRegex(
-            content,
-            r"--step",
-            "skills/implement-spec/SKILL.md must document the '--step' flag",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)exactly\s+1\s+(?:unblocked\s+)?ticket|single[- ]step",
-            "skills/implement-spec/SKILL.md must document single ticket execution under --step",
-        )
-        self.assertRegex(
-            content,
-            r"scripts/resolve-ticket\.sh",
-            "skills/implement-spec/SKILL.md must document resolving ticket on disk via scripts/resolve-ticket.sh",
-        )
-        self.assertRegex(
-            content,
-            r"(?i)Recommend-and-Stop",
-            "skills/implement-spec/SKILL.md must document concluding with Recommend-and-Stop",
-        )
 
     def test_check_02_auto_advancement_bypasses_checkpoint_1_pause(self) -> None:
         """

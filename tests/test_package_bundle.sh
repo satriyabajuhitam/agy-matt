@@ -198,12 +198,12 @@ else
   fail "Unpacked JSON files are corrupted"
 fi
 
-# Check skill count (should be 26 skills)
+# Check skill count (should be 25 skills)
 SKILL_COUNT=$(find "${UNPACK_DIR}/skills" -mindepth 1 -maxdepth 1 -type d | wc -l)
-if [[ "$SKILL_COUNT" -eq 26 ]]; then
-  pass "All 26 skills present in unpacked tree"
+if [[ "$SKILL_COUNT" -eq 25 ]]; then
+  pass "All 25 skills present in unpacked tree"
 else
-  fail "Expected 26 skills, found ${SKILL_COUNT}"
+  fail "Expected 25 skills, found ${SKILL_COUNT}"
 fi
 
 # Check subagent count (8 subagents)

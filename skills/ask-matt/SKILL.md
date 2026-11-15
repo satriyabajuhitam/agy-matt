@@ -40,7 +40,7 @@ flowchart TD
         MF2_A --> MF3["/to-tickets<br/>(Tracer-bullet DAG task graph)"]
         MF2_B --> MF3
         MF3 -->|Single ticket| E_SINGLE["/implement<br/>(Two-Stage Micro-Swarm:<br/>Builder + Improvement Worker)"]
-        MF3 -->|Multi-ticket graph| E_SWARM["/implement-spec<br/>(Git worktree swarm)"]
+        MF3 -->|Multi-ticket graph| E_SWARM["/implement-spawn or native /swarm<br/>(Command Center tabs / parallel swarm)"]
         E_SINGLE --> MF4["/code-review<br/>(Two-Axis Standards & Spec)"]
         E_SWARM --> MF4
         MF4 -->|Attack surfaces modified| MF5["/security-audit<br/>(Trigger H: 5 Vectors & Domain B)"]
@@ -122,8 +122,8 @@ The canonical highway for delivering verified features into production:
 4. **Implementation Phase**:
    - **Single Ticket / Linear Flow $\to$ `/implement`**:
      - Operates as a lean **Pipeline Coordinator** driving the **Two-Stage Micro-Swarm** loop (`Workspace: "inherit"`): Milestone 1 dispatches Stage 1 background builder (`spec-implementer`) with the Skeptical Reporting Protocol (3-tier verification record: Deep, Shallow, Unverified), Milestone 2 dispatches Stage 2 adversarial improvement worker (`code-reviewer` in break-and-fix mode), Milestone 3 locks completion behind the physical **Double-Verification Gate** (`./scripts/verify-build.sh` or `tsc --noEmit && npm test` with exit code 0), and enforces the **Single-Notification Stream Invariant** (silent pre-call dispatch, single post-dispatch milestone blockquote, conversational preamble ban). Includes the `--direct` escape hatch for trivial 1-line maintenance.
-   - **Multi-Ticket Graph $\to$ `/implement-spec`**:
-     - Operates as a swarm orchestrator: computes the unblocked **Frontier**, spawns parallel worker subagents on Git Worktrees (`Workspace: "share"`), and continuously integrates completed slices into `feat/spec-*`.
+   - **Multi-Ticket Graph $\to$ `/implement-spawn` (or opt-in native `/swarm`)**:
+     - Operates from the Command Center: spawns isolated worker conversation tabs (`agentapi new-conversation`) for unblocked frontier tickets with `--watch` reactive auto-chaining, or composes Antigravity's opt-in native `/swarm` across distinct non-overlapping seams.
 5. **`/code-review`**:
    - Audits the staged branch along two independent axes via parallel subagents (`agents/code-reviewer.md`):
      - *Standards Axis*: Enforces TypeScript rigor, anti-`any`, and checks against the 13 Fowler code smells.
@@ -248,7 +248,7 @@ Guardrails: Transition to Pipeline Coordinator, dispatch spec-implementer (Stage
 | Inspecting current system guarantees | `main-flow` | Consult `docs/specs/<domain>/spec.md` (Tier 3) |
 | Spec is ready, need task breakdown & DAG | `main-flow` | Run `/to-tickets` |
 | Assigned a single ticket to build test-first | `main-flow` | Run `/implement <ticket>` (Two-Stage Micro-Swarm) |
-| Ready to build multi-ticket spec across worktrees | `engineering` | Run `/implement-spec` |
+| Ready to build multi-ticket spec in parallel | `engineering` | Run `/implement-spawn` (or opt-in native `/swarm`) |
 | Code written, need strict 2-axis quality audit | `main-flow` | Run `/code-review` |
 | Feature ready to ship, need visual PR body | `reference-skills` | Run `/pr` |
 | Session finished, want to prevent repeat friction | `main-flow` | Run `/retro` |

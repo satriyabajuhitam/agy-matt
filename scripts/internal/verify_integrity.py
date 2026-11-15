@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from collections.abc import Mapping
 from datetime import datetime, timezone
 import json
 import logging
@@ -668,6 +669,8 @@ class ManifestValidator:
         if not isinstance(data, dict):
             return [ValidationError(manifest_path, "MANIFEST_MALFORMED", "Root of plugin.json must be a JSON object")]
 
+        errors.extend(self._validate_decommissioned_manifest_entries(manifest_path, data))
+
         # Validate top-level keys
         for key in data.keys():
             if key not in PERMITTED_MANIFEST_KEYS:
@@ -722,6 +725,7 @@ class ManifestValidator:
 
                 # Completeness check: all skills on disk must be declared
                 if skills_dir.exists():
+                    errors.extend(self._validate_decommissioned_skill_dir(skills_dir))
                     for skill_folder in sorted(skills_dir.iterdir()):
                         if skill_folder.is_dir() and (skill_folder / "SKILL.md").exists():
                             if skill_folder.name not in declared_skills:
@@ -3017,15 +3021,6 @@ class ManifestValidator:
                     errors.append(ValidationError(implement_skill, "TRACK10_SUBTRACT_BEFORE_ADD_VIOLATION", "skills/implement/SKILL.md Step 1 must explicitly document [PRUNE] ticket verification"))
             except Exception as exc:
                 errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
-
-        impl_spec_skill = root_dir / "skills" / "implement-spec" / "SKILL.md"
-        if impl_spec_skill.is_file():
-            try:
-                is_content = impl_spec_skill.read_text(encoding="utf-8")
-                if "[PRUNE]" not in is_content and "Subtract-Before-Add" not in is_content and "PRUNE" not in is_content:
-                    errors.append(ValidationError(impl_spec_skill, "TRACK10_SUBTRACT_BEFORE_ADD_VIOLATION", "skills/implement-spec/SKILL.md Unified Slicing Protocol must reference [PRUNE] or Subtract-Before-Add"))
-            except Exception as exc:
-                errors.append(ValidationError(impl_spec_skill, "FILE_READ_ERROR", f"Could not read {impl_spec_skill.name}: {exc}"))
 
         # --- Invariant 5: Adversarial Interrogation Protocol in Design Swarms ---
         if orch_rule.is_file():
@@ -9709,12 +9704,12 @@ Upon completing TDD and compiler verification, report back via send_message adhe
            - Step 5: Documents Single-Ticket Termination Invariant ([TERM-01]), concluding turn immediately
              with Recommend-and-Stop upon ticket resolution and completion artifact rendering.
            - Step 5: Strictly bars DAG frontier recalculation or claiming downstream tickets in the same session ([TERM-01]).
-           - Mentions Anti-Frontier-Draining and exclusivity of frontier draining for /implement-spec ([TERM-02]).
+           - Mentions Anti-Frontier-Draining and exclusivity of frontier draining for /implement-spawn and native /swarm ([TERM-02]).
            - Common Rationalizations & Red Flags reference Single-Ticket Termination / Anti-Frontier-Draining.
         2. rules/subagent-orchestration.md:
            - Declares scenario tags [TERM-01] and [TERM-02]
            - Documents Single-Ticket Termination Invariant (Anti-Frontier-Draining) under Sub-Trigger A2.
-           - Documents in Section 4 that autonomous frontier recalculation is exclusively reserved for /implement-spec (Sub-Trigger A1).
+           - Documents in Section 4 that autonomous frontier recalculation is exclusively reserved for /implement-spawn and native /swarm.
         3. rules/gemini-behavior-guardrails.md:
            - Declares scenario tags [TERM-01] and [TERM-02]
            - Section 4 (Phase Boundary & "Recommend-and-Stop" Enforcement) documents Single-Ticket Termination Invariant.
@@ -9778,8 +9773,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md must reference scenario [TERM-02]"))
                 if "Single-Ticket Termination Invariant" not in orch_content:
                     errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md must document Single-Ticket Termination Invariant"))
-                if not re.search(r"(?i)(?:exclusively\s+reserved\s+for|exclusively\s+permitted\s+under)\s+`?/implement-spec`?", orch_content):
-                    errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md must specify frontier draining is exclusively reserved for /implement-spec"))
+                if not re.search(r"(?i)(?:exclusively\s+reserved\s+for|exclusively\s+permitted\s+under)\s+`?/implement-spawn`?", orch_content):
+                    errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md must specify frontier draining is exclusively reserved for /implement-spawn and native /swarm"))
 
                 s4_match = re.search(r"## 4\.\s+Swarm Orchestration & Concurrency Lifecycle.*?(?=\n## |\Z)", orch_content, re.DOTALL)
                 if not s4_match:
@@ -9788,8 +9783,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     s4 = s4_match.group(0)
                     if "[TERM-02]" not in s4:
                         errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md Section 4 must reference scenario [TERM-02]"))
-                    if not re.search(r"(?i)(?:exclusively\s+reserved\s+for|exclusively\s+permitted\s+under)\s+`?/implement-spec`?", s4):
-                        errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md Section 4 must specify frontier draining exclusivity for /implement-spec"))
+                    if not re.search(r"(?i)(?:exclusively\s+reserved\s+for|exclusively\s+permitted\s+under)\s+`?/implement-spawn`?", s4):
+                        errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md Section 4 must specify frontier draining exclusivity for /implement-spawn and native /swarm"))
             except Exception as exc:
                 errors.append(ValidationError(subagent_rules, "FILE_READ_ERROR", f"Could not read {subagent_rules.name}: {exc}"))
 
@@ -12832,6 +12827,168 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
     validate_manifest_sync = validate_downstream_manifest_sync
 
+    def _validate_decommissioned_skill_dir(self, skills_dir: Path) -> list[ValidationError]:
+        """Reject reintroduction of the decommissioned skills/implement-spec directory."""
+        decom_skill_dir = skills_dir / "implement-spec"
+        if not decom_skill_dir.exists():
+            return []
+        return [
+            ValidationError(
+                decom_skill_dir,
+                "DECOMMISSIONED_SKILL_ORPHAN",
+                "Decommissioned skill directory 'skills/implement-spec' must not exist on disk (ADR 0050)",
+            )
+        ]
+
+    def _validate_decommissioned_manifest_entries(
+        self,
+        manifest_path: Path,
+        data: Mapping[str, object],
+        *,
+        check_skill_count: bool = False,
+    ) -> list[ValidationError]:
+        """Reject /implement-spec entries in plugin.json and optionally enforce the 25-skill count."""
+        errors: list[ValidationError] = []
+        skills = data.get("skills")
+        if isinstance(skills, list):
+            for item in skills:
+                if not isinstance(item, str):
+                    continue
+                clean_item = item.strip()
+                if clean_item.startswith("./"):
+                    clean_item = clean_item[2:]
+                if Path(clean_item).name == "implement-spec" or clean_item == "skills/implement-spec":
+                    errors.append(
+                        ValidationError(
+                            manifest_path,
+                            "DECOMMISSIONED_SKILL_REFERENCE",
+                            f"Skills manifest entry '{item}' references decommissioned skill 'implement-spec' (ADR 0050)",
+                        )
+                    )
+            if check_skill_count and len(skills) != 25:
+                errors.append(
+                    ValidationError(
+                        manifest_path,
+                        "CANONICAL_SKILL_COUNT_MISMATCH",
+                        f"plugin.json 'skills' must declare exactly 25 canonical skills, got {len(skills)}",
+                    )
+                )
+
+        suggested_prompts = data.get("suggestedPrompts")
+        if isinstance(suggested_prompts, list):
+            for item in suggested_prompts:
+                if isinstance(item, str) and "/implement-spec" in item:
+                    errors.append(
+                        ValidationError(
+                            manifest_path,
+                            "DECOMMISSIONED_SKILL_REFERENCE",
+                            f"Suggested prompt '{item}' references decommissioned skill '/implement-spec' (ADR 0050)",
+                        )
+                    )
+        return errors
+
+    def _scan_forbidden_tokens(
+        self,
+        files: Sequence[Path],
+        token_specs: Sequence[tuple[str, str, str]],
+    ) -> tuple[int, list[ValidationError]]:
+        """Scan files for decommissioned rule, skill, or eval tokens."""
+        scanned = 0
+        errors: list[ValidationError] = []
+        for file_path in files:
+            if not file_path.is_file():
+                continue
+            scanned += 1
+            try:
+                content = file_path.read_text(encoding="utf-8")
+            except Exception as exc:
+                errors.append(ValidationError(file_path, "FILE_READ_ERROR", f"Could not read {file_path.name}: {exc}"))
+                continue
+            for token, category, description in token_specs:
+                if token in content:
+                    errors.append(
+                        ValidationError(
+                            file_path,
+                            category,
+                            f"File '{file_path}' must not reference {description} (ADR 0050)",
+                        )
+                    )
+        return scanned, errors
+
+    def validate_decommissioned_implement_spec(
+        self,
+        root_dir: Path | str,
+    ) -> tuple[int, list[ValidationError]]:
+        """
+        Validate permanent decommissioning of /implement-spec and Sub-Trigger A1 ([DECOM-01], [DECOM-02], [ERR-DECOM-01], [EDGE-DECOM-01], ADR 0050).
+        Enforces canonical 25-skill suite and rejects lingering artifacts or references across plugin.json, rules/, skills/, and evals/cases/.
+        """
+        root = Path(root_dir)
+        errors: list[ValidationError] = []
+        scanned = 0
+
+        scanned += 1
+        errors.extend(self._validate_decommissioned_skill_dir(root / "skills"))
+
+        impl_spec_eval = root / "evals" / "cases" / "implement-spec.json"
+        scanned += 1
+        if impl_spec_eval.exists():
+            errors.append(
+                ValidationError(
+                    impl_spec_eval,
+                    "DECOMMISSIONED_EVAL_ORPHAN",
+                    "Decommissioned eval case 'evals/cases/implement-spec.json' must not exist on disk (ADR 0050)",
+                )
+            )
+
+        manifest_path = root / "plugin.json"
+        if manifest_path.is_file():
+            scanned += 1
+            try:
+                manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if isinstance(manifest_data, dict):
+                    errors.extend(
+                        self._validate_decommissioned_manifest_entries(
+                            manifest_path,
+                            manifest_data,
+                            check_skill_count=True,
+                        )
+                    )
+            except Exception as exc:
+                errors.append(ValidationError(manifest_path, "FILE_READ_ERROR", f"Could not inspect plugin.json: {exc}"))
+
+        rules_dir = root / "rules"
+        if rules_dir.is_dir():
+            rule_scanned, rule_errors = self._scan_forbidden_tokens(
+                sorted(rules_dir.rglob("*.md")),
+                (
+                    ("Sub-Trigger A1", "DECOMMISSIONED_RULE_REFERENCE", "excised 'Sub-Trigger A1'"),
+                    ("/implement-spec", "DECOMMISSIONED_SKILL_REFERENCE", "decommissioned '/implement-spec'"),
+                ),
+            )
+            scanned += rule_scanned
+            errors.extend(rule_errors)
+
+        skills_dir = root / "skills"
+        if skills_dir.is_dir():
+            skill_scanned, skill_errors = self._scan_forbidden_tokens(
+                sorted(skills_dir.rglob("*.md")),
+                (("/implement-spec", "DECOMMISSIONED_SKILL_REFERENCE", "decommissioned '/implement-spec'"),),
+            )
+            scanned += skill_scanned
+            errors.extend(skill_errors)
+
+        eval_cases_dir = root / "evals" / "cases"
+        if eval_cases_dir.is_dir():
+            eval_scanned, eval_errors = self._scan_forbidden_tokens(
+                sorted(eval_cases_dir.glob("*.json")),
+                (("implement-spec", "DECOMMISSIONED_EVAL_REFERENCE", "decommissioned 'implement-spec'"),),
+            )
+            scanned += eval_scanned
+            errors.extend(eval_errors)
+
+        return scanned, errors
+
 
 
 
@@ -13553,6 +13710,12 @@ def run_integrity_check(
     if verbose or not parity_errors:
         reporter.report_success("11-asset installer parity & cache hygiene across distribution channels", parity_scanned)
 
+    # 3zq. Decommissioned implement-spec & canonical 25-skill suite enforcement ([DECOM-01], [ERR-DECOM-01], ADR 0050)
+    decom_scanned, decom_errors = manifest_validator.validate_decommissioned_implement_spec(root_dir)
+    all_errors.extend(decom_errors)
+    if verbose or not decom_errors:
+        reporter.report_success("decommissioned implement-spec & canonical 25-skill suite ([DECOM-01])", decom_scanned)
+
     if check_collisions:
         collision_pairs, collision_errors = manifest_validator.check_skill_collisions(skills_dir)
         all_errors.extend(collision_errors)
@@ -13575,6 +13738,14 @@ def run_integrity_check(
         reporter.report_success(f"internal markdown links & anchors across {doc_count} documents", link_count)
 
     if all_errors:
+        deduped_errors: list[ValidationError] = []
+        seen_keys: set[tuple[Path, str, str]] = set()
+        for validation_err in all_errors:
+            key = (validation_err.file_path, validation_err.category, validation_err.message)
+            if key not in seen_keys:
+                seen_keys.add(key)
+                deduped_errors.append(validation_err)
+        all_errors = deduped_errors
         reporter.report_errors(all_errors, root_dir)
 
     reporter.report_summary(

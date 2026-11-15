@@ -181,7 +181,7 @@ The `/implement` execution engine SHALL mutate the on-disk ticket lifecycle stat
 - AND the orchestrator updates the ticket file on disk before rendering the completion artifact
 
 ### Requirement: Single-Ticket Termination Invariant
-The `/implement` execution engine SHALL strictly terminate execution upon completing its assigned ticket, enforcing the Anti-Frontier-Draining Invariant and barring autonomous continuation to downstream DAG tickets.
+The `/implement` execution engine SHALL strictly terminate execution upon completing its assigned ticket, enforcing the Anti-Frontier-Draining Invariant and barring autonomous continuation to downstream DAG tickets, while reserving multi-ticket frontier orchestration exclusively for `/implement-spawn` (and opt-in native `/swarm` composition) from the Command Center.
 
 #### Scenario: [TERM-01] Mandatory single-ticket execution boundary and recommend-and-stop
 - GIVEN a single-ticket implementation session under `/implement <ticket-ref>` that has marked the ticket `Status: resolved`
@@ -192,9 +192,21 @@ The `/implement` execution engine SHALL strictly terminate execution upon comple
 
 #### Scenario: [TERM-02] Multi-ticket frontier draining restriction
 - GIVEN a task graph DAG with multiple tickets
-- WHEN evaluating autonomous frontier draining across multiple tickets
-- THEN autonomous frontier recalculation and multi-ticket worker dispatch is exclusively permitted under `/implement-spec`
-- AND single-ticket execution under `/implement` categorically rejects draining the frontier
+- WHEN evaluating autonomous frontier recalculation and multi-ticket worker dispatch across the DAG
+- THEN multi-ticket frontier spawning and reactive auto-chaining are exclusively permitted from the Command Center via `/implement-spawn` (or opt-in native `/swarm` multi-frontier composition)
+- AND single-ticket execution under `/implement` categorically rejects draining the frontier or referencing the decommissioned `/implement-spec` skill
+
+#### Scenario: [ERR-TERM-01] Rejection of deprecated implement-spec invocation or in-tab frontier draining
+- GIVEN a worker session completing `/implement <ticket-ref>` or an operator prompt attempting to drain subsequent DAG tickets inside the worker tab
+- WHEN the worker evaluates post-resolution actions
+- THEN the worker strictly refuses to invoke `/implement-spec` or claim downstream frontier tickets in-session
+- AND the worker outputs its bounded completion confirmation directing the operator back to the Command Center under Recommend-and-Stop
+
+#### Scenario: [EDGE-TERM-01] Final DAG ticket resolution boundary in worker tab without auto-transitioning to review
+- GIVEN a worker session executing the final remaining ticket in `.scratch/<feature-slug>/task-graph.md` such that resolving the ticket brings the DAG to 100% completion
+- WHEN `./scripts/resolve-ticket.sh <ticket-id> <commit-sha>` marks the final ticket `Status: resolved`
+- THEN the worker session still terminates strictly under the Single-Ticket Termination Invariant with its 2-line completion confirmation and Command Center return instruction
+- AND the worker session does NOT autonomously execute `/code-review`, `/security-audit`, `/pr`, or `/implement-spec` from inside the worker tab
 
 ### Requirement: Command Center Dynamic Frontier Filtering
 The `/to-tickets` Command Center and DAG status engines SHALL inspect on-disk ticket files, display `in-progress` indicators in the progress dashboard, and dynamically filter out active tickets from chat stream handoff recommendations.
@@ -1096,3 +1108,170 @@ The phase reporting infrastructure SHALL support explicit phase start claiming v
 - THEN the helper executes atomic file replacement via temporary files with unique process IDs and random UUIDs
 - AND the final `task-graph.md` state reflects `🟡 in-progress` without line corruption, truncated tables, or lost phase rows
 - AND both processes exit cleanly with exit code 0
+
+### Requirement: Canonical 25-Skill Suite Restoration and Decommissioned Skill Rejection
+The plugin manifest (`plugin.json`), integrity validator (`scripts/internal/verify_integrity.py#ManifestValidator`), lexical routing evaluator (`scripts/internal/verify_routing.py#RoutingEngine`), and orchestration rules (`rules/AGENTS.md`, `rules/orchestration/trigger-a-spec-and-implementation.md`) MUST permanently decommission `/implement-spec` (`skills/implement-spec/`, `evals/cases/implement-spec.json`, and `Sub-Trigger A1`), enforce the canonical 25-skill suite, reclaim expanded rule byte budget in `rules/AGENTS.md`, and deterministically reject any lingering or reintroduced references to `implement-spec` or `Sub-Trigger A1`.
+
+#### Scenario: [DECOM-01] Verification of canonical 25-skill manifest and zero implement-spec artifacts
+- GIVEN the plugin repository after executing the `/implement-spec` decommissioning slice
+- WHEN `scripts/internal/verify_integrity.py#ManifestValidator` audits `plugin.json`, `skills/`, `evals/cases/`, `skills/ask-matt/SKILL.md`, and `skills/to-tickets/SKILL.md`
+- THEN `plugin.json` declares exactly the canonical 25 skills with zero entries for `./skills/implement-spec` or `/implement-spec` in `suggestedPrompts`
+- AND neither `skills/implement-spec/` nor `evals/cases/implement-spec.json` exists on disk
+- AND `skills/ask-matt/SKILL.md` and `skills/to-tickets/SKILL.md` route multi-ticket DAG execution exclusively to `/implement-spawn` and opt-in native `/swarm`
+
+#### Scenario: [DECOM-02] Routing evaluation and rule budget clearance without Sub-Trigger A1
+- GIVEN `rules/orchestration/trigger-a-spec-and-implementation.md` and `rules/AGENTS.md` with `Sub-Trigger A1` excised
+- WHEN `./scripts/verify-plugin-integrity.sh` executes manifest validation, expanded rule byte budget checks, and `scripts/internal/verify_routing.py#run_routing_evaluation`
+- THEN the expanded byte size of `rules/AGENTS.md` is strictly below `MAX_EXPANDED_RULE_BYTES` (20,000 bytes) with reclaimed headroom
+- AND `run_routing_evaluation` loads 25 skills and 25 evaluation case files with 0 collision errors and $\ge 95\%$ Rank-1 routing accuracy
+
+#### Scenario: [ERR-DECOM-01] Integrity validator rejection on stale implement-spec or Sub-Trigger A1 reference
+- GIVEN a regression or stale edit that reintroduces `./skills/implement-spec` in `plugin.json`, leaves `skills/implement-spec/` on disk, or references `Sub-Trigger A1` in `rules/orchestration/trigger-a-spec-and-implementation.md`
+- WHEN `scripts/internal/verify_integrity.py#ManifestValidator` runs repository integrity checks
+- THEN the validator detects the forbidden decommissioned skill reference or orphan artifact
+- AND the validator fails with exit code 1 and emits a structured `ValidationError` pinpointing the offending file path
+
+#### Scenario: [EDGE-DECOM-01] Idempotent cleanup verification when skills/implement-spec directory is already absent
+- GIVEN a workspace where `skills/implement-spec/` and `evals/cases/implement-spec.json` have already been removed
+- WHEN `./scripts/verify-plugin-integrity.sh` is executed repeatedly across consecutive verification runs
+- THEN the validator completes cleanly with exit code 0 without raising `FileNotFoundError` on removed paths
+- AND all 25 remaining skill bundles pass frontmatter, naming, and reference navigation validation idempotently
+
+### Requirement: First-Attempt Unsandboxed Execution Discipline on Linux Hosts
+All subagent task briefs and execution runbooks across `/implement` (`skills/implement/SKILL.md`), `/to-spec` (`skills/to-spec/SKILL.md`), `/code-review` (`skills/code-review/SKILL.md`), `/security-audit` (`skills/security-audit/SKILL.md`), and `rules/orchestration/trigger-a-spec-and-implementation.md` MUST mandate passing `BypassSandbox: true` on the very first `run_command` invocation on Linux hosts, eliminating the 2-turn `readonly /etc/*: globs not supported` sandbox-retry penalty across background workers.
+
+#### Scenario: [SANDBOX-01] First-attempt BypassSandbox true execution in background worker run_command calls
+- GIVEN a background subagent (`spec-implementer`, Active Improvement Worker, Spec Drafter, Adversarial Spec Auditor, `code-reviewer`, or `security-auditor`) dispatched on a Linux host
+- WHEN the subagent executes its very first terminal command via `run_command` (such as targeted test runners, `./scripts/verify-spec.sh`, or git diff inspection)
+- THEN the subagent brief's `<strict_guardrails>` explicitly mandates passing `BypassSandbox: true` on the first `run_command` call without attempting `BypassSandbox: false` first
+- AND the command executes in a single tool turn with zero wasted `readonly /etc/*: globs not supported` retry turns
+
+#### Scenario: [ERR-SANDBOX-01] Integrity check failure when subagent brief template omits first-attempt BypassSandbox mandate
+- GIVEN a modification to `skills/implement/SKILL.md`, `skills/to-spec/SKILL.md`, or `rules/orchestration/trigger-a-spec-and-implementation.md` that omits the First-Attempt Unsandboxed Execution directive (`BypassSandbox: true`)
+- WHEN `scripts/internal/verify_integrity.py#ManifestValidator` validates orchestration and skill runbook invariants
+- THEN the integrity check flags the missing sandbox guardrail as a validation error
+- AND verification exits with non-zero status until the first-attempt `BypassSandbox: true` directive is restored
+
+#### Scenario: [EDGE-SANDBOX-01] Atomic unsandboxed command execution without chaining shell wrappers
+- GIVEN a subagent or coordinator executing a command under `BypassSandbox: true` on a Linux host
+- WHEN constructing the `CommandLine` string for `run_command`
+- THEN the agent invokes focused, atomic commands (such as `./scripts/verify-spec.sh --validate <path> --strict` or `python3 -m unittest <test-module>`) without wrapping them in `env`, `sudo`, `eval`, or multi-stage shell pipelines
+- AND prefix-based command approval compatibility is preserved
+
+### Requirement: Zero-Copy On-Disk Stage Handoff Protocol
+In `/implement` (`skills/implement/SKILL.md` and `rules/orchestration/trigger-a-spec-and-implementation.md`), Stage 1 Builder (`spec-implementer`) MUST write its Skeptical Reporting Protocol summary (Skepticism Disclaimer, 3-Tier Verification Record, retry iteration count, and modified file list) directly to `.scratch/<feature-slug>/stage1-<ticket-id>.md` on disk, and the Pipeline Coordinator MUST pass only the on-disk file pointer `.scratch/<feature-slug>/stage1-<ticket-id>.md` inside `<prior_attempt>` when dispatching the Stage 2 Active Improvement Worker, strictly prohibiting copy-pasting or summarizing Stage 1 reports in chat memory.
+
+#### Scenario: [ZCOPY-01] Stage 1 on-disk report persistence and zero-copy pointer handoff to Stage 2
+- GIVEN an active `/implement` execution where Stage 1 Builder (`spec-implementer`) completes its Red-Green-Refactor loop for ticket `<ticket-id>`
+- WHEN Stage 1 prepares its completion handoff
+- THEN Stage 1 writes its full Skeptical Reporting Protocol report (Skepticism Disclaimer, 3-Tier Verification Record, and modified files) to `.scratch/<feature-slug>/stage1-<ticket-id>.md` on disk and notifies the coordinator via `send_message` with the file path
+- AND when Stage 2 Active Improvement Worker escalation triggers, the Pipeline Coordinator passes only the on-disk file pointer `.scratch/<feature-slug>/stage1-<ticket-id>.md` inside `<prior_attempt>` without copy-pasting or summarizing the report text in the prompt
+
+#### Scenario: [ERR-ZCOPY-01] Rejection of missing or empty Stage 1 on-disk report prior to Stage 2 escalation
+- GIVEN a Stage 1 Builder subagent that returns `BUILDER_GREEN` via `send_message` but fails to write `.scratch/<feature-slug>/stage1-<ticket-id>.md` or writes a zero-byte file
+- WHEN the Pipeline Coordinator inspects the Stage 1 handoff artifact before Adaptive Review Gate routing
+- THEN the coordinator detects the missing or empty `.scratch/<feature-slug>/stage1-<ticket-id>.md` artifact on disk
+- AND the coordinator halts blind Stage 2 dispatch and requires Stage 1 artifact persistence or escalates via the failure circuit breaker
+
+#### Scenario: [EDGE-ZCOPY-01] Overwrite idempotency of stage1 report file across builder retry cycles
+- GIVEN a ticket where `.scratch/<feature-slug>/stage1-<ticket-id>.md` already exists from an earlier interrupted run or retry cycle
+- WHEN Stage 1 Builder writes the latest Skeptical Reporting Protocol report to `.scratch/<feature-slug>/stage1-<ticket-id>.md`
+- THEN the file is overwritten atomically (`Overwrite: true`) with the latest verification record and modified file list
+- AND Stage 2 reads the fresh on-disk state without stale artifact corruption
+
+### Requirement: Backward-Compatible Boundary Ownership and Must Not Touch Guardrails
+Ticket deconstruction in `/to-tickets` (`skills/to-tickets/SKILL.md`, `skills/to-tickets/resources/ticket-template-local.md`, `skills/to-tickets/resources/ticket-template-github.md`), template integrity validation (`scripts/internal/verify_integrity.py#ManifestValidator.validate_ticket_templates`), and worker dispatch in `/implement` (`skills/implement/SKILL.md`) MUST preserve `**Seam:**` as the canonical owned-file (`Owns`) declaration—maintaining 100% backward compatibility with `scripts/internal/implement_spawn.py#detect_seam_collisions`—while enforcing an explicit `**Must Not Touch:**` metadata field listing sibling active-frontier files in multi-ticket DAGs and binding `<strict_guardrails>` in `/implement` subagent briefs to prohibit modifying any file listed under `Must Not Touch`.
+
+#### Scenario: [OWN-01] Backward-compatible Seam as Owns and Must Not Touch sibling frontier declaration
+- GIVEN a specification deconstructed into a multi-ticket DAG via `/to-tickets` with concurrent unblocked frontier tickets
+- WHEN `/to-tickets` writes ticket files to `.scratch/<feature-slug>/issues/<NN>-<slug>.md` (conforming to `ticket-template-local.md` and `ticket-template-github.md` verified by `ManifestValidator.validate_ticket_templates`) and `/implement` constructs the 6-field subagent brief
+- THEN each ticket retains `**Seam:** <path/to/file#symbol>` as its canonical `Owns` target so `detect_seam_collisions` in `scripts/internal/implement_spawn.py` parses it without breaking
+- AND each ticket declares `**Must Not Touch:**` enumerating the physical file paths owned by sibling active-frontier tickets
+- AND `/implement` injects both the owned `**Seam:**` boundary and the `**Must Not Touch:**` exclusion list into `<architectural_seam>` and `<strict_guardrails>` for Stage 1 and Stage 2 workers
+
+#### Scenario: [ERR-OWN-01] Worker guardrail violation rejection on modifying Must Not Touch sibling frontier files
+- GIVEN a background worker executing a ticket whose brief specifies sibling frontier files under `**Must Not Touch:**`
+- WHEN the Pipeline Coordinator executes the Double-Verification Gate and inspects `git status --porcelain` / `git diff --name-only` before committing
+- THEN if any file listed in `**Must Not Touch:**` was modified by the worker, the coordinator rejects the commit with a boundary ownership violation diagnostic
+- AND the unauthorized modification to the sibling file is reverted before slice commit creation
+
+#### Scenario: [EDGE-OWN-01] Single-ticket frontier with empty sibling set defaults Must Not Touch to none
+- GIVEN a ticket in `.scratch/<feature-slug>/issues/` that is the sole unblocked ticket on the active DAG frontier (zero concurrent sibling frontier tickets)
+- WHEN `/to-tickets` generates the ticket metadata or `/implement` ingests the ticket
+- THEN `**Must Not Touch:**` is set to `None (sole active frontier ticket — restrict edits strictly to declared Seam and its corresponding test file)`
+- AND pre-flight ingestion clears with exit status 0 without requiring non-existent sibling file paths
+
+### Requirement: Coordinator Model Inheritance Across Main Flow Subagents and Tab Spawner
+Main Flow skills (`skills/code-review/SKILL.md`, `skills/security-audit/SKILL.md`, `skills/implement/SKILL.md`, `skills/to-spec/SKILL.md`) MUST standardize subagent dispatch on `Model: "inherit"` (eliminating hardcoded `"Model": "flash"` overrides), and `scripts/internal/implement_spawn.py` (`resolve_worker_model`, `spawn_conversation_tab`, `handle_reactive_signal`, `SpawnTabResult`, `SpawnExitStatus`, `build_parser`) together with `scripts/implement-spawn.sh#show_usage` MUST remove all hardcoded `flash` defaults so spawned worker tabs—both on initial dispatch and reactive `--auto` chaining—inherit the operator's active conversation model by default unless explicitly overridden via `--model <name>` or `AGY_WORKER_MODEL`.
+
+#### Scenario: [MODEL-01] Subagent Model inherit standardization and tab spawner default model inheritance
+- GIVEN the Main Flow skill runbooks (`skills/code-review/SKILL.md`, `skills/security-audit/SKILL.md`, `skills/implement/SKILL.md`, `skills/to-spec/SKILL.md`) and `scripts/internal/implement_spawn.py`
+- WHEN subagents are dispatched via `invoke_subagent` or worker tabs are spawned via `./scripts/implement-spawn.sh` (including reactive `--auto` follow-up spawns in `handle_reactive_signal`) without `--model` or `AGY_WORKER_MODEL`
+- THEN `invoke_subagent` calls across Main Flow runbooks specify `"Model": "inherit"` with zero hardcoded `"Model": "flash"` overrides
+- AND `resolve_worker_model`, `handle_reactive_signal`, `SpawnTabResult`, and `SpawnExitStatus` in `scripts/internal/implement_spawn.py` default to `"inherit"` (omitting `--model=flash` when invoking `agentapi new-conversation`) so workers run on the coordinator's active model
+
+#### Scenario: [MODEL-02] Explicit CLI --model flag and AGY_WORKER_MODEL environment override precedence
+- GIVEN an operator invoking `./scripts/implement-spawn.sh 01 --model pro` or setting `AGY_WORKER_MODEL=flash` in the environment
+- WHEN `scripts/internal/implement_spawn.py#resolve_worker_model` resolves the target worker model
+- THEN an explicit `--model` CLI argument takes highest precedence over `AGY_WORKER_MODEL`, which in turn takes precedence over the default `"inherit"` policy
+- AND `spawn_conversation_tab` passes `--model=<resolved_model>` to `agentapi new-conversation` when an explicit model name (non-`"inherit"`) is resolved
+
+#### Scenario: [ERR-MODEL-01] Rejection of empty or whitespace-only --model argument in implement_spawn
+- GIVEN an invocation of `resolve_worker_model` or `validate_worker_model` with an explicit empty or whitespace-only string (`--model ""` or `--model "   "`)
+- WHEN `scripts/internal/implement_spawn.py` validates the model configuration
+- THEN `validate_worker_model` raises a `ValueError` and `implement_spawn_entrypoint` returns exit code 1 with diagnostic `🛑 [ERR-CONFIG-FAILED] Invalid model configuration`
+- AND no worker tab is spawned with a malformed `--model=` flag
+
+#### Scenario: [EDGE-MODEL-01] Omission of --model flag in agentapi new-conversation when inheriting coordinator model
+- GIVEN `resolve_worker_model` returning `"inherit"` (when neither `--model` nor `AGY_WORKER_MODEL` is specified, or `--model inherit` is passed explicitly)
+- WHEN `scripts/internal/implement_spawn.py#spawn_conversation_tab` constructs the `agentapi new-conversation` command vector
+- THEN the command vector omits the `--model=...` CLI flag (or passes only `--title=<title>` and `<prompt>`) so `agentapi new-conversation` natively inherits the active session's model without passing an unsupported literal `--model=inherit` flag to the CLI binary
+- AND `SpawnTabResult.model` and `SpawnExitStatus.model` record `"inherit"` for deterministic status tracking across initial and `--auto` reactive spawns
+
+### Requirement: Stateful Worker Stall Detection and Alert Circuit Breaker in Implement-Spawn Watcher
+The `/implement-spawn` background watcher (`scripts/internal/implement_spawn.py#watch_for_signals`, `scripts/internal/implement_spawn.py#auto_fork_background_watcher`, `scripts/internal/implement_spawn.py#implement_spawn_entrypoint`, and `scripts/internal/implement_spawn.py#build_parser`) MUST support a configurable `--stall-timeout <sec>` flag (defaulting to `300` seconds / 5 minutes and forwarded automatically to detached `--auto` background watchers) that monitors on-disk activity timestamps for `in-progress` tickets across `execution-state.json`, git working tree / HEAD modifications, and `.scratch/<feature-slug>/` artifacts, distinguishing active progress from stalled workers and waking the Command Center with `[STALL_DETECTED]` bounded by a maximum of 3 alerts per stall with a cooldown interval.
+
+#### Scenario: [STALL-01] Detection of stalled in-progress worker after 300s inactivity threshold
+- GIVEN an `in-progress` ticket monitored by `scripts/internal/implement_spawn.py#watch_for_signals` with `--stall-timeout 300` (default or forwarded via `auto_fork_background_watcher`)
+- WHEN 300 seconds elapse without any completion signal (`.pending_signal_*.json`), ticket status transition, `execution-state.json` mtime update, `stage1-<tid>.md` write, or git working tree / HEAD activity
+- THEN the watcher emits a structured `[STALL_DETECTED]` diagnostic identifying the stalled ticket ID, elapsed inactivity seconds, and recommended recovery action (`--unclaim` or tab inspection)
+- AND the watcher increments the stall alert counter for that ticket and wakes the Command Center with exit code 0
+
+#### Scenario: [STALL-02] Suppression of stall alerts when active worker updates execution-state or git working tree
+- GIVEN a long-running `in-progress` worker ticket that takes more than 300 seconds to complete
+- WHEN the worker actively updates `.scratch/<feature-slug>/execution-state.json`, writes `.scratch/<feature-slug>/stage1-<tid>.md`, or modifies tracked source/test files in the git working tree within the `--stall-timeout` window
+- THEN the watcher refreshes the ticket's last-activity timestamp to the latest observed modification time
+- AND zero false-positive `[STALL_DETECTED]` alerts are emitted while the worker is actively progressing
+
+#### Scenario: [ERR-STALL-01] Stall alert circuit breaker after 3 consecutive alerts for the same stalled worker
+- GIVEN a persistently stalled `in-progress` worker ticket that has already triggered 3 `[STALL_DETECTED]` alerts without any intervening filesystem or git activity
+- WHEN subsequent stall check intervals elapse for that same stalled ticket
+- THEN the watcher trips the 3-alert circuit breaker (`max_stall_alerts = 3`) and suppresses further duplicate `[STALL_DETECTED]` wakeups for that stall episode
+- AND the watcher logs `[STALL_CIRCUIT_BREAKER]` in `.watcher.log` advising manual operator intervention or `./scripts/implement-spawn.sh --unclaim <tid>`
+
+#### Scenario: [EDGE-STALL-01] Invalid or non-positive --stall-timeout CLI parameter validation and detached watcher forwarding
+- GIVEN an operator or caller invoking `./scripts/implement-spawn.sh --watch --stall-timeout 0` or `--stall-timeout -10`, or invoking `--auto --stall-timeout <sec>` where `auto_fork_background_watcher` spawns a detached watcher process
+- WHEN `scripts/internal/implement_spawn.py` validates watcher CLI arguments and constructs the detached watcher command vector
+- THEN non-positive `--stall-timeout` values (`<= 0`) are rejected with exit code 1 and an actionable diagnostic message so the watcher never enters an infinite zero-second stall alert loop
+- AND valid `--stall-timeout <sec>` values are preserved and forwarded by `auto_fork_background_watcher` to the detached `--watch` daemon while transient `OSError` / missing `.scratch` file checks degrade gracefully without crashing the watcher loop
+
+### Requirement: Native Swarm Multi-Frontier Composition Protocol and Lazy Verifier Activation
+The `/implement-spawn` (`skills/implement-spawn/SKILL.md`) and `/ask-matt` (`skills/ask-matt/SKILL.md`) runbooks MUST document and enforce the opt-in Native `/swarm` Multi-Frontier Composition Protocol for executing multi-ticket unblocked frontiers via Antigravity's native `swarm` tool, mandating `workspace: "share"` Git worktree isolation for parallel `@author` workers, a verifier ratio of 1 `@verifier` per 2–4 `@author` workers, and **Lazy Verifier Activation** so verifiers are added or awakened only after author deliverables exist on disk.
+
+#### Scenario: [SWARM-COMP-01] Opt-in native swarm multi-frontier execution with workspace share and lazy verifier activation
+- GIVEN a task graph DAG with multiple orthogonal unblocked frontier tickets where the operator selects native `/swarm` execution
+- WHEN composing the swarm roster according to `skills/implement-spawn/SKILL.md` and `skills/ask-matt/SKILL.md`
+- THEN each parallel `@author` worker is spawned with `workspace: "share"` (isolated Git worktree sharing the repository object store) and assigned an explicit `Owns` (`**Seam:**`) and `Must Not Touch` boundary
+- AND the coordinator enforces **Lazy Verifier Activation**: `@verifier` is NOT added via `swarm{action: "add"}` on Turn 1 alongside `@author`, but is spawned or awakened only after at least one `@author` has committed and posted completion on the board
+
+#### Scenario: [ERR-SWARM-COMP-01] Prohibition of premature Turn 1 verifier spawning before author deliverables exist
+- GIVEN a multi-frontier native `/swarm` orchestration runbook audit in `skills/implement-spawn/SKILL.md` and `skills/ask-matt/SKILL.md`
+- WHEN evaluating the documented `/swarm` dispatch sequence
+- THEN the protocol explicitly forbids calling `swarm{action: "add"}` for `@verifier` simultaneously with `@author` on Turn 1 (which would wake `@verifier` immediately on an empty state and waste ~16,000 input tokens)
+- AND integrity verification in `scripts/internal/verify_integrity.py` asserts that the Lazy Verifier Activation invariant and `workspace: "share"` worktree rule are documented in both `skills/implement-spawn/SKILL.md` and `skills/ask-matt/SKILL.md`
+
+#### Scenario: [EDGE-SWARM-COMP-01] Verifier scaling ratio enforcement across 2 to 4 concurrent author workers
+- GIVEN an unblocked multi-ticket frontier containing between 2 and 4 concurrent `@author` workers in native `/swarm` mode
+- WHEN provisioning verification coverage for completed author slices
+- THEN a single shared `@verifier` worker (`1 @verifier per 2–4 @author workers`) sequentially verifies each author's worktree branch and test suite via zero-copy `#seq` board pointers before merge
+- AND for a single unblocked ticket (frontier size 1), the router directs execution to `/implement` (1-turn `invoke_subagent`) rather than incurring multi-agent `/swarm` board overhead

@@ -54,7 +54,7 @@ The repository organizes architectural and behavioral knowledge into three autho
 
 ## 4. Operational Invariant: Never Reopen Settled Plans
 
-- **The Boundary Rule**: When entering `/implement` or `/implement-spec`, the planning and design phases are sealed.
+- **The Boundary Rule**: When entering `/implement`, `/implement-spawn`, or native `/swarm`, the planning and design phases are sealed.
 - **Strict Execution Discipline**:
   - Do NOT re-interview the user regarding alternative architectures.
   - Do NOT unilaterally rewrite the schema, switch libraries, or propose alternative frameworks during ticket execution.
@@ -68,7 +68,7 @@ The repository organizes architectural and behavioral knowledge into three autho
 - **Strict Inception Airgap**:
   - The implementation phase is sealed shut during design and interview sessions.
   - Do NOT create or edit production source files, scripts, or test suites.
-  - Only the explicit invocation of `/implement` or `/implement-spec` by the user unseals the implementation phase under strict TDD discipline.
+  - Only the explicit invocation of `/implement`, `/implement-spawn`, or native `/swarm` by the user unseals the implementation phase under strict TDD discipline.
 
 ---
 

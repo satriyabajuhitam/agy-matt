@@ -309,13 +309,10 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
         ````
         ````
 
-- **Parallel multi-agent execution (Swarm)** $\rightarrow$ Output the fenced starter command for [`/implement-spec`](../implement-spec/SKILL.md):
+- **Multi-ticket DAG execution** $\rightarrow$ Output the fenced starter command for [`/implement-spawn`](../implement-spawn/SKILL.md) (or opt-in native `/swarm` for orthogonal seams):
   ````markdown
-  ```markdown
-  /implement-spec .scratch/<feature-slug>/spec.md
-  Tracker: .scratch/<feature-slug>/issues/
-  Mode: Parallel Worktree Swarm (Git worktree 'share')
-  Verification: <Deterministic Test / Typecheck Command>
+  ```bash
+  /implement-spawn --feature <feature-slug>
   ```
   ````
 

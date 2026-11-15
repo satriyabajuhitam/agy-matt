@@ -16,7 +16,7 @@ However, two major friction points remained in multi-ticket delivery:
    For a feature with 5–8 tickets, this introduced repeated context-switching and manual friction.
 
 2. **The Legacy `implement-spec` In-Session Worktree Loop**:
-   The original implementation of [`skills/implement-spec/SKILL.md`](../../skills/implement-spec/SKILL.md) attempted to run all tickets within a single chat session via subagent worktrees (`Workspace: "share"`). This pattern:
+   The original implementation of `skills/implement-spec/SKILL.md` attempted to run all tickets within a single chat session via subagent worktrees (`Workspace: "share"`). This pattern:
    - Flooded the primary session token budget with raw build traces, compiler logs, and merge output, triggering premature Antigravity auto-compaction.
    - Lacked modern pre-flight ticket rejection gates, skeptical reporting protocols, and adaptive review gates.
    - Suffered from uncoordinated git working tree race conditions and brittle merge conflict recovery.
