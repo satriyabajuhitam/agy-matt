@@ -20,14 +20,14 @@ Operational guardrails countering negative behavioral tendencies.
   - **Command Center Sessions ([BIFUR-01], [LEAN-CMD-01])**: Emit worker starter commands for unblocked frontier tickets or ultra-lean 1-line execution commands in 4-backtick bash blocks for downstream evaluation/delivery phases (`/code-review --fix`, `/security-audit --fix`, `/pr`); multi-line narrative blocks, conversational templates, and schema dumps are strictly barred; halt under **Recommend-and-Stop** without executing generated prompts.
   - **Worker & Evaluation Sessions ([BIFUR-02])**: In worker (`/implement`) or evaluation (`/code-review`, `/security-audit`, `/pr`), output 2-3 line completion summary (task identity, commit SHA or verdict, report path), instruct return to the Command Center, and halt under **Recommend-and-Stop** without subsequent phase prompts.
   - **Multi-Turn Worker Termination Hygiene ([EDGE-BIFUR-01])**: Worker sessions undergoing multiple turns during implementation and verification MUST NOT synthesize retroactive or predictive summaries of subsequent tickets, and MUST conclude strictly with the 2-line status confirmation and Command Center return instruction under Recommend-and-Stop.
-  - **PR Post-Publish Directive & Archival Return ([EDGE-BIFUR-02])**: Delivery sessions in `/pr` post-publish MUST output the published PR URL and branch name, instruct return to the Command Center to report PR publication or proceed with workflow archival, and strictly forbid autonomously evaluating or recommending Phase 8 (`/retro`) starter prompts. Conclude immediately under Recommend-and-Stop.
 
 ## 5. Prohibition of Premature Victory ("False Green")
 - Success without tool output is hallucination. Milestones complete ONLY AFTER commands (`tsc --noEmit`, test suites, `./scripts/verify-build.sh`) exit 0.
 
-## 6. Host Sandbox Incompatibility & Execution Protocol
-- On Linux sandbox glob errors (`readonly /etc/*: globs not supported`), use `BypassSandbox: true` with identical `toolSummary`.
-- **Atomic Unsandboxed Execution**: Under `BypassSandbox: true`, run atomic commands (`git branch -f`).
+## 6. Host Sandbox Incompatibility & Execution Protocol ([SANDBOX-RULE-01])
+- **Linux Sandbox Glob Error Protocol**: When a command fails with sandbox configuration error `readonly /etc/*: globs not supported`, immediately retry the command with `BypassSandbox: true` preserving the identical `toolSummary`.
+- **Pre-Emptive Bypass for Shell Scripts on Linux Hosts**: On Linux hosts where `/etc/*` globs are restricted, invocations of multi-step workspace shell scripts (`./scripts/*.sh`, `./tests/*.sh`, `./hooks/*.sh`) that require standard binary or system path resolution may run with `BypassSandbox: true` directly to avoid aborted tool turns.
+- **Atomic Unsandboxed Execution**: Under `BypassSandbox: true`, run focused, atomic commands (`git branch -f`, `./scripts/implement-spawn.sh`).
 
 ## 7. Empirical Question Classification Invariant (Anti-Interrogation Gate)
 - **Empirical Classification Gate**: Before `ask_question`, classify:

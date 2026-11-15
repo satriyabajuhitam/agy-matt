@@ -38,3 +38,10 @@ Engineering standards and architectural invariants across all codebases.
 
 - **Static Type Verification Mandate**: Before calling `/code-review` or requesting review, all staged changes MUST pass static type verification (`python3 -m mypy src/`, `tsc --noEmit`). Zero compiler or typechecker errors allowed.
 - **Unchecked Any & Missing Types Ban ([ERR-POLY-RULE-03])**: Public function parameters and return types at architectural seams must be explicitly typed across TypeScript, Python, Go, and Rust. Unchecked `Any` casts, missing parameter annotations, or missing return types on public seams are strictly prohibited.
+
+---
+
+## 6. Multiline Anchor Invariant for Ticket Status Parsers ([ANCHOR-RULE-01])
+
+- **Strict Start-of-Line Anchor Mandate**: All regex patterns matching ticket frontmatter or markdown metadata statuses (e.g., `Status: resolved`, `**Status:** in-progress`) across watcher engines, reconciliation parsers, and linters MUST enforce multiline start-of-line anchors `(?im)^\s*(?:\*\*Status:\*\*|Status:)\s*`.
+- **Prose Match Trap Ban**: Unanchored pattern searches (e.g., `(?i)(?:Status:)\s*resolved\b`) that risk matching inline markdown prose, template instructions, or ticket commentary are strictly prohibited.

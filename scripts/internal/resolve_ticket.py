@@ -6763,6 +6763,90 @@ def _migrate_clustered_subgraph_node(
     return new_text, True
 
 
+def _sync_task_graph_frontier_markdown(
+    content: str,
+    path: Path,
+    all_resolved: bool,
+    scanned_tickets: list[dict[str, Any]],
+    canonical_id: str,
+    new_status: str,
+    validator: ManifestValidator,
+) -> tuple[str, bool]:
+    """
+    [RETRO-01] Synchronizes the '### 🎯 Active Frontier' markdown block in task-graph.md.
+    Guarantees that when tickets transition between ready, in-progress, or resolved,
+    the active frontier heading dynamically reflects the unblocked frontier and in-progress tickets.
+    """
+    frontier_pat = re.compile(
+        r"(?im)^###\s*🎯\s*Active Frontier[^\r\n]*\r?\n(?:[ \t]*[^\r\n]+\r?\n)*?(?=\r?\n###|\r?\n##|\Z)"
+    )
+    m = frontier_pat.search(content)
+    if not m:
+        return content, False
+
+    newline = "\r\n" if "\r\n" in content else "\n"
+    if all_resolved:
+        new_frontier = f"### 🎯 Active Frontier (Ready to Start){newline}*(None — all tickets resolved){newline}"
+    else:
+        num_val = int(canonical_id) if canonical_id.isdigit() else None
+        resolved_ids: set[str] = set()
+        effective_tickets: list[dict[str, Any]] = []
+
+        # If scanned_tickets is empty, attempt to fallback from task-graph table rows
+        source_tickets = scanned_tickets
+        if not source_tickets:
+            source_tickets = parse_task_graph_tickets(path)
+
+        for t in source_tickets:
+            tid = str(t.get("id", "")).strip().lstrip("#")
+            t_num = int(tid) if tid.isdigit() else None
+            is_target = (tid.lower() == canonical_id.lower()) or (num_val is not None and t_num == num_val)
+            eff_status = new_status if is_target else t.get("status", "")
+            eff_ticket = dict(t)
+            eff_ticket["status"] = eff_status
+            effective_tickets.append(eff_ticket)
+            if validator._is_status_resolved(eff_status):
+                resolved_ids.add(tid)
+                if t_num is not None:
+                    resolved_ids.add(str(t_num))
+                    resolved_ids.add(f"{t_num:02d}")
+
+        active_lines: list[str] = []
+        # Priority 1: in-progress tickets
+        for t in effective_tickets:
+            st = str(t.get("status", "")).lower()
+            if "in-progress" in st:
+                tid = t.get("id", "")
+                title = t.get("title", "")
+                p_name = Path(t.get("path", f"{tid}.md")).name
+                active_lines.append(f"- [{tid}: {title}](issues/{p_name}) (🟡 in-progress)")
+
+        # Priority 2: ready-for-agent tickets whose blockers are satisfied
+        for t in effective_tickets:
+            st = str(t.get("status", "")).lower()
+            if ("ready" in st or "frontier" in st) and not validator._is_status_resolved(st) and "in-progress" not in st:
+                blockers = t.get("blockers", [])
+                clean_blockers = [str(b).strip().lstrip("#") for b in blockers]
+                if all(
+                    b in resolved_ids or (b.isdigit() and (str(int(b)) in resolved_ids or f"{int(b):02d}" in resolved_ids))
+                    for b in clean_blockers
+                ):
+                    tid = t.get("id", "")
+                    title = t.get("title", "")
+                    p_name = Path(t.get("path", f"{tid}.md")).name
+                    active_lines.append(f"- [{tid}: {title}](issues/{p_name})")
+
+        if active_lines:
+            new_frontier = f"### 🎯 Active Frontier{newline}" + newline.join(active_lines) + newline
+        else:
+            new_frontier = f"### 🎯 Active Frontier (Ready to Start){newline}*(None — waiting for blockers or active worker){newline}"
+
+    if m.group(0) != new_frontier:
+        updated_content = content[:m.start()] + new_frontier + content[m.end():]
+        return updated_content, True
+    return content, False
+
+
 def update_task_graph_progress(
     task_graph_path: Path | str,
     ticket_ref: str,
@@ -7068,6 +7152,19 @@ def update_task_graph_progress(
         if did_migrate:
             joined_text = migrated_text
             graph_updated = True
+
+    synced_frontier_text, did_sync_frontier = _sync_task_graph_frontier_markdown(
+        joined_text,
+        path=path,
+        all_resolved=all_resolved,
+        scanned_tickets=scanned_tickets,
+        canonical_id=canonical_id,
+        new_status=new_status,
+        validator=v,
+    )
+    if did_sync_frontier:
+        joined_text = synced_frontier_text
+        table_updated = True
 
     if joined_text != content:
         return _atomic_write_file(path, joined_text, raise_on_error=raise_on_error)
