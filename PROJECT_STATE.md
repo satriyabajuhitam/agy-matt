@@ -1080,7 +1080,36 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - [x] [**`04-corrupt-signal-recovery-and-unlinking-race-guard.md`**](./.scratch/hybrid-watcher/issues/04-corrupt-signal-recovery-and-unlinking-race-guard.md) *(Resolved in `04a8e4f`)*: Corrupt Signal Recovery & Unlinking Race Guard (`[ERR-WATCH-RECOVER-01]`, `[EDGE-WATCH-RACE-01]`).
 - [x] [**`05-unified-spawner-in-process-detached-watcher.md`**](./.scratch/hybrid-watcher/issues/05-unified-spawner-in-process-detached-watcher.md) *(Resolved in `a84d825`)*: Unified Spawner In-Process Detached Watcher Spawning & PID Liveness (`[AUTO-SPAWN-BG-01]`, `[ERR-AUTO-BG-01]`).
 - [x] [**`06-watcher-log-redirection-rotation-and-pid-liveness.md`**](./.scratch/hybrid-watcher/issues/06-watcher-log-redirection-rotation-and-pid-liveness.md) *(Resolved in `72b2b33`)*: Watcher Log Redirection, Rotation & CLI Wrapper Support (`[LOG-REDIRECT-01]`, `[LOG-ROTATE-01]`).
-- [x] [**`07-reactive-advance-and-reconcile-integration-suite.md`**](./.scratch/hybrid-watcher/issues/07-reactive-advance-and-reconcile-integration-suite.md) *(Resolved in `25158ff`)*: Reactive Auto-Advance & Reconcile Integration Suite (`[REAC-SPAWN-01]`, `[GATE-01]`).
+
+---
+
+## Track 59: Spec Delta — Decommissioning implement-spec & Native Swarm Main Flow Optimizations (In Progress 🟡)
+
+- **Living Spec**: [`.scratch/swarm-main-flow-optimization/spec.md`](./.scratch/swarm-main-flow-optimization/spec.md)
+- **Task Graph**: [`.scratch/swarm-main-flow-optimization/task-graph.md`](./.scratch/swarm-main-flow-optimization/task-graph.md) (In Progress 🟡)
+- **Feature Branch**: `feat/swarm-main-flow-optimization`
+- **Evaluation Status**:
+  - Phase 5: Two-Axis Code Review ⬜ Pending
+  - Phase 6: Semantic Security Audit ⬜ Pending
+  - Phase 7: Pull Request & Sync ⬜ Pending
+  - Phase 8: Retrospective ⬜ Pending
+
+### Implementation Progress (2 / 14 Tickets Resolved)
+- [x] [**`01-prune-implement-spec-and-restore-25-skill-suite.md`**](./.scratch/swarm-main-flow-optimization/issues/01-prune-implement-spec-and-restore-25-skill-suite.md) *(Resolved in `5ff0acb`)*: Decommission implement-spec Skill, Sub-Trigger A1, and Restore Canonical 25-Skill Suite (`[PRUNE-01]`, `[RESTORE-01]`).
+- [ ] [**`02-decommissioned-skill-rejection-and-idempotent-cleanup-gate.md`**](./.scratch/swarm-main-flow-optimization/issues/02-decommissioned-skill-rejection-and-idempotent-cleanup-gate.md): Enforce Decommissioned implement-spec Rejection and Idempotent Cleanup Gate in ManifestValidator.
+- [ ] [**`03-worker-model-inheritance-and-override-precedence.md`**](./.scratch/swarm-main-flow-optimization/issues/03-worker-model-inheritance-and-override-precedence.md): Standardize Coordinator Model Inheritance and Explicit Override Precedence in implement_spawn.
+- [ ] [**`04-worker-model-validation-and-cli-flag-omission-on-inherit.md`**](./.scratch/swarm-main-flow-optimization/issues/04-worker-model-validation-and-cli-flag-omission-on-inherit.md): Validate Worker Model Arguments and Omit --model CLI Flag When Inheriting Coordinator Model.
+- [ ] [**`05-first-attempt-unsandboxed-execution-in-subagent-briefs.md`**](./.scratch/swarm-main-flow-optimization/issues/05-first-attempt-unsandboxed-execution-in-subagent-briefs.md): Codify First-Attempt Unsandboxed Execution in Subagent Briefs and Single-Ticket Termination Boundary.
+- [ ] [**`06-sandbox-guardrail-integrity-gate-and-atomic-command-discipline.md`**](./.scratch/swarm-main-flow-optimization/issues/06-sandbox-guardrail-integrity-gate-and-atomic-command-discipline.md): Implement Sandbox Guardrail Integrity Check and Atomic Unsandboxed Command Discipline.
+- [ ] [**`07-zero-copy-stage1-on-disk-report-and-pointer-handoff.md`**](./.scratch/swarm-main-flow-optimization/issues/07-zero-copy-stage1-on-disk-report-and-pointer-handoff.md): Establish Zero-Copy On-Disk Stage 1 Report Persistence and Pointer Handoff in /implement.
+- [ ] [**`08-missing-stage1-report-rejection-and-single-ticket-termination-bounds.md`**](./.scratch/swarm-main-flow-optimization/issues/08-missing-stage1-report-rejection-and-single-ticket-termination-bounds.md): Enforce Missing Stage 1 Report Rejection and Multi-Ticket Frontier Draining Restriction.
+- [x] [**`09-backward-compatible-seam-ownership-and-must-not-touch-templates.md`**](./.scratch/swarm-main-flow-optimization/issues/09-backward-compatible-seam-ownership-and-must-not-touch-templates.md): Add Backward-Compatible Seam Ownership and Must Not Touch Declarations to Ticket Templates (`[OWN-01]`, `[SWARM-COMP-01]`).
+- [ ] [**`10-ticket-template-must-not-touch-validator-and-single-frontier-default.md`**](./.scratch/swarm-main-flow-optimization/issues/10-ticket-template-must-not-touch-validator-and-single-frontier-default.md): Enforce Must Not Touch Template Validation and Single-Ticket Frontier Default.
+- [ ] [**`11-stateful-worker-stall-detection-and-activity-refresh.md`**](./.scratch/swarm-main-flow-optimization/issues/11-stateful-worker-stall-detection-and-activity-refresh.md): Implement Stateful Worker Stall Detection and Activity Timestamp Refresh in watch_for_signals.
+- [ ] [**`12-stall-alert-circuit-breaker-and-detached-watcher-forwarding.md`**](./.scratch/swarm-main-flow-optimization/issues/12-stall-alert-circuit-breaker-and-detached-watcher-forwarding.md): Enforce 3-Alert Stall Circuit Breaker and Detached Watcher --stall-timeout Forwarding.
+- [ ] [**`13-native-swarm-lazy-verifier-activation-and-scaling-ratio-runbooks.md`**](./.scratch/swarm-main-flow-optimization/issues/13-native-swarm-lazy-verifier-activation-and-scaling-ratio-runbooks.md): Enforce Native Swarm Lazy Verifier Activation and Scaling Ratio Invariants in Runbooks and Validator.
+- [ ] [**`14-worker-tab-frontier-draining-rejection-and-final-ticket-boundary.md`**](./.scratch/swarm-main-flow-optimization/issues/14-worker-tab-frontier-draining-rejection-and-final-ticket-boundary.md): Enforce Worker-Tab Frontier Draining Rejection and Final DAG Ticket Resolution Boundary.
+
 
 
 

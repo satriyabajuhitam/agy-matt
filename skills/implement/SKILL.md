@@ -39,8 +39,9 @@ flowchart TD
 1. **Intelligent Ticket Ingestion & Explicit Path Priority ([ING-01])**:
    - Explicit syntax: `/implement .scratch/<feature-slug>/issues/<NN>-<slug>.md` (Authoritative explicit path).
    - Shorthand syntax: `/implement <NN>` (e.g. `/implement 01`). Locates `.scratch/<feature-slug>/issues/<NN>-*.md` without asking operator for full path or metadata strings.
-2. **Autonomous Execution Metadata Extraction ([ING-02])**:
-   - Extract contracts: `**Context:**`, `**Seam:**`, `**Verification:**`, `**Guardrails:**`.
+2. **Autonomous Execution Metadata Extraction ([ING-02], [OWN-01])**:
+   - Extract contracts: `**Context:**`, `**Seam:**`, `**Must Not Touch:**`, `**Verification:**`, `**Guardrails:**`.
+   - If `**Must Not Touch:**` is absent in single-ticket frontiers, default to `None (sole active frontier ticket — restrict edits strictly to declared Seam and its corresponding test file)` ([EDGE-OWN-01]).
    - Inspect spec section via `view_file`. Settle technical forks via empirical verification / runnable proof. Step 1 must explicitly document [PRUNE] ticket verification.
 3. **Deterministic Pre-Flight Ticket Rejection Gate ([REJ-01], [REJ-02], [COMP-01])**:
    - The ticket must include line range anchors (`#L`), mandate concrete seam anchor with symbol ('#symbol') (strictly prohibit broad directories in Seam), mandate targeted test commands in Verification (strictly prohibit broad repository test suites in Verification), mandate Given/When/Then or BDD scenarios in Acceptance Criteria ([TRACK12_ANTI_SCENARIO_LOSS_VIOLATION]), and mandate Completion Protocol in ticket ([COMP-01]).
@@ -55,7 +56,7 @@ flowchart TD
    - Must restrict pre-flight file reads to at most two files (ticket + spec) ([PRE-02]). Dispatch on Turn 1 or Turn 2.
 8. **Autonomous Routing & Single-Hop Builder ([ORCH-01], [ORCH-02])**:
    - Direct Mode (`--direct`): For 1-line hotfixes, execute inline in primary session via [TDD Skill](../tdd/SKILL.md) and jump to Step 4.
-   - Single-Hop Delegation: Dispatch `spec-implementer` (`Workspace: "inherit"`), keeping the primary chat session free from raw test runner logs and intermediate file edits, preventing Antigravity auto-compaction.
+   - Single-Hop Delegation: Dispatch `spec-implementer` (`Workspace: "inherit"`, `"Model": "inherit"`), keeping the primary chat session free from raw test runner logs and intermediate file edits, preventing Antigravity auto-compaction.
 
 ### Step 2: Milestone 1 Notification & Stage 1 Builder Subagent Dispatch ([ORCH-01])
 
@@ -64,13 +65,19 @@ flowchart TD
      ```markdown
      > 🚀 **Stage 1 (Builder)**: Subagent `spec-implementer` active in background. Standing by for completion...
      ```
-2. **Autonomous Brief & Given/When/Then Scenario Binding ([ORCH-01], [PRUNE-01])**:
+2. **Autonomous Brief & Given/When/Then Scenario Binding ([ORCH-01], [PRUNE-01], [OWN-01])**:
    - Construct 6-field brief. Translate Given/When/Then Scenario Binding 1:1 to public seam tests. Subagents observe fast-path targeting [FAST-01].
-   - **Ticket Mutation & Commit Prohibition in Brief Guardrails ([GATE-01], [PRUNE-01])**:
+   - **Boundary Ownership & Must Not Touch Guardrail Injection ([OWN-01], [EDGE-OWN-01])**:
+     The Pipeline Coordinator injects both the owned `**Seam:**` boundary and the `**Must Not Touch:**` exclusion list into the 6-field brief for Stage 1 (and Stage 2 Active Improvement Worker in Step 3.4) workers:
+     - `<architectural_seam>`: Explicitly defines owned targets (from `**Seam:**` and its corresponding test file) and prohibited sibling files (from `**Must Not Touch:**`, or `None (sole active frontier ticket — restrict edits strictly to declared Seam and its corresponding test file)`).
+     - `<strict_guardrails>`: Enforces `Must Not Touch list: <sibling active-frontier files>` (strictly prohibited from modifying any file listed under Must Not Touch; coordinator rejects commits with boundary ownership violation diagnostics if touched per `[ERR-OWN-01]`).
+   - **Ticket Mutation & Commit Prohibition in Brief Guardrails ([GATE-01], [PRUNE-01], [SANDBOX-01])**:
      The brief template `<strict_guardrails>` strictly mandates:
+     - First-Attempt Unsandboxed Execution ([SANDBOX-01]): On Linux hosts, pass `BypassSandbox: true` on the very first `run_command` call without attempting `BypassSandbox: false` first, preventing "readonly /etc/*: globs not supported" sandbox retry turns.
      - Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5.
      - Prohibition of Intermediate Commits ([PRUNE-01]): NEVER execute `git add` or `git commit`. Subagents report stage completion without committing to HEAD.
      - Subagents report stage completion without ticket-level resolution status.
+     - Boundary Ownership: Strictly prohibit modifying any files listed in `Must Not Touch` ([OWN-01]).
      - NEVER attempt cross-conversation ConnectRPC signaling (`agentapi_client` or IPC).
 3. **Skeptical Reporting Protocol & Circuit Breaker**:
    - Builder returns `send_message` with Skepticism Disclaimer template:
@@ -89,14 +96,14 @@ flowchart TD
 1. **Stage Transition ([STATE-02])**: Transition `STAGE_2_BUILDER` to `COMPLETED` and update `execution-state.json` to `STAGE_3_ADAPTIVE_REVIEW` without premature resolution or invoking `./scripts/resolve-ticket.sh`.
 2. **Autonomous Adaptive Review Routing Protocol ([ADAPT-01], [ADAPT-02])**:
    - **Fast Path (~80% Clean Leaf Tickets, 2 to 3 minute turnaround) ([ADAPT-01])**: Must specify at most 2 retry cycles for Fast Path, 100% Deep Verification (zero Unverified warnings), and zero public attack surfaces. Skip Stage 2; advance directly to Step 4.
-   - **Escalation Path (Risk-Triggered Active Review) ([ADAPT-02])**: Must specify 3 or more retry cycles as escalation trigger, Unverified edge cases or warnings, schema mutations, or attack surfaces: `**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`. Coordinator dispatches Stage 2 `code-reviewer` with `Workspace: "inherit"` to stress-test the implementation upon escalation.
+   - **Escalation Path (Risk-Triggered Active Review) ([ADAPT-02])**: Must specify 3 or more retry cycles as escalation trigger, Unverified edge cases or warnings, schema mutations, or attack surfaces: `**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`. Coordinator dispatches Stage 2 `code-reviewer` with `Workspace: "inherit"`, `"Model": "inherit"` to stress-test the implementation upon escalation.
 3. **Milestone 2 Notification (On Escalation)**:
    - Emit blockquote: `> 🔍 **Stage 2 (Improvement)**: Subagent `code-reviewer` active in background. Standing by for audit...`
 4. **Dispatch Active Improvement Worker & Dual-Mode Reviewer Invariant ([ADAPT-02], [IMPR-01], [IMPR-02], [EPHM-01], [TAG-01])**:
    - **Dual-Mode Reviewer Invariant (ADR 0025)**: When Stage 2 Active Review escalation occurs, the Pipeline Coordinator dispatches the improvement worker using `TypeName: "self"` with `Role: "Active Improvement Worker (<ticket-id>)"` and `Workspace: "inherit"`. This ensures the subagent inherits file mutation tools to patch defects in-place on the active workspace, while `agents/code-reviewer.md` remains strictly read-only for passive diff audits.
-   - Spawns a brand-new subagent instance via `invoke_subagent` with `Workspace: "inherit"`, TypeName: 'self', `Role: "Active Improvement Worker (<ticket-id>)"`, and 0 prior tokens ([EPHM-01]). Primary session is strictly prohibited from sending review instructions via `send_message` or reusing Stage 1 subagent ID ([EPHM-02]); cross-stage transitions are mediated exclusively by spawning fresh subagents.
+   - Spawns a brand-new subagent instance via `invoke_subagent` with `Workspace: "inherit"`, `"Model": "inherit"`, TypeName: 'self', `Role: "Active Improvement Worker (<ticket-id>)"`, and 0 prior tokens ([EPHM-01]). Primary session is strictly prohibited from sending review instructions via `send_message` or reusing Stage 1 subagent ID ([EPHM-02]); cross-stage transitions are mediated exclusively by spawning fresh subagents.
    - Standardized Three-Tag enclosure (`<original_task>`, `<prior_attempt>`, `<instructions>`) ([TAG-01], [TAG-02]): passes only structured markdown summaries and file pointers; strictly prohibited from dumping raw terminal test runner outputs or verbose compiler logs.
-   - **Active Improvement Worker <strict_guardrails> ([GATE-01], [PRUNE-01])**: Includes `<strict_guardrails>` with Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Prohibition of Intermediate Commits ([PRUNE-01]): report stage completion without committing to HEAD. NEVER attempt cross-conversation ConnectRPC signaling (`agentapi_client`).
+   - **Active Improvement Worker <strict_guardrails> ([GATE-01], [PRUNE-01], [OWN-01], [SANDBOX-01])**: Includes `<strict_guardrails>` with First-Attempt Unsandboxed Execution ([SANDBOX-01]) mandating `BypassSandbox: true` on the very first `run_command` call on Linux hosts without attempting `BypassSandbox: false` first, Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved, Prohibition of Intermediate Commits ([PRUNE-01]): report stage completion without committing to HEAD, Boundary Ownership: Strictly prohibit modifying any files listed in `Must Not Touch` ([OWN-01]), injects owned `**Seam:**` and `**Must Not Touch:**` into `<architectural_seam>` and `<strict_guardrails>`, and NEVER attempt cross-conversation ConnectRPC signaling (`agentapi_client`).
    - Worker must instruct worker to break the prior attempt, instruct in-place defect remediation, and verify exit code 0 ([IMPR-01]).
    - Report via `send_message` with "What the prior attempt got wrong" section specifying failure lineage fields: `Input`, `Expected`, `Actual`, `Root Cause`, Skepticism Disclaimer, and 3-Tier Verification Record ([IMPR-02]).
 5. **Fail-Safe Escalation Degradation Protocol ([ESC-01])**: On timeout or quota exhaustion, mark `ESCALATION_BYPASSED_TIMEOUT`, add risk advisory, advance to Step 4. See [Error Handling and Recovery](references/error-handling-and-recovery.md).

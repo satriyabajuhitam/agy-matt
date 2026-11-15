@@ -3811,6 +3811,191 @@ class TestResilientRunbookResolution(unittest.TestCase):
         self.assertNotRegex(s5, r"(?i)agentapi_client(?:\.py)?\s+send")
 
 
+
+class TestSeamOwnershipAndMustNotTouch(unittest.TestCase):
+    """
+    Test suite for Ticket 09: Add Backward-Compatible Seam Ownership and Must Not Touch Declarations
+    to Ticket Templates and Multi-Frontier Composition Protocols ([OWN-01], [SWARM-COMP-01]).
+    """
+
+    __qualname__ = "TestSeamOwnershipAndMustNotTouch [must_not_touch or ownership]"
+
+    def setUp(self) -> None:
+        self.to_tickets_skill = REPO_ROOT / "skills" / "to-tickets" / "SKILL.md"
+        self.local_template = (
+            REPO_ROOT / "skills" / "to-tickets" / "resources" / "ticket-template-local.md"
+        )
+        self.github_template = (
+            REPO_ROOT / "skills" / "to-tickets" / "resources" / "ticket-template-github.md"
+        )
+        self.implement_skill = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.implement_spawn_skill = REPO_ROOT / "skills" / "implement-spawn" / "SKILL.md"
+        self.ask_matt_skill = REPO_ROOT / "skills" / "ask-matt" / "SKILL.md"
+
+    def test_ticket_templates_and_manifest_validation_ownership_must_not_touch(self) -> None:
+        """
+        [OWN-01]: Ticket template schema includes **Must Not Touch:** while preserving **Seam:**,
+        ticket template validation in ManifestValidator passes, and to-tickets documents both.
+        """
+        # Verify local ticket template
+        self.assertTrue(self.local_template.is_file(), "ticket-template-local.md must exist")
+        local_content = self.local_template.read_text(encoding="utf-8")
+        self.assertIn("**Seam:**", local_content)
+        self.assertIn("**Must Not Touch:**", local_content)
+
+        # Verify github ticket template
+        self.assertTrue(self.github_template.is_file(), "ticket-template-github.md must exist")
+        github_content = self.github_template.read_text(encoding="utf-8")
+        self.assertIn("**Seam:**", github_content)
+        self.assertIn("**Must Not Touch:**", github_content)
+
+        # Verify ManifestValidator passes cleanly with zero errors
+        validator = ManifestValidator()
+        scanned, errors = validator.validate_ticket_templates(
+            REPO_ROOT / "skills" / "to-tickets" / "resources"
+        )
+        self.assertEqual(scanned, 2, "Both ticket templates must be scanned")
+        self.assertEqual(len(errors), 0, f"ManifestValidator encountered errors: {errors}")
+
+        # Verify skills/to-tickets/SKILL.md documents Seam and Must Not Touch
+        self.assertTrue(self.to_tickets_skill.is_file(), "skills/to-tickets/SKILL.md must exist")
+        to_tickets_content = self.to_tickets_skill.read_text(encoding="utf-8")
+        self.assertIn("Must Not Touch", to_tickets_content)
+        self.assertIn("Seam", to_tickets_content)
+
+    def test_implement_brief_construction_ownership_and_must_not_touch(self) -> None:
+        """
+        [OWN-01]: /implement constructs subagent briefs injecting both the owned Seam boundary
+        and Must Not Touch exclusion list into <architectural_seam> and <strict_guardrails>
+        for Stage 1 and Stage 2 workers.
+        """
+        self.assertTrue(self.implement_skill.is_file(), "skills/implement/SKILL.md must exist")
+        implement_content = self.implement_skill.read_text(encoding="utf-8")
+
+        # Step 1 autonomous execution metadata extraction includes Must Not Touch
+        self.assertIn("**Must Not Touch:**", implement_content)
+
+        # Step 2 brief construction mentions injecting Seam and Must Not Touch into <architectural_seam> and <strict_guardrails>
+        self.assertIn("<architectural_seam>", implement_content)
+        self.assertIn("<strict_guardrails>", implement_content)
+        self.assertIn("Must Not Touch", implement_content)
+
+        # Fallback default for sole active frontier ticket ([EDGE-OWN-01])
+        self.assertIn("sole active frontier ticket", implement_content)
+
+    def test_native_swarm_composition_protocol_ownership_and_lazy_verifier(self) -> None:
+        """
+        [SWARM-COMP-01]: Native /swarm documentation in skills/implement-spawn/SKILL.md and
+        skills/ask-matt/SKILL.md specifies workspace: "share" for parallel @author workers with
+        explicit Owns / Must Not Touch boundaries, and Lazy Verifier Activation.
+        """
+        # Check skills/implement-spawn/SKILL.md
+        self.assertTrue(self.implement_spawn_skill.is_file(), "skills/implement-spawn/SKILL.md must exist")
+        spawn_content = self.implement_spawn_skill.read_text(encoding="utf-8")
+        self.assertIn("workspace: \"share\"", spawn_content)
+        self.assertIn("Must Not Touch", spawn_content)
+        self.assertIn("Lazy Verifier Activation", spawn_content)
+        self.assertTrue(
+            "@verifier" in spawn_content and "@author" in spawn_content,
+            "implement-spawn SKILL.md must document @author and @verifier swarm roles",
+        )
+
+        # Check skills/ask-matt/SKILL.md
+        self.assertTrue(self.ask_matt_skill.is_file(), "skills/ask-matt/SKILL.md must exist")
+        ask_matt_content = self.ask_matt_skill.read_text(encoding="utf-8")
+        self.assertIn("workspace: \"share\"", ask_matt_content)
+        self.assertIn("Must Not Touch", ask_matt_content)
+        self.assertIn("Lazy Verifier Activation", ask_matt_content)
+
+
+class TestFirstAttemptUnsandboxedExecutionAndTermination(unittest.TestCase):
+    """
+    Test suite for Ticket 05: Codify First-Attempt Unsandboxed Execution in Subagent Briefs
+    and Single-Ticket Termination Boundary ([SANDBOX-01], [TERM-01]).
+    """
+    __qualname__ = "TestFirstAttemptUnsandboxedExecutionAndTermination.sandbox or termination"
+
+    def setUp(self):
+        self.orch_trigger_a = REPO_ROOT / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md"
+        self.subagent_orch = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.implement_skill = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.to_spec_skill = REPO_ROOT / "skills" / "to-spec" / "SKILL.md"
+        self.code_review_skill = REPO_ROOT / "skills" / "code-review" / "SKILL.md"
+        self.security_audit_skill = REPO_ROOT / "skills" / "security-audit" / "SKILL.md"
+
+    def test_sandbox_01_first_attempt_unsandboxed_execution_in_all_subagent_briefs(self):
+        """
+        [SANDBOX-01] Ensure all subagent brief <strict_guardrails> templates across
+        trigger-a-spec-and-implementation.md, subagent-orchestration.md, skills/implement/SKILL.md,
+        skills/to-spec/SKILL.md, skills/code-review/SKILL.md, and skills/security-audit/SKILL.md
+        explicitly mandate passing BypassSandbox: true on the very first run_command call
+        on Linux hosts without attempting BypassSandbox: false first.
+        """
+        target_files = [
+            (self.orch_trigger_a, "rules/orchestration/trigger-a-spec-and-implementation.md"),
+            (self.subagent_orch, "rules/subagent-orchestration.md"),
+            (self.implement_skill, "skills/implement/SKILL.md"),
+            (self.to_spec_skill, "skills/to-spec/SKILL.md"),
+            (self.code_review_skill, "skills/code-review/SKILL.md"),
+            (self.security_audit_skill, "skills/security-audit/SKILL.md"),
+        ]
+
+        for file_path, rel_name in target_files:
+            self.assertTrue(file_path.is_file(), f"{rel_name} must exist")
+            content = file_path.read_text(encoding="utf-8")
+
+            # Must contain <strict_guardrails>
+            self.assertIn("<strict_guardrails>", content, f"{rel_name} must contain <strict_guardrails> block or specification")
+
+            # Must mention BypassSandbox: true
+            self.assertIn("BypassSandbox: true", content, f"{rel_name} must specify BypassSandbox: true")
+
+            # Must mandate first-attempt unsandboxed execution without trying false first
+            self.assertRegex(
+                content,
+                r"(?i)(?:very\s+first|first[\s-]+(?:attempt|call|invocation)).*?BypassSandbox:\s*true",
+                f"{rel_name} must mandate BypassSandbox: true on the very first call",
+            )
+            self.assertRegex(
+                content,
+                r"(?i)(?:without\s+attempting|without\s+trying).*?BypassSandbox:\s*false",
+                f"{rel_name} must explicitly mandate avoiding BypassSandbox: false on Linux hosts",
+            )
+
+    def test_term_01_single_ticket_termination_boundary(self):
+        """
+        [TERM-01] Single-ticket implementation sessions conclude immediately under Recommend-and-Stop
+        after rendering completion artifact with handoff command, strictly barred from DAG frontier
+        recalculation or claiming downstream tickets in the same session.
+        """
+        # 1. skills/implement/SKILL.md
+        imp_content = self.implement_skill.read_text(encoding="utf-8")
+        self.assertIn("[TERM-01]", imp_content)
+        self.assertIn("Single-Ticket Termination Invariant", imp_content)
+
+        step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", imp_content, re.DOTALL)
+        self.assertIsNotNone(step5_match, "skills/implement/SKILL.md must contain Step 5")
+        s5 = step5_match.group(0)
+        self.assertIn("[TERM-01]", s5)
+        self.assertIn("Recommend-and-Stop", s5)
+        self.assertRegex(s5, r"(?i)(?:conclude[s]?\s+(?:its\s+)?turn\s+immediately|immediately\s+conclude[s]?\s+(?:its\s+)?turn)")
+        self.assertRegex(s5, r"(?i)(?:barred|prohibited|forbidden)\s+from\s+recalculating\s+(?:the\s+)?(?:DAG\s+)?frontier")
+
+        # 2. rules/orchestration/trigger-a-spec-and-implementation.md
+        trigger_a_content = self.orch_trigger_a.read_text(encoding="utf-8")
+        self.assertIn("[TERM-01]", trigger_a_content)
+        self.assertIn("Single-Ticket Termination Invariant", trigger_a_content)
+        self.assertRegex(trigger_a_content, r"(?i)completion\s+artifact\s+containing\s+the\s+handoff\s+command")
+        self.assertRegex(trigger_a_content, r"(?i)immediately\s+concludes\s+its\s+turn\s+\(\*\*Recommend-and-Stop\*\*\)")
+        self.assertRegex(trigger_a_content, r"(?i)(?:strictly\s+barred|prohibited)\s+from\s+recalculating\s+the\s+DAG\s+frontier")
+
+        # 3. rules/subagent-orchestration.md
+        subagent_content = self.subagent_orch.read_text(encoding="utf-8")
+        self.assertIn("[TERM-01]", subagent_content)
+        self.assertIn("Single-Ticket Termination Invariant", subagent_content)
+        self.assertRegex(subagent_content, r"(?i)(?:terminate[s]?\s+immediately|immediately\s+conclude[s]?).*?Recommend-and-Stop")
+
+
 if __name__ == "__main__":
     unittest.main()
 

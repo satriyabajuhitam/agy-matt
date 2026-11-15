@@ -60,6 +60,26 @@ sequenceDiagram
 5. **Seam Collision Guard**: When spawning multi-ticket batches, the engine inspects candidate tickets' `**Seam:**` metadata. If two or more tickets declare overlapping file paths, simultaneous dispatch is rejected (`🛑 [ERR-SEAM-COLLISION]`), automatically falling back to sequential execution of the primary ticket to prevent workspace git lock contention.
 6. **Concurrency Advisory**: When spawning multiple concurrent worker tabs, the engine emits a prominent Concurrency Advisory alerting the operator to shared working tree risks (git lock contention, simultaneous file modification). Safe concurrency defaults to single-ticket execution, with a hard advisory ceiling of 5 parallel tabs.
 7. **Reactive Auto-Chaining**: Signal tokens (`.pending_signal_<ticket-id>.json`) are written by `resolve-ticket.sh` upon verified Git commit creation and dispatched mechanically by the `adaptive-gate.sh` Stop Hook only after certified exit code 0 (`decision: "allow"`), waking the Command Center to safely advance the unblocked DAG frontier.
+8. **Native Swarm Multi-Frontier Composition Protocol ([SWARM-COMP-01], [ERR-SWARM-COMP-01], [EDGE-SWARM-COMP-01])**: For unblocked multi-ticket frontiers where the operator selects native `/swarm` execution, parallel `@author` workers are spawned with `workspace: "share"` (isolated Git worktrees sharing repository object store) with explicit `Owns` (`**Seam:**`) and `Must Not Touch` boundaries. The coordinator strictly enforces **Lazy Verifier Activation**: `@verifier` is NOT added on Turn 1 alongside `@author`, but spawned or awakened only after at least one `@author` has committed and posted completion.
+
+---
+
+## Native /swarm Multi-Frontier Composition Protocol ([SWARM-COMP-01])
+
+When an unblocked DAG frontier contains multiple orthogonal tickets, the operator may opt into Antigravity's native `swarm` tool as an alternative to separate conversation tabs:
+
+1. **Frontier Size Gating ([EDGE-SWARM-COMP-01])**:
+   - **Frontier Size 1 (Single Ticket)**: The router directs execution to `/implement` (1-turn `invoke_subagent` micro-swarm) rather than incurring multi-agent `/swarm` board overhead.
+   - **Frontier Size >= 2 (Multi-Ticket Frontier)**: Compose a native `/swarm` session spanning orthogonal unblocked tickets.
+
+2. **Swarm Roster Composition & Worktree Isolation ([SWARM-COMP-01])**:
+   - **Parallel `@author` Workers**: Each parallel `@author` worker executes in an isolated Git worktree via `workspace: "share"`, sharing the underlying object store while keeping branches independent.
+   - **Boundary Ownership Contracts**: Each `@author` is assigned its ticket's explicit `Owns` (`**Seam:**`) target and the `Must Not Touch` exclusion list enumerating sibling active-frontier files, preventing concurrent file collision.
+   - **Verifier Scaling Ratio ([EDGE-SWARM-COMP-01])**: Scale verification at 1 `@verifier` per 2–4 `@author` workers. The shared verifier sequentially validates each completed author's worktree branch and test suite using zero-copy `#seq` board pointers before integration.
+
+3. **Lazy Verifier Activation Invariant ([SWARM-COMP-01], [ERR-SWARM-COMP-01])**:
+   - **Premature Spawning Prohibition ([ERR-SWARM-COMP-01])**: The coordinator is strictly prohibited from calling `swarm{action: "add"}` for `@verifier` simultaneously with `@author` on Turn 1. Spawning `@verifier` prematurely wakes the verifier on an empty working tree and exhausts ~16,000 input tokens.
+   - **Lazy Activation Sequence**: The `@verifier` worker is added or awakened ONLY after at least one `@author` worker has committed code to its worktree branch and posted task completion on the swarm board.
 
 ---
 

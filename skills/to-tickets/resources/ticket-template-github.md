@@ -4,7 +4,8 @@ Part of #{parent_issue_number}
 **Status:** ready-for-agent
 **Blocked by:** {List references to blocking issues, e.g., "#12, #14", or "None (Frontier - can start immediately)". Omit when set via native tracker dependency edges.}
 **Context:** <spec_reference_or_url#Lxx-Lyy>
-**Seam:** <path/to/file.ts#symbol_or_handler (Concrete public architectural seam: file path and exported symbol, class, or handler. Broad directories or ambiguous module paths are strictly prohibited.)>
+**Seam:** <path/to/file.ts#symbol_or_handler (Concrete public architectural seam: file path and exported symbol, class, or handler. Canonical owned-file ("Owns") target. Broad directories or ambiguous module paths are strictly prohibited.)>
+**Must Not Touch:** {Comma-separated list of physical file paths owned by sibling active-frontier tickets to prevent boundary collisions during concurrent execution, or "None (sole active frontier ticket — restrict edits strictly to declared Seam and its corresponding test file)".}
 **Verification:** <Targeted test command (e.g., npm test -- tests/<target>.test.ts -t "<scenario>" --bail 1 or pytest <file> -k "<tag>" --maxfail=1). Broad repository test suites strictly prohibited.>
 **Guardrails:** Follow TDD Red-Green-Refactor, zero any, no internal mocking, verify tsc --noEmit.
 
