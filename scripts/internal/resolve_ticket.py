@@ -85,7 +85,7 @@ except ImportError:
 
 class CliFlagValidationResult:
     """
-    [ERR-CHECK-01] Structured outcome of CLI flag validation for /implement-spec and resolve-ticket.
+    [ERR-CHECK-01] Structured outcome of CLI flag validation for Command Center orchestration and resolve-ticket.
     Validates mutually exclusive execution flags (--auto and --step) and provides actionable usage diagnostics.
     """
     is_valid: bool
@@ -1309,7 +1309,7 @@ def handle_filesystem_io_error(
         f"3. Verified git commit reference '{clean_sha or '<sha>'}' remains preserved on integration branch HEAD.\n"
         f"4. Re-run ticket resolution to synchronize on-disk state:\n"
         f"   {recovery_cmd}\n"
-        f"5. Or resume autonomous draining: /implement-spec"
+        f"5. Or resume multi-ticket orchestration from Command Center: /implement-spawn"
     )
 
     log_msg = (

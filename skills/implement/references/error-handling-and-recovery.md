@@ -39,6 +39,15 @@ The Pipeline Coordinator autonomously routes intermediate builder results based 
 
 ---
 
+## 2b. Missing or Empty Stage 1 Report Rejection ([ERR-ZCOPY-01])
+
+When Stage 1 Builder reports completion via `send_message` with `BUILDER_GREEN`:
+1. **Physical Artifact Validation**: The Pipeline Coordinator inspects `.scratch/<feature-slug>/stage1-<ticket-id>.md` on disk before evaluating Adaptive Review Gate routing or Stage 2 escalation.
+2. **Detection of Missing or Zero-Byte Files**: If the coordinator detects a missing or zero-byte empty `.scratch/<feature-slug>/stage1-<ticket-id>.md` artifact on disk, the coordinator immediately flags the anomaly (`[ERR-ZCOPY-01]`).
+3. **Dispatch Halt & Remediation**: The coordinator halts blind Stage 2 dispatch and requires Stage 1 artifact persistence. If the builder repeatedly fails to persist the report on disk, the coordinator halts and escalates via the failure circuit breaker (Section 4) with structured diagnostics.
+
+---
+
 ## 3. Fail-Safe Escalation Degradation Protocol ([ESC-01])
 
 When Stage 2 Active Review subagent dispatch encounters an IPC timeout, rate limit error, or model quota exhaustion:

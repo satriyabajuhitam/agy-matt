@@ -14,9 +14,9 @@
 
 ---
 
-## 2. Completed Skills (26 / 26) — 100% Core Milestone Reached! 🎉
+## 2. Completed Skills (25 / 25) — 100% Core Milestone Reached! 🎉
 
-The 26 engineering skills are organized into 6 distinct, cohesive architectural categories:
+The 25 engineering skills are organized into 6 distinct, cohesive architectural categories:
 
 ### 🚀 Getting Started (2 Skills)
 | Skill | Path | Category | Core Responsibility |
@@ -41,14 +41,13 @@ The 26 engineering skills are organized into 6 distinct, cohesive architectural 
 | **`prototype`** | [`skills/prototype/`](./skills/prototype/) | `shaping` | Throwaway spike engine settling design questions. Routes to Logic Prototypes (single-file HTML demo pushing state models) or UI Prototypes (3 radically different variants with floating switcher). |
 | **`research`** | [`skills/research/`](./skills/research/) | `shaping` | Delegated background fact-finding engine. Traces claims to high-trust primary sources (Tier 1/2), generates cited Markdown notes, and enforces bounded subagents to prevent recursive loops. |
 
-### ⚙️ Engineering (9 Skills)
+### ⚙️ Engineering (8 Skills)
 | Skill | Path | Category | Core Responsibility |
 | :--- | :--- | :--- | :--- |
 | **`improve-codebase-architecture`** | [`skills/improve-codebase-architecture/`](./skills/improve-codebase-architecture/) | `engineering` | Architectural survey engine proposing deepening opportunities (turning shallow modules into deep modules). Generates standalone visual HTML reports with side-by-side Before/After diagrams and runs grilling loops. |
 | **`diagnosing-bugs`** | [`skills/diagnosing-bugs/`](./skills/diagnosing-bugs/) | `engineering` | Tight feedback loop for hard bugs, flakiness, and regressions. Enforces red-capable pass/fail signal before hypothesizing, 3-5 ranked falsifiable predictions, tagged debug probes (`[DEBUG-xxxx]`), and regression tests at verified seams. |
 | **`triage`** | [`skills/triage/`](./skills/triage/) | `engineering` | Inbound issue and external PR triage engine. Manages 5-state FSM (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`), verifies claims empirically, detects redundancy and `.out-of-scope/` prior rejections, and writes durable agent briefs. |
 | **`wizard`** | [`skills/wizard/`](./skills/wizard/) | `engineering` | Interactive bash wizard generator for human-only steps (secrets, cloud infra, OAuth, cutovers). Features cross-platform browser opening, idempotent `.env` writes, and GitHub Actions secret synchronization. |
-| **`implement-spec`** | [`skills/implement-spec/`](./skills/implement-spec/) | `engineering` | Multi-ticket task graph orchestrator: computes unblocked frontiers, runs concurrent worker subagents on Git worktrees (`Workspace: "share"`), integrates continuously, and closes specs. |
 | **`implement-spawn`** | [`skills/implement-spawn/`](./skills/implement-spawn/) | `engineering` | Programmatic one-way tab spawner and ticket orchestration engine for the Command Center. Initializes fresh conversation tabs via agentapi new-conversation, enforces pre-flight reconcile, blocker validation gates, atomic claiming, seam collision guards, and mechanical hook-gated auto-chaining. |
 | **`codemod`** | [`skills/codemod/`](./skills/codemod/) | `engineering` | Targeted TypeScript Abstract Syntax Tree (AST) transformer (<2s execution) protected by a deterministic 3-step auto-rollback gate. |
 | **`scenario`** | [`skills/scenario/`](./skills/scenario/) | `engineering` | Dual-mode, type-safe fixture and state generator synthesizing TypeScript factory functions from ORM domain models (in-memory mocks and relational DB seeders). |
@@ -1081,7 +1080,37 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - [x] [**`04-corrupt-signal-recovery-and-unlinking-race-guard.md`**](./.scratch/hybrid-watcher/issues/04-corrupt-signal-recovery-and-unlinking-race-guard.md) *(Resolved in `04a8e4f`)*: Corrupt Signal Recovery & Unlinking Race Guard (`[ERR-WATCH-RECOVER-01]`, `[EDGE-WATCH-RACE-01]`).
 - [x] [**`05-unified-spawner-in-process-detached-watcher.md`**](./.scratch/hybrid-watcher/issues/05-unified-spawner-in-process-detached-watcher.md) *(Resolved in `a84d825`)*: Unified Spawner In-Process Detached Watcher Spawning & PID Liveness (`[AUTO-SPAWN-BG-01]`, `[ERR-AUTO-BG-01]`).
 - [x] [**`06-watcher-log-redirection-rotation-and-pid-liveness.md`**](./.scratch/hybrid-watcher/issues/06-watcher-log-redirection-rotation-and-pid-liveness.md) *(Resolved in `72b2b33`)*: Watcher Log Redirection, Rotation & CLI Wrapper Support (`[LOG-REDIRECT-01]`, `[LOG-ROTATE-01]`).
-- [x] [**`07-reactive-advance-and-reconcile-integration-suite.md`**](./.scratch/hybrid-watcher/issues/07-reactive-advance-and-reconcile-integration-suite.md) *(Resolved in `25158ff`)*: Reactive Auto-Advance & Reconcile Integration Suite (`[REAC-SPAWN-01]`, `[GATE-01]`).
+
+---
+
+## Track 59: Spec Delta — Decommissioning implement-spec & Native Swarm Main Flow Optimizations (In Progress 🟡)
+
+- **Living Spec**: [`.scratch/swarm-main-flow-optimization/spec.md`](./.scratch/swarm-main-flow-optimization/spec.md)
+- **Task Graph**: [`.scratch/swarm-main-flow-optimization/task-graph.md`](./.scratch/swarm-main-flow-optimization/task-graph.md) (In Progress 🟡)
+- **Feature Branch**: `feat/swarm-main-flow-optimization`
+- **Evaluation Status**:
+  - Phase 5: Two-Axis Code Review ✅ PASS (`843daf3`)
+  - Phase 6: Semantic Security Audit ✅ PASS (0 Critical, 0 High; 2 Medium advisory, 2 Low advisory)
+  - Phase 7: Pull Request & Sync ✅ Published ([PR #57](https://github.com/satriyabajuhitam/agy-matt/pull/57))
+  - Phase 8: Retrospective ⬜ Pending
+
+### Implementation Progress (15 / 15 Tickets Resolved — 100% DAG Milestone Reached! 🎉)
+- [x] [**`01-prune-implement-spec-and-restore-25-skill-suite.md`**](./.scratch/swarm-main-flow-optimization/issues/01-prune-implement-spec-and-restore-25-skill-suite.md) *(Resolved in `5ff0acb`)*: Decommission implement-spec Skill, Sub-Trigger A1, and Restore Canonical 25-Skill Suite (`[PRUNE-01]`, `[RESTORE-01]`).
+- [x] [**`02-decommissioned-skill-rejection-and-idempotent-cleanup-gate.md`**](./.scratch/swarm-main-flow-optimization/issues/02-decommissioned-skill-rejection-and-idempotent-cleanup-gate.md) *(Resolved in `68a0ff5`)*: Enforce Decommissioned implement-spec Rejection and Idempotent Cleanup Gate in ManifestValidator (`[ERR-DECOM-01]`, `[EDGE-DECOM-01]`).
+- [x] [**`03-worker-model-inheritance-and-override-precedence.md`**](./.scratch/swarm-main-flow-optimization/issues/03-worker-model-inheritance-and-override-precedence.md) *(Resolved in `6b6e581`)*: Standardize Coordinator Model Inheritance and Explicit Override Precedence in implement_spawn (`[MODEL-01]`, `[MODEL-02]`).
+- [x] [**`04-worker-model-validation-and-cli-flag-omission-on-inherit.md`**](./.scratch/swarm-main-flow-optimization/issues/04-worker-model-validation-and-cli-flag-omission-on-inherit.md) *(Resolved in `4975fa5`)*: Validate Worker Model Arguments and Omit --model CLI Flag When Inheriting Coordinator Model (`[ERR-MODEL-01]`, `[EDGE-MODEL-01]`).
+- [x] [**`05-first-attempt-unsandboxed-execution-in-subagent-briefs.md`**](./.scratch/swarm-main-flow-optimization/issues/05-first-attempt-unsandboxed-execution-in-subagent-briefs.md) *(Resolved in `9b590ce`)*: Codify First-Attempt Unsandboxed Execution in Subagent Briefs and Single-Ticket Termination Boundary (`[SANDBOX-01]`, `[TERM-01]`).
+- [x] [**`06-sandbox-guardrail-integrity-gate-and-atomic-command-discipline.md`**](./.scratch/swarm-main-flow-optimization/issues/06-sandbox-guardrail-integrity-gate-and-atomic-command-discipline.md) *(Resolved in `3a42c8c`)*: Implement Sandbox Guardrail Integrity Check and Atomic Unsandboxed Command Discipline (`[ERR-SANDBOX-01]`, `[EDGE-SANDBOX-01]`).
+- [x] [**`07-zero-copy-stage1-on-disk-report-and-pointer-handoff.md`**](./.scratch/swarm-main-flow-optimization/issues/07-zero-copy-stage1-on-disk-report-and-pointer-handoff.md) *(Resolved in `7082c28`)*: Establish Zero-Copy On-Disk Stage 1 Report Persistence and Pointer Handoff in /implement (`[ZCOPY-01]`, `[EDGE-ZCOPY-01]`).
+- [x] [**`08-missing-stage1-report-rejection-and-single-ticket-termination-bounds.md`**](./.scratch/swarm-main-flow-optimization/issues/08-missing-stage1-report-rejection-and-single-ticket-termination-bounds.md) *(Resolved in `c670a02`)*: Enforce Missing Stage 1 Report Rejection and Multi-Ticket Frontier Draining Restriction (`[ERR-ZCOPY-01]`, `[TERM-02]`).
+- [x] [**`09-backward-compatible-seam-ownership-and-must-not-touch-templates.md`**](./.scratch/swarm-main-flow-optimization/issues/09-backward-compatible-seam-ownership-and-must-not-touch-templates.md) *(Resolved in `9c6d1d3`)*: Add Backward-Compatible Seam Ownership and Must Not Touch Declarations to Ticket Templates (`[OWN-01]`, `[SWARM-COMP-01]`).
+- [x] [**`10-ticket-template-must-not-touch-validator-and-single-frontier-default.md`**](./.scratch/swarm-main-flow-optimization/issues/10-ticket-template-must-not-touch-validator-and-single-frontier-default.md) *(Resolved in `4caa3e6`)*: Enforce Must Not Touch Template Validation and Single-Ticket Frontier Default (`[ERR-OWN-01]`, `[EDGE-OWN-01]`).
+- [x] [**`11-stateful-worker-stall-detection-and-activity-refresh.md`**](./.scratch/swarm-main-flow-optimization/issues/11-stateful-worker-stall-detection-and-activity-refresh.md) *(Resolved in `fb8af67`)*: Implement Stateful Worker Stall Detection and Activity Timestamp Refresh in watch_for_signals (`[STALL-01]`, `[STALL-02]`).
+- [x] [**`12-stall-alert-circuit-breaker-and-detached-watcher-forwarding.md`**](./.scratch/swarm-main-flow-optimization/issues/12-stall-alert-circuit-breaker-and-detached-watcher-forwarding.md) *(Resolved in `7be3c62`)*: Enforce 3-Alert Stall Circuit Breaker and Detached Watcher --stall-timeout Forwarding (`[ERR-STALL-01]`, `[EDGE-STALL-01]`).
+- [x] [**`13-native-swarm-lazy-verifier-activation-and-scaling-ratio-runbooks.md`**](./.scratch/swarm-main-flow-optimization/issues/13-native-swarm-lazy-verifier-activation-and-scaling-ratio-runbooks.md) *(Resolved in `02fa4a7`)*: Enforce Native Swarm Lazy Verifier Activation and Scaling Ratio Invariants in Runbooks and Validator (`[ERR-SWARM-COMP-01]`, `[EDGE-SWARM-COMP-01]`).
+- [x] [**`14-worker-tab-frontier-draining-rejection-and-final-ticket-boundary.md`**](./.scratch/swarm-main-flow-optimization/issues/14-worker-tab-frontier-draining-rejection-and-final-ticket-boundary.md) *(Resolved in `38601da`)*: Enforce Worker-Tab Frontier Draining Rejection and Final DAG Ticket Resolution Boundary (`[ERR-TERM-01]`, `[EDGE-TERM-01]`).
+- [x] [**`15-prevent-test-suite-mutating-live-scratch-frontier.md`**](./.scratch/swarm-main-flow-optimization/issues/15-prevent-test-suite-mutating-live-scratch-frontier.md) *(Resolved in `d9c5bab`)*: Prevent Test Suite from Mutating Live .scratch Frontier and Claim State (`[TEST-ISO-02]`, `[ERR-TEST-ISO-02]`).
+
 
 
 

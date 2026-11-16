@@ -317,7 +317,7 @@ The operational rule requiring a single-ticket implementation session (`/impleme
 _Avoid_: Autonomous ticket chaining, unbounded implementation session
 
 **Anti-Frontier-Draining Invariant**:
-The architectural guardrail strictly prohibiting a single-ticket worker session (`/implement`) from autonomously advancing to, claiming, or draining downstream unblocked tickets in a task graph DAG upon finishing its assigned ticket. Frontier draining is exclusively reserved for `/implement-spec`.
+The architectural guardrail strictly prohibiting a single-ticket worker session (`/implement`) from autonomously advancing to, claiming, or draining downstream unblocked tickets in a task graph DAG upon finishing its assigned ticket. Frontier draining is exclusively reserved for `/implement-spawn` and opt-in native `/swarm`.
 _Avoid_: Autonomous frontier draining, coordinator overreach, automatic ticket progression
 
 **In-Progress Frontier Filtering**:

@@ -61,7 +61,7 @@ When delegating tasks to any subagent via `invoke_subagent`, the primary orchest
 </verification_gate>
 
 <strict_guardrails>
-{Core invariants: zero any, no internal mocking, preserve settled architecture, no lazy truncation, Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5. Subagents report stage completion without ticket-level resolution status, Prohibition of Intermediate Commits [PRUNE-01]: subagents report completion via send_message with changes staged or in the working tree without committing to HEAD, and host environment invariant: execute terminal commands with BypassSandbox: true}
+{Core invariants: zero any, no internal mocking, preserve settled architecture, no lazy truncation, Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5. Subagents report stage completion without ticket-level resolution status, Prohibition of Intermediate Commits [PRUNE-01]: subagents report completion via send_message with changes staged or in the working tree without committing to HEAD, and First-Attempt Unsandboxed Execution [SANDBOX-01]: on Linux hosts, pass BypassSandbox: true on the very first run_command call without attempting BypassSandbox: false first, preventing "readonly /etc/*: globs not supported" sandbox configuration failures}
 </strict_guardrails>
 
 <completion_protocol>
@@ -74,21 +74,21 @@ When delegating tasks to any subagent via `invoke_subagent`, the primary orchest
 2. `<context_pointers>`: High-signal pointers (`file.ts#L10-L50`) identifying relevant files without pasting file bodies.
 3. `<architectural_seam>`: The highest public boundary or seam where behavior is observed and verified.
 4. `<verification_gate>`: Deterministic shell command (`npm test`, `tsc --noEmit`, `./scripts/verify-plugin-integrity.sh`) providing indisputable proof.
-5. `<strict_guardrails>`: Mandatory engineering constraints (e.g. zero `any`, ban on mocking internals, anti-truncation, Ticket Mutation Prohibition: NEVER edit ticket files in `.scratch/` or set `Status: resolved`, subagents report stage completion without ticket-level resolution status, Prohibition of Intermediate Commits [PRUNE-01] without committing to HEAD, and host sandbox incompatibility: execute bash commands with `BypassSandbox: true`).
+5. `<strict_guardrails>`: Mandatory engineering constraints (e.g. zero `any`, ban on mocking internals, anti-truncation, Ticket Mutation Prohibition: NEVER edit ticket files in `.scratch/` or set `Status: resolved`, subagents report stage completion without ticket-level resolution status, Prohibition of Intermediate Commits [PRUNE-01] without committing to HEAD, and First-Attempt Unsandboxed Execution [SANDBOX-01]: execute bash commands with `BypassSandbox: true` on the very first `run_command` call on Linux hosts without attempting `BypassSandbox: false` first to eliminate `readonly /etc/*: globs not supported` sandbox retry turns).
 6. `<completion_protocol>`: Precise handover format for `send_message` so the parent orchestrator can reactively integrate without ambiguity.
 
 ---
 
 ## 4. Swarm Orchestration & Concurrency Lifecycle
 
-1. **Sequential Dependency Draining & Concurrency Management**: Under `/implement-spec` ([ADR 0036](../docs/adr/0036-guarded-autonomous-pipeline.md)), tickets on the active DAG frontier are processed via **Sequential Dependency Draining** directly on the **integration branch HEAD**. Speculative parallel worktree allocations and multi-tab worker pools are retired to eliminate git merge conflicts and file contention.
+1. **Multi-Ticket DAG Orchestration & Concurrency Management**: Under Command Center orchestration (`/implement-spawn` or opt-in native `/swarm`), tickets on the active DAG frontier are dispatched via isolated worker tabs or conflict-free parallel seams. Speculative cross-conversation ConnectRPC signaling is retired in favor of filesystem watchers and native messaging.
 2. **Reactive Wakeup Invariant**: Do NOT poll `manage_subagents` in a loop. Antigravity automatically notifies and wakes the parent orchestrator when a subagent sends a message or completes.
 3. **Double-Verification Gate & HEAD Commit**:
    - When an implementer subagent reports `BUILDER_GREEN` or stage completion via `send_message`, verify the slice via the Double-Verification Gate (`tsc --noEmit` and targeted test commands with anti-tautology scenario tags).
    - Once verified with clean exit code 0, commit changes to the integration branch HEAD and resolve the ticket via `scripts/resolve-ticket.sh`.
 4. **Frontier Recalculation ([TERM-02])**:
-   - Once resolved and committed, update the task graph DAG. Tickets whose prerequisites are now met enter the active **Frontier** and are sequentially drained directly on HEAD.
-   - **Sub-Trigger A1 Exclusivity**: Autonomous frontier recalculation and multi-ticket worker dispatch is exclusively permitted under `/implement-spec` (Sub-Trigger A1). In single-ticket execution under `/implement` (Sub-Trigger A2), frontier recalculation and autonomous dispatch of downstream tickets is strictly barred; execution must terminate immediately upon resolving the assigned ticket ([TERM-01], [TERM-02]).
+   - Once resolved and committed, update the task graph DAG. Tickets whose prerequisites are now met enter the active **Frontier** for Command Center dispatch.
+   - **Multi-Ticket Orchestration Exclusivity**: Autonomous frontier recalculation and multi-ticket worker dispatch is exclusively reserved for `/implement-spawn` and opt-in native `/swarm`. In single-ticket execution under `/implement` (Sub-Trigger A2), frontier recalculation and autonomous dispatch of downstream tickets is strictly barred; execution must terminate immediately upon resolving the assigned ticket ([TERM-01], [TERM-02]).
 5. **Clean Teardown**: Upon completing the entire flow, prune temporary branches using `scripts/prune-worktrees.sh`.
 6. **Single-Ticket Micro-Swarm Lifecycle**:
    - In Sub-Trigger A2 (`Workspace: "inherit"`), execution is serial (Stage 1 Builder followed by Stage 2 Active Improvement Worker).

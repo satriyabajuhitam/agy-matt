@@ -14,10 +14,6 @@
         "owner": "implement"
       },
       {
-        "prompt": "Orchestrate multi-ticket implementation across parallel Git worktree swarm",
-        "owner": "implement-spec"
-      },
-      {
         "prompt": "Deconstruct technical specification into DAG of tracer-bullet tickets",
         "owner": "to-tickets"
       }

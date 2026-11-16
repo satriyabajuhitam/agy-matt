@@ -6,6 +6,7 @@ Zero third-party dependencies; uses Python standard library unittest.
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -371,24 +372,12 @@ class TestFrontmatterValidator(unittest.TestCase):
 
     def test_skills_harmonized_slicing_content(self):
         to_tickets = REPO_ROOT / "skills" / "to-tickets" / "SKILL.md"
-        worktree_swarm = REPO_ROOT / "skills" / "implement-spec" / "references" / "WORKTREE-SWARM.md"
-        implement_spec = REPO_ROOT / "skills" / "implement-spec" / "SKILL.md"
 
         if to_tickets.exists():
             content = to_tickets.read_text(encoding="utf-8")
             self.assertIn("Foundation-First Slicing", content)
             self.assertIn("Ticket 01 (Foundation Horizontal)", content)
             self.assertNotIn("Never cut horizontally", content)
-
-        if worktree_swarm.exists():
-            content = worktree_swarm.read_text(encoding="utf-8")
-            self.assertIn("Foundation-First Slicing", content)
-            self.assertIn("Ticket 01: Foundation Horizontal", content)
-
-        if implement_spec.exists():
-            content = implement_spec.read_text(encoding="utf-8")
-            self.assertIn("Foundation-First Slicing", content)
-            self.assertIn("Unified Slicing Protocol", content)
 
 
 class TestManifestValidator(unittest.TestCase):
@@ -2839,7 +2828,7 @@ class TestModularSubagentOrchestrationRules(unittest.TestCase):
         # Check self-contained trigger content preservation
         trigger_a_text = (orch_dir / "trigger-a-spec-and-implementation.md").read_text(encoding="utf-8")
         self.assertIn("Trigger A", trigger_a_text)
-        self.assertIn("Sub-Trigger A1", trigger_a_text)
+        self.assertNotIn("Sub-Trigger A1", trigger_a_text)
         self.assertIn("Sub-Trigger A2", trigger_a_text)
         self.assertIn("Sub-Trigger A3", trigger_a_text)
         self.assertIn("Sub-Trigger A4", trigger_a_text)
@@ -3343,6 +3332,687 @@ class TestManifestValidatorPolyglotRuleInclusionAndSizeCeiling(unittest.TestCase
             _, errors = self.validator.validate_rules(rules_dir)
             not_included = [e for e in errors if e.category == "RULE_NOT_INCLUDED"]
             self.assertTrue(len(not_included) >= 1, f"Expected RULE_NOT_INCLUDED when directive has wrong label, got: {errors}")
+
+
+class TestManifestDecommissionImplementSpec(unittest.TestCase):
+    """
+    Tests for Ticket 01: [PRUNE] Decommission implement-spec Skill, Sub-Trigger A1,
+    and Restore Canonical 25-Skill Suite.
+    Covers [DECOM-01], [DECOM-02], [ERR-DECOM-01], [EDGE-DECOM-01].
+    """
+
+    def setUp(self) -> None:
+        self.validator = ManifestValidator()
+
+    def test_manifest_decom_01_canonical_25_skills_and_zero_implement_spec(self) -> None:
+        """[DECOM-01] plugin.json declares 25 canonical skills with zero implement-spec artifacts and updated DAG routing."""
+        manifest_path = REPO_ROOT / "plugin.json"
+        skills_dir = REPO_ROOT / "skills"
+        evals_dir = REPO_ROOT / "evals" / "cases"
+
+        manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        skills_list = manifest_data.get("skills", [])
+        suggested_prompts = manifest_data.get("suggestedPrompts", [])
+
+        self.assertEqual(len(skills_list), 25, f"plugin.json must declare exactly 25 skills, got {len(skills_list)}")
+        self.assertFalse(
+            any("implement-spec" in entry for entry in skills_list),
+            "plugin.json 'skills' must have zero entries for implement-spec",
+        )
+        self.assertFalse(
+            any("/implement-spec" in prompt for prompt in suggested_prompts),
+            "plugin.json 'suggestedPrompts' must have zero entries for /implement-spec",
+        )
+
+        self.assertFalse((skills_dir / "implement-spec").exists(), "skills/implement-spec/ directory must not exist")
+        self.assertFalse(
+            (evals_dir / "implement-spec.json").exists(),
+            "evals/cases/implement-spec.json must not exist",
+        )
+
+        ask_matt = (skills_dir / "ask-matt" / "SKILL.md").read_text(encoding="utf-8")
+        to_tickets = (skills_dir / "to-tickets" / "SKILL.md").read_text(encoding="utf-8")
+
+        self.assertNotIn("/implement-spec", ask_matt, "skills/ask-matt/SKILL.md must not route to /implement-spec")
+        self.assertIn("/implement-spawn", ask_matt, "skills/ask-matt/SKILL.md must route multi-ticket DAG to /implement-spawn")
+        self.assertIn("/swarm", ask_matt, "skills/ask-matt/SKILL.md must mention opt-in native /swarm")
+
+        self.assertNotIn("/implement-spec", to_tickets, "skills/to-tickets/SKILL.md must not route to /implement-spec")
+        self.assertIn("/implement-spawn", to_tickets, "skills/to-tickets/SKILL.md must route multi-ticket DAG to /implement-spawn")
+        self.assertIn("/swarm", to_tickets, "skills/to-tickets/SKILL.md must mention opt-in native /swarm")
+
+        manifest_errors = self.validator.validate_manifest(manifest_path, skills_dir)
+        self.assertEqual(manifest_errors, [], f"Expected 0 manifest errors, got: {manifest_errors}")
+
+    def test_manifest_decom_02_rule_budget_and_routing_evaluation(self) -> None:
+        """[DECOM-02] Sub-Trigger A1 excised from rules, AGENTS.md strictly below MAX_EXPANDED_RULE_BYTES, routing loads 25 skills."""
+        from scripts.internal import verify_routing
+
+        trigger_a = (REPO_ROOT / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md").read_text(encoding="utf-8")
+        agents_rule = (REPO_ROOT / "rules" / "AGENTS.md").read_text(encoding="utf-8")
+        subagent_rule = (REPO_ROOT / "rules" / "subagent-orchestration.md").read_text(encoding="utf-8")
+
+        self.assertNotIn("Sub-Trigger A1", trigger_a, "Sub-Trigger A1 must be excised from trigger-a-spec-and-implementation.md")
+        self.assertNotIn("/implement-spec", trigger_a, "/implement-spec must be excised from trigger-a-spec-and-implementation.md")
+        self.assertNotIn("Sub-Trigger A1", agents_rule, "Sub-Trigger A1 must not appear in rules/AGENTS.md")
+        self.assertNotIn("Sub-Trigger A1", subagent_rule, "Sub-Trigger A1 must be excised from rules/subagent-orchestration.md")
+        self.assertNotIn("/implement-spec", subagent_rule, "/implement-spec must be excised from rules/subagent-orchestration.md")
+
+        expanded_bytes, size_errors = self.validator.validate_rule_size_limit(REPO_ROOT / "rules")
+        self.assertEqual(size_errors, [], f"Rule size limit check failed: {size_errors}")
+        self.assertLess(
+            expanded_bytes,
+            self.validator.MAX_EXPANDED_RULE_BYTES,
+            f"Expanded rules/AGENTS.md ({expanded_bytes} bytes) must be strictly below {self.validator.MAX_EXPANDED_RULE_BYTES}",
+        )
+        self.assertLess(
+            expanded_bytes,
+            19628,
+            f"Expanded rules/AGENTS.md ({expanded_bytes} bytes) must reclaim headroom below the 19,628-byte baseline",
+        )
+
+        success, summary = verify_routing.run_routing_evaluation(
+            skills_dir=REPO_ROOT / "skills",
+            evals_dir=REPO_ROOT / "evals" / "cases",
+            min_accuracy=0.95,
+        )
+        self.assertTrue(success, f"Routing evaluation failed:\n{summary}")
+        self.assertIn("Loaded 25 skills", summary)
+        self.assertIn("Loaded 25 evaluation case files", summary)
+        self.assertIn("Errors: 0", summary)
+
+    def test_manifest_err_decom_01_rejects_stale_implement_spec_and_sub_trigger_a1(self) -> None:
+        """[ERR-DECOM-01] ManifestValidator detects reintroduced implement-spec in plugin.json, disk orphan, or Sub-Trigger A1 in rules."""
+        import shutil
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            for subdir in ("skills", "agents", "rules", "evals"):
+                shutil.copytree(REPO_ROOT / subdir, tmp_root / subdir)
+            for root_file in ("plugin.json", "hooks.json", "icon.png"):
+                shutil.copy2(REPO_ROOT / root_file, tmp_root / root_file)
+
+            # Case 1: Reintroduced ./skills/implement-spec and /implement-spec prompt in plugin.json
+            manifest_path = tmp_root / "plugin.json"
+            manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if "./skills/implement-spec" not in manifest_data["skills"]:
+                manifest_data["skills"].append("./skills/implement-spec")
+            manifest_data["suggestedPrompts"].append("Run (/implement-spec) to drain spec")
+            manifest_path.write_text(json.dumps(manifest_data, indent=2), encoding="utf-8")
+
+            m_errors = self.validator.validate_manifest(manifest_path, tmp_root / "skills")
+            self.assertTrue(
+                any(e.file_path == manifest_path and "implement-spec" in e.message for e in m_errors),
+                f"validate_manifest must emit ValidationError pointing to plugin.json when implement-spec is listed, got: {m_errors}",
+            )
+            _, decom_errors_manifest = self.validator.validate_decommissioned_implement_spec(tmp_root)
+            self.assertTrue(
+                any(
+                    e.file_path == manifest_path and "Skills manifest entry" in e.message
+                    for e in decom_errors_manifest
+                ),
+                f"validate_decommissioned_implement_spec must catch implement-spec in skills list, got: {decom_errors_manifest}",
+            )
+            self.assertTrue(
+                any(
+                    e.file_path == manifest_path and "Suggested prompt" in e.message
+                    for e in decom_errors_manifest
+                ),
+                f"validate_decommissioned_implement_spec must catch /implement-spec in suggestedPrompts, got: {decom_errors_manifest}",
+            )
+
+            # Case 2: Orphan skills/implement-spec/ directory and orphan evals/cases/implement-spec.json
+            manifest_data["skills"] = [s for s in manifest_data["skills"] if "implement-spec" not in s]
+            manifest_data["suggestedPrompts"] = [p for p in manifest_data["suggestedPrompts"] if "/implement-spec" not in p]
+            manifest_path.write_text(json.dumps(manifest_data, indent=2), encoding="utf-8")
+            orphan_dir = tmp_root / "skills" / "implement-spec"
+            orphan_dir.mkdir(parents=True, exist_ok=True)
+            (orphan_dir / "SKILL.md").write_text("---\nname: implement-spec\ndescription: Legacy\n---\n", encoding="utf-8")
+            orphan_eval = tmp_root / "evals" / "cases" / "implement-spec.json"
+            orphan_eval.write_text('{"skill": "implement-spec", "cases": []}\n', encoding="utf-8")
+
+            m_disk_errors = self.validator.validate_manifest(manifest_path, tmp_root / "skills")
+            self.assertTrue(
+                any(orphan_dir in (e.file_path, e.file_path.parent) and e.category == "DECOMMISSIONED_SKILL_ORPHAN" for e in m_disk_errors),
+                f"validate_manifest must emit DECOMMISSIONED_SKILL_ORPHAN for orphan skills/implement-spec/, got: {m_disk_errors}",
+            )
+            self.assertFalse(
+                any("implement-spec" in e.message and e.category == "MANIFEST_MISSING_SKILL" for e in m_disk_errors),
+                f"validate_manifest must not emit false-positive MANIFEST_MISSING_SKILL for decommissioned orphan, got: {m_disk_errors}",
+            )
+
+            _, decom_errors_disk = self.validator.validate_decommissioned_implement_spec(tmp_root)
+            self.assertTrue(
+                any(orphan_dir in (e.file_path, e.file_path.parent) and "implement-spec" in e.message for e in decom_errors_disk),
+                f"validate_decommissioned_implement_spec must pinpoint orphan skills/implement-spec/, got: {decom_errors_disk}",
+            )
+            self.assertTrue(
+                any(e.file_path == orphan_eval and e.category == "DECOMMISSIONED_EVAL_ORPHAN" for e in decom_errors_disk),
+                f"validate_decommissioned_implement_spec must pinpoint orphan evals/cases/implement-spec.json, got: {decom_errors_disk}",
+            )
+
+            # Case 3: Stale Sub-Trigger A1 reference in trigger-a and rules/AGENTS.md, plus stale refs in arbitrary skill & eval case
+            shutil.rmtree(orphan_dir)
+            orphan_eval.unlink()
+            trigger_a_path = tmp_root / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md"
+            trigger_a_path.write_text(
+                trigger_a_path.read_text(encoding="utf-8") + "\n#### Sub-Trigger A1: Stale Legacy\n",
+                encoding="utf-8",
+            )
+            agents_rule_path = tmp_root / "rules" / "AGENTS.md"
+            agents_rule_path.write_text(
+                agents_rule_path.read_text(encoding="utf-8") + "\n- Sub-Trigger A1 legacy pointer\n",
+                encoding="utf-8",
+            )
+            retro_skill_path = tmp_root / "skills" / "retro" / "SKILL.md"
+            retro_skill_path.write_text(
+                retro_skill_path.read_text(encoding="utf-8") + "\nUse `/implement-spec` to drain.\n",
+                encoding="utf-8",
+            )
+            implement_eval_path = tmp_root / "evals" / "cases" / "implement.json"
+            implement_eval_path.write_text(
+                implement_eval_path.read_text(encoding="utf-8").replace('"implement"', '"implement-spec"', 1),
+                encoding="utf-8",
+            )
+            _, decom_errors_rule = self.validator.validate_decommissioned_implement_spec(tmp_root)
+            self.assertTrue(
+                any(e.file_path == trigger_a_path and "Sub-Trigger A1" in e.message for e in decom_errors_rule),
+                f"validate_decommissioned_implement_spec must pinpoint trigger-a rule path, got: {decom_errors_rule}",
+            )
+            self.assertTrue(
+                any(e.file_path == agents_rule_path and "Sub-Trigger A1" in e.message for e in decom_errors_rule),
+                f"validate_decommissioned_implement_spec must pinpoint rules/AGENTS.md, got: {decom_errors_rule}",
+            )
+            self.assertTrue(
+                any(e.file_path == retro_skill_path and "/implement-spec" in e.message for e in decom_errors_rule),
+                f"validate_decommissioned_implement_spec must pinpoint arbitrary skill file, got: {decom_errors_rule}",
+            )
+            self.assertTrue(
+                any(e.file_path == implement_eval_path and "implement-spec" in e.message for e in decom_errors_rule),
+                f"validate_decommissioned_implement_spec must pinpoint eval case JSON, got: {decom_errors_rule}",
+            )
+
+            # Case 4: run_integrity_check returns exit code 1 when stale Sub-Trigger A1 is present
+            exit_code = run_integrity_check(tmp_root, verbose=False, no_color=True, check_collisions=False)
+            self.assertEqual(exit_code, 1, "run_integrity_check must exit 1 on stale Sub-Trigger A1 reference")
+
+    def test_manifest_edge_decom_01_idempotent_when_implement_spec_absent(self) -> None:
+        """[EDGE-DECOM-01] Repeated verification passes with exit code 0 when implement-spec artifacts are absent."""
+        script = REPO_ROOT / "scripts" / "verify-plugin-integrity.sh"
+        for run_idx in range(2):
+            proc = subprocess.run(
+                [str(script)],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"Run {run_idx + 1} of verify-plugin-integrity.sh failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+            )
+            self.assertNotIn("FileNotFoundError", proc.stderr)
+            self.assertIn("25 skills", proc.stdout)
+
+
+class TestSandboxGuardrailIntegrityValidator(unittest.TestCase):
+    """
+    Test suite for Ticket 06: Sandbox Guardrail Integrity Check and Atomic Unsandboxed Command Discipline.
+    Verifies scenarios [ERR-SANDBOX-01] and [EDGE-SANDBOX-01].
+    """
+
+    def setUp(self) -> None:
+        self.validator = ManifestValidator()
+
+    def test_sandbox_01_live_repo_invariants_pass(self) -> None:
+        """[SANDBOX-01] Validates that live repository satisfies orchestration sandbox and atomic command invariants."""
+        scanned, errors = self.validator.validate_orchestration_invariants(REPO_ROOT)
+        self.assertEqual(scanned, 3, f"Expected 3 orchestration files scanned, got {scanned}")
+        self.assertEqual(errors, [], f"Expected 0 errors on live repo, got: {[e.format(REPO_ROOT) for e in errors]}")
+
+    def test_sandbox_err_01_flags_missing_first_attempt_bypass_sandbox(self) -> None:
+        """[ERR-SANDBOX-01] ManifestValidator flags omission of First-Attempt BypassSandbox: true directive."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / "skills" / "implement").mkdir(parents=True, exist_ok=True)
+            (tmp_root / "skills" / "to-spec").mkdir(parents=True, exist_ok=True)
+            (tmp_root / "rules" / "orchestration").mkdir(parents=True, exist_ok=True)
+
+            shutil.copy2(REPO_ROOT / "skills" / "implement" / "SKILL.md", tmp_root / "skills" / "implement" / "SKILL.md")
+            shutil.copy2(REPO_ROOT / "skills" / "to-spec" / "SKILL.md", tmp_root / "skills" / "to-spec" / "SKILL.md")
+            shutil.copy2(
+                REPO_ROOT / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md",
+                tmp_root / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md",
+            )
+
+            target_rel_paths = [
+                Path("skills/implement/SKILL.md"),
+                Path("skills/to-spec/SKILL.md"),
+                Path("rules/orchestration/trigger-a-spec-and-implementation.md"),
+            ]
+
+            for rel_path in target_rel_paths:
+                file_path = tmp_root / rel_path
+                orig_text = file_path.read_text(encoding="utf-8")
+                corrupted = re.sub(r"BypassSandbox:\s*true", "BypassSandbox: false", orig_text)
+                corrupted = re.sub(r"\[SANDBOX-01\]", "", corrupted)
+                file_path.write_text(corrupted, encoding="utf-8")
+
+                scanned, errors = self.validator.validate_orchestration_invariants(tmp_root)
+                self.assertEqual(scanned, 3)
+                self.assertTrue(
+                    any(e.file_path == file_path and "BypassSandbox: true" in e.message for e in errors),
+                    f"Expected validation error on {rel_path} for missing BypassSandbox: true, got: {[e.message for e in errors]}",
+                )
+
+                file_path.write_text(orig_text, encoding="utf-8")
+
+    def test_sandbox_edge_01_flags_missing_atomic_unsandboxed_command_discipline(self) -> None:
+        """[EDGE-SANDBOX-01] ManifestValidator flags omission of atomic command discipline without wrapper chaining."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / "skills" / "implement").mkdir(parents=True, exist_ok=True)
+            (tmp_root / "skills" / "to-spec").mkdir(parents=True, exist_ok=True)
+            (tmp_root / "rules" / "orchestration").mkdir(parents=True, exist_ok=True)
+
+            shutil.copy2(REPO_ROOT / "skills" / "implement" / "SKILL.md", tmp_root / "skills" / "implement" / "SKILL.md")
+            shutil.copy2(REPO_ROOT / "skills" / "to-spec" / "SKILL.md", tmp_root / "skills" / "to-spec" / "SKILL.md")
+            shutil.copy2(
+                REPO_ROOT / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md",
+                tmp_root / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md",
+            )
+
+            target_rel_paths = [
+                Path("skills/implement/SKILL.md"),
+                Path("skills/to-spec/SKILL.md"),
+                Path("rules/orchestration/trigger-a-spec-and-implementation.md"),
+            ]
+
+            for rel_path in target_rel_paths:
+                file_path = tmp_root / rel_path
+                orig_text = file_path.read_text(encoding="utf-8")
+                corrupted = re.sub(r"\[EDGE-SANDBOX-01\]", "", orig_text)
+                corrupted = re.sub(r"atomic\s+commands?", "arbitrary commands", corrupted, flags=re.IGNORECASE)
+                corrupted = re.sub(r"without\s+wrapping.*?(?:env|sudo|eval)", "", corrupted, flags=re.IGNORECASE)
+                file_path.write_text(corrupted, encoding="utf-8")
+
+                scanned, errors = self.validator.validate_orchestration_invariants(tmp_root)
+                self.assertTrue(
+                    any(e.file_path == file_path and ("atomic" in e.message.lower() or "EDGE-SANDBOX-01" in e.message) for e in errors),
+                    f"Expected validation error on {rel_path} for missing atomic command discipline, got: {[e.message for e in errors]}",
+                )
+
+                file_path.write_text(orig_text, encoding="utf-8")
+
+    def test_sandbox_edge_01_atomic_command_line_discipline_helper(self) -> None:
+        """[EDGE-SANDBOX-01] Validates atomic CommandLine string discipline rejecting shell wrappers and pipelines."""
+        valid_commands = [
+            "./scripts/verify-spec.sh --validate .scratch/test/spec.md --strict",
+            "python3 -m unittest tests/test_verify_integrity.py -k 'sandbox' -v",
+            "git status --porcelain",
+            "git branch --show-current",
+        ]
+        for cmd in valid_commands:
+            is_valid, reasons = self.validator.validate_atomic_command_discipline(cmd)
+            self.assertTrue(is_valid, f"Command '{cmd}' should be valid, got violations: {reasons}")
+            self.assertEqual(reasons, [])
+
+        invalid_commands = [
+            ("sudo ./scripts/verify-spec.sh", "sudo"),
+            ("env VAR=1 python3 -m unittest", "env"),
+            ("eval $(./generate.sh)", "eval"),
+            ("./scripts/verify.sh | grep error", "multi-stage shell pipeline"),
+            ("python3 test.py && git status", "chained command execution"),
+        ]
+        for cmd, expected_trigger in invalid_commands:
+            is_valid, reasons = self.validator.validate_atomic_command_discipline(cmd)
+            self.assertFalse(is_valid, f"Command '{cmd}' must be flagged as non-atomic")
+            self.assertTrue(
+                any(expected_trigger.lower() in r.lower() for r in reasons),
+                f"Expected '{expected_trigger}' in reasons for '{cmd}', got: {reasons}",
+            )
+
+
+class TestTicketTemplatesAndMustNotTouchIntegrity(unittest.TestCase):
+    """
+    Test suite for Ticket 10: Enforce Must Not Touch Template Validation and Single-Ticket Frontier Default.
+    Verifies scenarios [ERR-OWN-01] and [EDGE-OWN-01].
+    """
+    __qualname__ = "TestTicketTemplatesAndMustNotTouchIntegrity [ticket_templates or must_not_touch]"
+
+    def setUp(self) -> None:
+        self.validator = ManifestValidator()
+        self.resources_dir = REPO_ROOT / "skills" / "to-tickets" / "resources"
+
+    def test_validate_ticket_templates_real_repo(self) -> None:
+        """Validates that real repo ticket templates contain all required metadata keys including Must Not Touch."""
+        count, errors = self.validator.validate_ticket_templates(self.resources_dir)
+        self.assertEqual(count, 2, "Must scan exactly 2 ticket templates")
+        self.assertEqual(errors, [], f"Expected 0 errors on real repo ticket templates, got: {[e.format(REPO_ROOT) for e in errors]}")
+
+    def test_validate_ticket_templates_missing_must_not_touch(self) -> None:
+        """ManifestValidator flags omission of **Must Not Touch:** key from ticket templates."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            template_without_mnt = (
+                "# Ticket\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** None\n"
+                "**Context:** spec.md#L1-L10\n"
+                "**Seam:** seam.py#symbol\n"
+                "**Verification:** test.py\n"
+                "**Guardrails:** none\n"
+            )
+            (tmp_path / "ticket-template-local.md").write_text(template_without_mnt, encoding="utf-8")
+            (tmp_path / "ticket-template-github.md").write_text(template_without_mnt, encoding="utf-8")
+            count, errors = self.validator.validate_ticket_templates(tmp_path)
+            self.assertEqual(count, 2)
+            self.assertTrue(
+                any(e.category == "TEMPLATE_MISSING_METADATA" and "Must Not Touch" in e.message for e in errors),
+                f"Expected TEMPLATE_MISSING_METADATA error mentioning Must Not Touch, got: {[e.message for e in errors]}",
+            )
+
+    def test_validate_ticket_templates_unbolded_must_not_touch(self) -> None:
+        """ManifestValidator flags unbolded Must Not Touch: key in ticket templates."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            template_unbolded = (
+                "# Ticket\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** None\n"
+                "**Context:** spec.md#L1-L10\n"
+                "**Seam:** seam.py#symbol\n"
+                "Must Not Touch: sibling.py\n"
+                "**Verification:** test.py\n"
+                "**Guardrails:** none\n"
+            )
+            (tmp_path / "ticket-template-local.md").write_text(template_unbolded, encoding="utf-8")
+            (tmp_path / "ticket-template-github.md").write_text(template_unbolded, encoding="utf-8")
+            count, errors = self.validator.validate_ticket_templates(tmp_path)
+            self.assertEqual(count, 2)
+            self.assertTrue(
+                any(e.category == "TEMPLATE_MISSING_METADATA" and "unbolded" in e.message and "Must Not Touch" in e.message for e in errors),
+                f"Expected unbolded metadata error for Must Not Touch, got: {[e.message for e in errors]}",
+            )
+
+    def test_validate_ticket_templates_misplaced_colon_must_not_touch(self) -> None:
+        """ManifestValidator flags misplaced colon in **Must Not Touch**: metadata key."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            template_misplaced = (
+                "# Ticket\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** None\n"
+                "**Context:** spec.md#L1-L10\n"
+                "**Seam:** seam.py#symbol\n"
+                "**Must Not Touch**: sibling.py\n"
+                "**Verification:** test.py\n"
+                "**Guardrails:** none\n"
+            )
+            (tmp_path / "ticket-template-local.md").write_text(template_misplaced, encoding="utf-8")
+            (tmp_path / "ticket-template-github.md").write_text(template_misplaced, encoding="utf-8")
+            count, errors = self.validator.validate_ticket_templates(tmp_path)
+            self.assertEqual(count, 2)
+            self.assertTrue(
+                any(e.category == "TEMPLATE_MISSING_METADATA" and "misplaced colon" in e.message and "Must Not Touch" in e.message for e in errors),
+                f"Expected misplaced colon error for Must Not Touch, got: {[e.message for e in errors]}",
+            )
+
+    def test_must_not_touch_edge_01_single_frontier_default_none(self) -> None:
+        """
+        [EDGE-OWN-01] Sole unblocked ticket on DAG frontier without Must Not Touch defaults to
+        'None (sole active frontier ticket — restrict edits strictly to declared Seam and its corresponding test file)'
+        and pre-flight ingestion clears without requiring non-existent sibling file paths.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ticket_path = Path(tmpdir) / "01-ticket.md"
+            ticket_path.write_text(
+                "# 01: Single Frontier Ticket\n\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** None\n"
+                "**Context:** spec.md#L1-L10\n"
+                "**Seam:** scripts/seam.py#symbol\n"
+                "**Verification:** python3 -m unittest test_seam.py\n"
+                "**Guardrails:** zero any\n",
+                encoding="utf-8",
+            )
+            meta = self.validator.extract_ticket_metadata(ticket_path)
+            self.assertIn("Must Not Touch", meta)
+            self.assertEqual(
+                meta["Must Not Touch"],
+                "None (sole active frontier ticket — restrict edits strictly to declared Seam and its corresponding test file)",
+            )
+
+    def test_must_not_touch_err_01_boundary_violation_diagnostic_and_revert(self) -> None:
+        """
+        [ERR-OWN-01] Background worker modifying Must Not Touch sibling frontier files is rejected
+        with a boundary ownership violation diagnostic, and the modification is reverted.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = Path(tmpdir)
+            # Initialize dummy git repo to test physical file revert
+            subprocess.run(["git", "init"], cwd=str(repo_dir), check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo_dir), check=True)
+            subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(repo_dir), check=True)
+
+            seam_file = repo_dir / "owned_seam.py"
+            sibling_file = repo_dir / "sibling_frontier.py"
+            test_file = repo_dir / "test_owned_seam.py"
+
+            seam_file.write_text("def owned_symbol(): pass\n", encoding="utf-8")
+            sibling_file.write_text("def sibling_symbol(): pass\n", encoding="utf-8")
+            test_file.write_text("def test_owned(): pass\n", encoding="utf-8")
+
+            subprocess.run(["git", "add", "."], cwd=str(repo_dir), check=True)
+            subprocess.run(["git", "commit", "-m", "initial commit"], cwd=str(repo_dir), check=True, capture_output=True)
+
+            # Worker modifies both owned seam and prohibited sibling file
+            seam_file.write_text("def owned_symbol(): return True\n", encoding="utf-8")
+            sibling_file.write_text("def sibling_symbol(): return 'UNAUTHORIZED MODIFICATION'\n", encoding="utf-8")
+
+            porcelain_status = subprocess.run(
+                ["git", "status", "--porcelain"], cwd=str(repo_dir), check=True, capture_output=True, text=True
+            ).stdout
+
+            # Boundary ownership validation without revert
+            is_valid, violations, diagnostic = self.validator.check_boundary_ownership_violations(
+                modified_files=porcelain_status,
+                must_not_touch="sibling_frontier.py",
+                revert=False,
+                repo_root=repo_dir,
+            )
+            self.assertFalse(is_valid, "Must detect boundary ownership violation on sibling file modification")
+            self.assertIn("sibling_frontier.py", violations)
+            self.assertIn("BOUNDARY_OWNERSHIP_VIOLATION", diagnostic)
+            self.assertIn("[ERR-OWN-01]", diagnostic)
+            self.assertIn("sibling_frontier.py", diagnostic)
+
+            # Revert is False: file is still modified
+            self.assertIn("UNAUTHORIZED", sibling_file.read_text(encoding="utf-8"))
+
+            # Boundary ownership validation with revert=True
+            is_valid, violations, diagnostic = self.validator.check_boundary_ownership_violations(
+                modified_files=porcelain_status,
+                must_not_touch="sibling_frontier.py",
+                revert=True,
+                repo_root=repo_dir,
+            )
+            self.assertFalse(is_valid)
+            # Revert is True: unauthorized modification to sibling file was reverted back to initial commit!
+            self.assertEqual(sibling_file.read_text(encoding="utf-8"), "def sibling_symbol(): pass\n")
+            # Owned seam modification remains intact
+            self.assertEqual(seam_file.read_text(encoding="utf-8"), "def owned_symbol(): return True\n")
+
+    def test_must_not_touch_err_01_no_violation_when_modifying_only_owned_seam(self) -> None:
+        """[ERR-OWN-01] No boundary violation when worker modifies only owned seam and corresponding test."""
+        modified_files = ["owned_seam.py", "tests/test_owned_seam.py"]
+        must_not_touch = "scripts/sibling_worker.py, rules/other_seam.md"
+        is_valid, violations, diagnostic = self.validator.check_boundary_ownership_violations(
+            modified_files=modified_files,
+            must_not_touch=must_not_touch,
+        )
+        self.assertTrue(is_valid, "Should be valid when no files in Must Not Touch are modified")
+        self.assertEqual(violations, [])
+        self.assertEqual(diagnostic, "")
+
+    def test_must_not_touch_edge_01_no_violation_on_single_ticket_frontier(self) -> None:
+        """[EDGE-OWN-01] When Must Not Touch is None, arbitrary owned edits do not trigger boundary violation."""
+        modified_files = ["scripts/seam.py", "tests/test_seam.py"]
+        must_not_touch = "None (sole active frontier ticket — restrict edits strictly to declared Seam and its corresponding test file)"
+        is_valid, violations, diagnostic = self.validator.check_boundary_ownership_violations(
+            modified_files=modified_files,
+            must_not_touch=must_not_touch,
+        )
+        self.assertTrue(is_valid)
+        self.assertEqual(violations, [])
+        self.assertEqual(diagnostic, "")
+
+    def test_must_not_touch_err_01_no_false_positive_on_suffix_or_sibling_hierarchy(self) -> None:
+        """
+        [ERR-OWN-01] Relative modified paths sharing a suffix with longer prohibited sibling paths
+        (e.g. utils.py vs other/dir/utils.py, bar/foo.py vs other/bar/foo.py) must NOT falsely match,
+        while directory-level prohibitions still block files inside the prohibited directory.
+        """
+        is_valid, violations, diagnostic = self.validator.check_boundary_ownership_violations(
+            modified_files=["utils.py", "bar/foo.py", "other/bar/foo.py"],
+            must_not_touch="other/dir/utils.py, other/bar/foo.py",
+        )
+        self.assertFalse(is_valid, "Exact match 'other/bar/foo.py' must still be flagged")
+        self.assertEqual(violations, ["other/bar/foo.py"])
+        self.assertNotIn("utils.py", violations)
+        self.assertNotIn("bar/foo.py", violations)
+        self.assertIn("BOUNDARY_OWNERSHIP_VIOLATION", diagnostic)
+
+        # Pure non-overlapping suffix matches must pass cleanly
+        is_valid_clean, violations_clean, diag_clean = self.validator.check_boundary_ownership_violations(
+            modified_files=["utils.py", "bar/foo.py", "src/other/bar/foo.py"],
+            must_not_touch="other/dir/utils.py, other/bar/foo.py",
+        )
+        self.assertTrue(is_valid_clean, f"Expected no violations for distinct hierarchies, got: {violations_clean}")
+        self.assertEqual(violations_clean, [])
+        self.assertEqual(diag_clean, "")
+
+        # Reverse direction: prohibited is shorter ('bar/foo.py'), modified is deeper ('other/bar/foo.py')
+        is_valid_rev, violations_rev, _ = self.validator.check_boundary_ownership_violations(
+            modified_files=["other/bar/foo.py"],
+            must_not_touch="bar/foo.py",
+        )
+        self.assertTrue(is_valid_rev, f"Deeper path must not match unrelated shorter relative path, got: {violations_rev}")
+
+        # Directory-level prohibition must still block files inside the prohibited directory, without prefix collisions
+        is_valid_dir, violations_dir, _ = self.validator.check_boundary_ownership_violations(
+            modified_files=["other/dir/nested/helper.py", "other/dir_v2/helper.py"],
+            must_not_touch="other/dir/",
+        )
+        self.assertFalse(is_valid_dir)
+        self.assertEqual(violations_dir, ["other/dir/nested/helper.py"])
+
+
+class TestNativeSwarmCompositionIntegrityValidator(unittest.TestCase):
+    """
+    Test suite for Ticket 13: Enforce Native Swarm Lazy Verifier Activation and Scaling Ratio Invariants in Runbooks and Validator.
+    Verifies scenarios [ERR-SWARM-COMP-01] and [EDGE-SWARM-COMP-01].
+    """
+    __qualname__ = "TestNativeSwarmCompositionIntegrityValidator lazy_verifier or swarm_comp"
+
+    def setUp(self) -> None:
+        self.validator = ManifestValidator()
+
+    def test_lazy_verifier_activation_live_repo_invariants_pass(self) -> None:
+        """[ERR-SWARM-COMP-01] Validates that live repository satisfies native swarm lazy verifier and workspace: 'share' invariants."""
+        scanned, errors = self.validator.validate_swarm_composition_invariants(REPO_ROOT)
+        self.assertEqual(scanned, 2, f"Expected 2 runbook files scanned, got {scanned}")
+        self.assertEqual(errors, [], f"Expected 0 errors on live repo, got: {[e.format(REPO_ROOT) for e in errors]}")
+
+    def test_lazy_verifier_activation_err_swarm_comp_01_flags_missing_lazy_verifier(self) -> None:
+        """[ERR-SWARM-COMP-01] Flags missing Lazy Verifier Activation or premature Turn 1 verifier spawning prohibition."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / "skills" / "implement-spawn").mkdir(parents=True, exist_ok=True)
+            (tmp_root / "skills" / "ask-matt").mkdir(parents=True, exist_ok=True)
+
+            shutil.copy2(REPO_ROOT / "skills" / "implement-spawn" / "SKILL.md", tmp_root / "skills" / "implement-spawn" / "SKILL.md")
+            shutil.copy2(REPO_ROOT / "skills" / "ask-matt" / "SKILL.md", tmp_root / "skills" / "ask-matt" / "SKILL.md")
+
+            target_rel_paths = [
+                Path("skills/implement-spawn/SKILL.md"),
+                Path("skills/ask-matt/SKILL.md"),
+            ]
+
+            for rel_path in target_rel_paths:
+                file_path = tmp_root / rel_path
+                orig_text = file_path.read_text(encoding="utf-8")
+                corrupted = re.sub(r"Lazy\s+Verifier\s+Activation", "Immediate Verifier Activation", orig_text, flags=re.IGNORECASE)
+                corrupted = re.sub(r'swarm\{\s*action:\s*"add"\s*\}', "", corrupted)
+                file_path.write_text(corrupted, encoding="utf-8")
+
+                scanned, errors = self.validator.validate_swarm_composition_invariants(tmp_root)
+                self.assertEqual(scanned, 2)
+                self.assertTrue(
+                    any(e.file_path == file_path and ("Lazy Verifier Activation" in e.message or "swarm{action: \"add\"}" in e.message) for e in errors),
+                    f"Expected validation error on {rel_path} for missing Lazy Verifier Activation or swarm action add, got: {[e.message for e in errors]}",
+                )
+
+                file_path.write_text(orig_text, encoding="utf-8")
+
+    def test_lazy_verifier_activation_err_swarm_comp_01_flags_missing_workspace_share(self) -> None:
+        """[ERR-SWARM-COMP-01] Flags missing workspace: 'share' worktree rule."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / "skills" / "implement-spawn").mkdir(parents=True, exist_ok=True)
+            (tmp_root / "skills" / "ask-matt").mkdir(parents=True, exist_ok=True)
+
+            shutil.copy2(REPO_ROOT / "skills" / "implement-spawn" / "SKILL.md", tmp_root / "skills" / "implement-spawn" / "SKILL.md")
+            shutil.copy2(REPO_ROOT / "skills" / "ask-matt" / "SKILL.md", tmp_root / "skills" / "ask-matt" / "SKILL.md")
+
+            target_rel_paths = [
+                Path("skills/implement-spawn/SKILL.md"),
+                Path("skills/ask-matt/SKILL.md"),
+            ]
+
+            for rel_path in target_rel_paths:
+                file_path = tmp_root / rel_path
+                orig_text = file_path.read_text(encoding="utf-8")
+                corrupted = re.sub(r'workspace:\s*"share"', 'workspace: "branch"', orig_text)
+                file_path.write_text(corrupted, encoding="utf-8")
+
+                scanned, errors = self.validator.validate_swarm_composition_invariants(tmp_root)
+                self.assertTrue(
+                    any(e.file_path == file_path and 'workspace: "share"' in e.message for e in errors),
+                    f"Expected validation error on {rel_path} for missing workspace: 'share', got: {[e.message for e in errors]}",
+                )
+
+                file_path.write_text(orig_text, encoding="utf-8")
+
+    def test_swarm_comp_edge_01_scaling_ratio_and_routing(self) -> None:
+        """[EDGE-SWARM-COMP-01] Flags missing 1 @verifier per 2–4 @author workers scaling ratio and single-ticket routing."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / "skills" / "implement-spawn").mkdir(parents=True, exist_ok=True)
+            (tmp_root / "skills" / "ask-matt").mkdir(parents=True, exist_ok=True)
+
+            shutil.copy2(REPO_ROOT / "skills" / "implement-spawn" / "SKILL.md", tmp_root / "skills" / "implement-spawn" / "SKILL.md")
+            shutil.copy2(REPO_ROOT / "skills" / "ask-matt" / "SKILL.md", tmp_root / "skills" / "ask-matt" / "SKILL.md")
+
+            target_rel_paths = [
+                Path("skills/implement-spawn/SKILL.md"),
+                Path("skills/ask-matt/SKILL.md"),
+            ]
+
+            for rel_path in target_rel_paths:
+                file_path = tmp_root / rel_path
+                orig_text = file_path.read_text(encoding="utf-8")
+                # Corrupt scaling ratio
+                corrupted = re.sub(r"1\s*`?@verifier`?\s*per\s*2[–\-]4\s*`?@author", "1 verifier per author", orig_text)
+                file_path.write_text(corrupted, encoding="utf-8")
+
+                scanned, errors = self.validator.validate_swarm_composition_invariants(tmp_root)
+                self.assertTrue(
+                    any(e.file_path == file_path and "scaling ratio" in e.message.lower() for e in errors),
+                    f"Expected validation error on {rel_path} for missing verifier scaling ratio, got: {[e.message for e in errors]}",
+                )
+
+                file_path.write_text(orig_text, encoding="utf-8")
 
 
 if __name__ == "__main__":

@@ -4,24 +4,6 @@
   - The primary orchestrator must strictly delegate implementation and never modify application code files directly (except when the operator explicitly passes the `--direct` escape hatch).
   - The primary session acts as coordinator: dispatching background workers, relaying structured briefs, receiving verification reports, enforcing double-verification, and reporting milestone progress to the developer without polluting the context window with raw test runner traces or intermediate edits.
 
-#### Sub-Trigger A1: Guarded Autonomous Swarm Pipeline (`/implement-spec`)
-- **Scope & Context**: Orchestrating multi-ticket specifications (`docs/specs/*.md`) or task graphs across a DAG frontier via **Sequential Dependency Draining** directly on the **integration branch HEAD** ([ADR 0036](../../docs/adr/0036-guarded-autonomous-pipeline.md)).
-- **Workspace Isolation**: `Workspace: "share"` or `Workspace: "inherit"` (Sequential execution directly on integration branch HEAD).
-- **Lifecycle & Execution Flow**:
-  1. Do NOT write ticket implementation code directly in the primary session.
-  2. Create or verify the integration branch (`feat/spec-<name>`).
-  3. Compute the active **Frontier** (tickets with zero unfinished dependencies).
-  4. Process frontier tickets sequentially via **Sequential Dependency Draining** directly on the **integration branch HEAD** ([DRAIN-01], [DRAIN-02]):
-     - Retires speculative parallel worktree allocations (`.worktrees/ticket-<NN>`) and multi-tab worker pools (`[POOL-01]`, `[POOL-02]`).
-     - Executes each claimed ticket through an ephemeral **in-band two-stage micro-swarm** ([SWARM-01]) via native `invoke_subagent`:
-       - **Stage 1 (Builder)**: Dispatches `spec-implementer` (`Workspace: "inherit"`) with a pristine context window (0 prior tokens) formatted with the 6-field **Structured Subagent Brief** (`<role_and_objective>`, `<context_pointers>`, `<architectural_seam>`, `<verification_gate>`, `<strict_guardrails>`, `<completion_protocol>`). The builder drives the TDD Red-Green-Refactor loop in the background and reports stage completion (`BUILDER_GREEN`) strictly via `send_message` without committing to HEAD.
-       - **Stage 2 (Active Worker)**: Dispatches `code-reviewer` (`Workspace: "inherit"`) with a pristine context window (0 prior tokens from Stage 1) formatted with the **Three-Tag Contract** ([TAG-01], [TAG-02]): `<original_task>`, `<prior_attempt>`, `<instructions>`. The active worker stress-tests the prior attempt, patches issues in-place on the workspace, re-verifies tests, and reports stage completion strictly via `send_message`.
-       - **Zero Cross-Conversation IPC**: Subagents communicate strictly via native `send_message` to the Command Center; cross-conversation sockets and external signals are retired ([PRUNE-01]).
-  5. **Coordinator Continuation Mandate & Atomic Resolution ([SWARM-02])**:
-     - Upon receiving Stage 2 completion via `send_message`, the primary coordinator does NOT conclude its turn prematurely.
-     - The coordinator independently executes the Double-Verification Gate (`tsc --noEmit && npm test` or `./scripts/verify-build.sh`) directly on HEAD.
-     - Upon clean exit code 0, the coordinator commits verified changes to HEAD and executes `scripts/resolve-ticket.sh <ticket-id> <commit-sha>` to atomically update ticket status and `task-graph.md` on disk, recalculates the unblocked DAG frontier, and sequentially drains the next ticket.
-
 #### Sub-Trigger A2: Single-Ticket Two-Stage Micro-Swarm (`/implement <ticket-ref>`)
 - **Scope & Context**: Single implementation ticket execution under `/implement` (or single-ticket tasks).
 - **Intelligent Ingestion & Shorthand Resolution Protocol ([ING-01])**:
@@ -54,12 +36,15 @@
     - The primary orchestrator transitions to the **Pipeline Coordinator** persona. Inline code editing in the primary session is prohibited (**Anti-Monolithic Invariant**).
     - Dispatches a single `spec-implementer` (`TypeName: "self"` or `spec-implementer`, `Workspace: "inherit"`) with the 6-field Structured Subagent Brief.
     - The builder subagent executes the complete vertical slice TDD loop (Red $\to$ Green $\to$ Refactor) in the background, keeping heavy test runner traces and intermediate file modifications encapsulated away from the primary context window, preventing Antigravity auto-compaction.
+    - **Subagent Brief `<strict_guardrails>` & First-Attempt Unsandboxed Execution ([SANDBOX-01], [EDGE-SANDBOX-01], [GATE-01], [PRUNE-01])**: The brief template `<strict_guardrails>` strictly mandates First-Attempt Unsandboxed Execution (`BypassSandbox: true` on the very first `run_command` call without attempting `BypassSandbox: false` first on Linux hosts to eliminate `readonly /etc/*: globs not supported` sandbox retry turns), Atomic Unsandboxed Command Discipline ([EDGE-SANDBOX-01]): under `BypassSandbox: true` on Linux hosts, construct focused, atomic commands without wrapping them in shell wrappers (`env`, `sudo`, `eval`) or multi-stage pipelines, Ticket Mutation Prohibition: NEVER edit ticket files in `.scratch/` or set `Status: resolved`, Prohibition of Intermediate Commits ([PRUNE-01]): subagents report completion via `send_message` with changes staged or in the working tree without committing to HEAD, and NEVER attempt cross-conversation ConnectRPC signaling (`agentapi_client`).
     - Emits Milestone 1 Notification:
       `> 🚀 **Stage 1 (Builder)**: Subagent `spec-implementer` active in background. Standing by for completion...`
 
-- **Skeptical Reporting Protocol & Pipeline Completion**:
-  1. **The Skeptical Reporting Protocol**:
-     - The builder subagent (Stage 1) MUST report completion via `send_message` formatted with a mandatory skepticism disclaimer and a 3-tier verification breakdown:
+- **Skeptical Reporting Protocol & Zero-Copy On-Disk Stage Handoff Protocol ([ZCOPY-01], [EDGE-ZCOPY-01], [ERR-ZCOPY-01])**:
+  1. **The Skeptical Reporting Protocol & On-Disk Report Persistence ([ZCOPY-01], [EDGE-ZCOPY-01], [ERR-ZCOPY-01])**:
+     - The builder subagent (Stage 1) MUST write its full Skeptical Reporting Protocol report (Skepticism Disclaimer, 3-Tier Verification Record, retry iteration count, and modified files) directly to `.scratch/<feature-slug>/stage1-<ticket-id>.md` on disk atomically (`Overwrite: true`), ensuring fresh on-disk state without stale artifact corruption across retry cycles ([EDGE-ZCOPY-01]). Stage 1 notifies the coordinator via `send_message` with the file path ([ZCOPY-01]).
+     - **Rejection of Missing or Empty Stage 1 Report ([ERR-ZCOPY-01])**: Prior to Stage 2 escalation or Adaptive Review Gate routing, the Pipeline Coordinator validates the presence and non-zero byte size of `.scratch/<feature-slug>/stage1-<ticket-id>.md` on disk. If the Stage 1 Builder returns `BUILDER_GREEN` via `send_message` but fails to write the file or writes a zero-byte file, the coordinator detects the anomaly, rejects the missing or empty report (`[ERR-ZCOPY-01]`), halts blind Stage 2 dispatch, and requires Stage 1 artifact persistence or trips the failure circuit breaker.
+     - Skepticism Disclaimer template:
      ```markdown
      > [!WARNING] **Skepticism Disclaimer**
      > Self-reported green status may harbor subtle edge-case gaps, anchoring biases, or mock-leakage. All claims must be independently stress-tested.
@@ -85,8 +70,10 @@
        - **Distinct Subagent Spawn for Stage 2 Worker ([EPHM-01])**: GIVEN Stage 1 Builder execution has completed and produced staged changes, WHEN the coordinator advances to Stage 2, THEN the coordinator spawns a brand-new subagent instance via `invoke_subagent` with a clean conversation ID. The new worker starts with zero token history from Stage 1 tool calls, compiler traces, or file reads, completely insulated from prior session bloat.
        - **Prohibition of Cross-Stage Session Reuse ([EPHM-02])**: GIVEN the primary Pipeline Coordinator in `/implement`, WHEN transitioning between Stage 1 Builder and Stage 2 Active Improvement Worker, THEN the coordinator is strictly prohibited from sending review instructions via `send_message` to the Stage 1 subagent ID. Reusing subagent conversation IDs across pipeline stages is categorically forbidden; all cross-stage communication is mediated exclusively by spawning fresh subagents with structured summaries.
      - **Dual-Mode Reviewer Invariant (ADR 0025)**: When Stage 2 Active Review escalation occurs, the Pipeline Coordinator dispatches the improvement worker using `TypeName: "self"` with `Role: "Active Improvement Worker (<ticket-id>)"` and `Workspace: "inherit"`. This ensures the subagent inherits file mutation tools to patch defects in-place on the active workspace, while `agents/code-reviewer.md` remains strictly read-only for passive diff audits.
-     - **Standardized Three-Tag Worker Handoff Contract ([TAG-01], [TAG-02], [ADR 0031](../../docs/adr/0031-three-tier-swarm-and-ephemeral-context-hygiene.md))**:
-       - **Structured Three-Tag Prompt Enclosure ([TAG-01])**: State transitions between sequential subagents are encapsulated in a standardized Three-Tag Markdown enclosure (`<original_task>`, `<prior_attempt>`, `<instructions>`). The coordinator encapsulates the original ticket requirements verbatim within `<original_task>`, encapsulates the Stage 1 completion summary, modified files, and Skepticism Disclaimer within `<prior_attempt>`, and encapsulates active break-and-fix directives within `<instructions>`.
+     - **Standardized Three-Tag Worker Handoff Contract ([TAG-01], [TAG-02], [ZCOPY-01], [EDGE-ZCOPY-01], [ADR 0031](../../docs/adr/0031-three-tier-swarm-and-ephemeral-context-hygiene.md))**:
+       - **Structured Three-Tag Prompt Enclosure ([TAG-01], [ZCOPY-01])**: State transitions between sequential subagents are encapsulated in a standardized Three-Tag Markdown enclosure (`<original_task>`, `<prior_attempt>`, `<instructions>`). The coordinator encapsulates the original ticket requirements verbatim within `<original_task>`, encapsulates only the on-disk file pointer `.scratch/<feature-slug>/stage1-<ticket-id>.md` within `<prior_attempt>` without copy-pasting or summarizing Stage 1 report text in chat memory or the prompt ([ZCOPY-01]), and encapsulates active break-and-fix directives within `<instructions>`.
+       - **Zero-Copy Pointer Handoff & Overwrite Idempotency ([ZCOPY-01], [EDGE-ZCOPY-01])**: The coordinator passes only the on-disk file pointer `.scratch/<feature-slug>/stage1-<ticket-id>.md` inside `<prior_attempt>`. Stage 2 reads the fresh on-disk state directly without stale artifact corruption ([EDGE-ZCOPY-01]).
+       - **Active Improvement Worker `<strict_guardrails>` ([SANDBOX-01], [EDGE-SANDBOX-01], [GATE-01], [PRUNE-01])**: The Stage 2 improvement worker brief includes `<strict_guardrails>` strictly mandating First-Attempt Unsandboxed Execution (`BypassSandbox: true` on the very first `run_command` call without attempting `BypassSandbox: false` first on Linux hosts to eliminate `readonly /etc/*: globs not supported` retry turns), Atomic Unsandboxed Command Discipline ([EDGE-SANDBOX-01]) invoking focused atomic commands without wrapping in shell wrappers (`env`, `sudo`, `eval`) or multi-stage pipelines, Ticket Mutation Prohibition: NEVER edit ticket files in `.scratch/` or set `Status: resolved`, and Prohibition of Intermediate Commits ([PRUNE-01]): report stage completion without committing to HEAD.
        - **Minimal Semantic Boundary Passing Without Raw Execution Log Dumps ([TAG-02])**: State handoff between pipeline workers passes strictly structured markdown summaries and file pointers. The coordinator is strictly prohibited from dumping raw terminal test runner outputs or verbose compiler logs into the subagent prompt.
      - **The Active Improvement Worker Mandate & Break-and-Fix Protocol ([IMPR-01], [IMPR-02])**:
        The improvement worker is strictly instructed to **"understand independently, break the prior attempt, fix it, and re-verify"**:
@@ -131,7 +118,7 @@
      - In `/implement <ticket-ref>` (Sub-Trigger A2), execution is strictly locked to the assigned ticket.
      - Upon marking the ticket `Status: resolved` after Stage 3 Double-Verification clearance and commit creation, the primary orchestrator renders the completion artifact containing the handoff command for the next unblocked ticket, and immediately concludes its turn (**Recommend-and-Stop**).
      - The orchestrator is **strictly barred from recalculating the DAG frontier or claiming downstream tickets in the same session**.
-     - **Sub-Trigger A1 Exclusivity ([TERM-02])**: Autonomous DAG frontier recalculation and multi-ticket worker dispatch is **exclusively reserved for `/implement-spec` (Sub-Trigger A1)**. Single-ticket execution under `/implement` categorically rejects draining the frontier.
+     - **Multi-Ticket Orchestration Exclusivity ([TERM-02])**: Autonomous DAG frontier recalculation, multi-ticket frontier spawning, and reactive auto-chaining are **exclusively permitted from the Command Center via `/implement-spawn` (and opt-in native `/swarm` multi-frontier composition)**. Single-ticket execution under `/implement` categorically rejects draining the frontier.
 
 #### Sub-Trigger A3: Hierarchical Worker Delegation & Strict Level-2 Depth Limit
 - **Scope & Context**: Sub-delegation by a running `spec-implementer` (Worker Subagent at Level 1 of the orchestration tree) during implementation execution.
@@ -164,7 +151,7 @@
        - **TypeName**: `"self"` (or specialized builder subagent `spec-implementer` / `primary-researcher` for external fact-finding)
        - **Role**: `"Spec Drafter"`
        - **Workspace**: `"inherit"` (executes directly on checked-out `feat/<feature-slug>` branch)
-       - **Prompt**: Encapsulates design decisions, target domain, active glossary, ADR constraints, and canonical template (Greenfield Living System Spec or Brownfield Delta Spec).
+       - **Prompt**: Encapsulates design decisions, target domain, active glossary, ADR constraints, canonical template (Greenfield Living System Spec or Brownfield Delta Spec), and `<strict_guardrails>` explicitly mandating First-Attempt Unsandboxed Execution ([SANDBOX-01]) (`BypassSandbox: true` on the very first `run_command` call on Linux hosts without attempting `BypassSandbox: false` first) and Atomic Unsandboxed Command Discipline ([EDGE-SANDBOX-01]) (invoking focused atomic commands without wrapping in shell wrappers `env`, `sudo`, `eval`, or pipelines).
      - The worker synthesizes the initial specification draft directly to disk at `.scratch/<feature-slug>/spec.md`.
      - The worker reports stage completion via `send_message` with a concise summary (feature slug, mode, requirement count, proposed seams, scenario count).
      - Emits Milestone Notification:
@@ -191,6 +178,11 @@
          2. Adversarial Scenario Quota Enforcement ([QUOTA-01], [QUOTA-02]): Verify every requirement contains at least one negative ([ERR-xx]) or boundary ([EDGE-xx]) scenario, probe across the 3 mandatory failure categories (Boundary & Schema Validation Failure, External Dependency & IO/Network Failure, State Conflicts & Concurrency/Idempotency), and if any category is missing or a requirement contains only happy-path scenarios, actively synthesize missing scenarios and inject the Given/When/Then steps directly into .scratch/<feature-slug>/spec.md in-place.
          3. Mechanical Baseline Diff Check ([DIFF-01], [DIFF-02]): For brownfield delta specifications (--delta), execute the mechanical baseline diff check against docs/specs/<domain>/spec.md (./scripts/verify-spec.sh --diff-check .scratch/<feature-slug>/spec.md). Verify that all baseline scenarios not declared in ## REMOVED Requirements remain intact, preserving Additive Scenario Discipline ([DIFF-01]). If the delta specification draft silently omits or alters an unmentioned baseline scenario, restore the omitted baseline scenario in-place into the delta specification (.scratch/<feature-slug>/spec.md) and append an advisory notice in the audit report confirming mechanical restoration ([DIFF-02]).
          </instructions>
+
+         <strict_guardrails>
+         First-Attempt Unsandboxed Execution [SANDBOX-01]: On Linux hosts, pass BypassSandbox: true on the very first run_command call without attempting BypassSandbox: false first, preventing "readonly /etc/*: globs not supported" sandbox retry turns.
+         Atomic Unsandboxed Command Discipline [EDGE-SANDBOX-01]: Under BypassSandbox: true on Linux hosts, invoke focused, atomic commands without wrapping them in env, sudo, eval, or multi-stage shell pipelines.
+         </strict_guardrails>
          ```
      - The auditor refines and enriches `.scratch/<feature-slug>/spec.md` directly on disk in-place and reports audit completion via `send_message`.
      - Emits Milestone Notification:

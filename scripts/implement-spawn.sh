@@ -59,7 +59,7 @@ Options:
   --watch                     Run filesystem background watcher to detect worker completion signals and wake Command Center
   --timeout <sec>             Watcher timeout in seconds (default: 3600)
   --signal <msg>              Handle inbound reactive completion signal (e.g. 'DONE:16 commit=...')
-  --model <name>              LLM model for worker tabs (default: flash or AGY_WORKER_MODEL)
+  --model <name>              LLM model for worker tabs (default: inherit or AGY_WORKER_MODEL)
   --root <path>               Workspace or repository root directory (discovered: ${REPO_ROOT})
   -h, --help                  Show this usage guide and exit
 USAGE_EOF

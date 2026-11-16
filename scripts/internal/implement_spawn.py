@@ -98,7 +98,7 @@ class SpawnExitStatus(int):
         inst.message = message
         inst.target_tickets = list(target_tickets or [])
         inst.spawned_conversations = dict(spawned_conversations or {})
-        inst.model = model or "flash"
+        inst.model = model or "inherit"
         return inst
 
 
@@ -339,7 +339,7 @@ class SpawnTabResult:
         conversation_id: str | None = None,
         fallback_command: str | None = None,
         prompt: str = "",
-        model: str = "flash",
+        model: str = "inherit",
         title: str = "",
         diagnostic: str = "",
         rolled_back: Sequence[str] | None = None,
@@ -1747,13 +1747,13 @@ def validate_worker_model(model: str | None) -> str:
 def resolve_worker_model(
     model_override: str | None = None,
     env: Mapping[str, str] | None = None,
-    default_model: str = "flash",
+    default_model: str = "inherit",
 ) -> str:
     """
-    [EDGE-SPAWN-01]: Resolves the worker LLM model tier following strict precedence:
+    [EDGE-SPAWN-01] & [MODEL-01]: Resolves the worker LLM model tier following strict precedence:
     1. Explicit model_override CLI flag/argument (if provided and non-empty)
     2. AGY_WORKER_MODEL environment variable (if set and non-empty)
-    3. Default model ('flash')
+    3. Default model ('inherit')
 
     Validates that the resolved model string is non-empty.
     """
@@ -2104,7 +2104,7 @@ def spawn_conversation_tab(
     ticket: str | Path | dict[str, Any] | Sequence[Any],
     *,
     prompt: str | None = None,
-    model: str = "flash",
+    model: str = "inherit",
     title: str | None = None,
     root_dir: Path | str | None = None,
     feature_dir: Path | str | None = None,
@@ -2188,28 +2188,16 @@ def spawn_conversation_tab(
             rolled_back=[],
         )
 
+    model_flags: list[str] = [f"--model={resolved_model}"] if resolved_model != "inherit" else []
+
     if isinstance(active_exec, (list, tuple)):
-        cmd: list[str] = list(active_exec) + [
-            "new-conversation",
-            f"--title={title_val}",
-            f"--model={resolved_model}",
-            prompt_val,
-        ]
+        base_cmd: list[str] = [str(part) for part in active_exec]
     elif isinstance(active_exec, str) and " " in active_exec:
-        cmd = shlex.split(active_exec) + [
-            "new-conversation",
-            f"--title={title_val}",
-            f"--model={resolved_model}",
-            prompt_val,
-        ]
+        base_cmd = shlex.split(active_exec)
     else:
-        cmd = [
-            str(active_exec),
-            "new-conversation",
-            f"--title={title_val}",
-            f"--model={resolved_model}",
-            prompt_val,
-        ]
+        base_cmd = [str(active_exec)]
+
+    cmd: list[str] = base_cmd + ["new-conversation", f"--title={title_val}"] + model_flags + [prompt_val]
 
     try:
         # [SPAWN-03]: Enforce One-Way Tab Spawning Contract (ADR 0049) before dispatching agentapi
@@ -3336,7 +3324,7 @@ def handle_reactive_signal(
                 try:
                     resolved_worker_model = resolve_worker_model(model)
                 except Exception:
-                    resolved_worker_model = "flash"
+                    resolved_worker_model = "inherit"
 
                 spawn_res = spawn_conversation_tab(
                     next_ticket,
@@ -3463,6 +3451,111 @@ def _scan_resolved_ticket_ids(task_graph: Path, issues_dir: Path) -> set[str]:
     return resolved
 
 
+def get_git_activity_timestamp(root_dir: Path) -> float | None:
+    """
+    [STALL-02]: Inspects git working tree and HEAD for recent modifications.
+    Returns the maximum observed modification/commit timestamp, or None if git is unavailable.
+    """
+    git_dir = root_dir / ".git"
+    latest_mtime: float = 0.0
+
+    if git_dir.exists():
+        try:
+            res = subprocess.run(
+                ["git", "log", "-1", "--format=%ct"],
+                cwd=str(root_dir),
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout.strip().isdigit():
+                latest_mtime = max(latest_mtime, float(res.stdout.strip()))
+        except (subprocess.SubprocessError, OSError):
+            pass
+
+        try:
+            res_status = subprocess.run(
+                ["git", "status", "--porcelain"],
+                cwd=str(root_dir),
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+                check=False,
+            )
+            if res_status.returncode == 0:
+                for line in res_status.stdout.splitlines():
+                    if len(line) < 4:
+                        continue
+                    path_str = line[3:].strip()
+                    if " -> " in path_str:
+                        path_str = path_str.split(" -> ", 1)[1].strip()
+                    target_path = root_dir / path_str
+                    try:
+                        if target_path.is_file():
+                            latest_mtime = max(latest_mtime, target_path.stat().st_mtime)
+                    except OSError:
+                        pass
+        except (subprocess.SubprocessError, OSError):
+            pass
+    else:
+        # Fallback for non-git test directories: check non-.scratch files
+        try:
+            for p in root_dir.rglob("*"):
+                if ".scratch" in p.parts or ".git" in p.parts:
+                    continue
+                if p.is_file():
+                    latest_mtime = max(latest_mtime, p.stat().st_mtime)
+        except OSError:
+            pass
+
+    return latest_mtime if latest_mtime > 0.0 else None
+
+
+def _scan_in_progress_tickets(task_graph: Path, issues_dir: Path) -> dict[str, Path | None]:
+    """
+    [STALL-01]: Scans issues/*.md frontmatter and task-graph.md to discover active in-progress tickets.
+    Returns mapping of ticket ID to ticket file Path (or None if only discovered from task graph).
+    """
+    in_progress: dict[str, Path | None] = {}
+    if issues_dir.is_dir():
+        for tf in sorted(issues_dir.glob("*.md")):
+            try:
+                txt = tf.read_text(encoding="utf-8")
+                status_match = re.search(r"(?im)^\s*(?:\*\*Status:\*\*|Status:)\s*([^\n\r]+)", txt)
+                if status_match:
+                    st_val = status_match.group(1).strip()
+                    if is_status_in_progress(st_val) and not is_status_resolved(st_val):
+                        m = re.match(r"^0*(\d+)", tf.name)
+                        tid = f"{int(m.group(1)):02d}" if m else tf.stem
+                        in_progress[tid] = tf
+            except Exception:
+                pass
+
+    if task_graph.is_file():
+        try:
+            tg_text = task_graph.read_text(encoding="utf-8")
+            for line in tg_text.splitlines():
+                if "|" in line and is_status_in_progress(line) and not is_status_resolved(line):
+                    m = re.search(r"\[0*(\d+)\]", line)
+                    if m:
+                        tid = f"{int(m.group(1)):02d}"
+                        if tid not in in_progress:
+                            cand_path = issues_dir / f"{tid}.md"
+                            resolved_cand: Path | None = None
+                            if cand_path.is_file():
+                                resolved_cand = cand_path
+                            else:
+                                matches = list(issues_dir.glob(f"{tid}-*.md"))
+                                if matches and matches[0].is_file():
+                                    resolved_cand = matches[0]
+                            in_progress[tid] = resolved_cand
+        except Exception:
+            pass
+
+    return in_progress
+
+
 def watch_for_signals(
     root_dir: Path,
     feature_dir: Path | None = None,
@@ -3470,6 +3563,11 @@ def watch_for_signals(
     poll_interval: float = 2.0,
     heartbeat_interval: float = 300.0,
     stream: TextIO | None = None,
+    stall_timeout: float = 300.0,
+    stall_alert_counts: dict[str, int] | None = None,
+    last_activity_times: dict[str, float] | None = None,
+    max_stall_alerts: int = 3,
+    circuit_breaker_tripped: set[str] | None = None,
 ) -> tuple[int, str]:
     """
     [WATCH-01] Filesystem background watcher for worker completion signals.
@@ -3478,9 +3576,17 @@ def watch_for_signals(
     1. A .pending_signal_<tid>.json file is detected in feature_dir.
     2. A ticket status in task-graph.md transitions to 'resolved'.
     3. The entire DAG in issues/ transitions to 100% resolved.
+    4. An in-progress worker stalls without activity for >= stall_timeout seconds [STALL-01].
     Exits 0 on timeout so the agent can safely check progress without crashing.
     """
     out = stream if stream is not None else sys.stdout
+
+    # [EDGE-STALL-01]: Validate stall_timeout
+    if stall_timeout <= 0:
+        msg = f"🛑 [ERR-CONFIG-FAILED] Invalid stall_timeout value ({stall_timeout}): value must be greater than 0 seconds to avoid infinite stall alert loop."
+        sys.stderr.write(f"{msg}\n")
+        return 1, msg
+
     resolved_feature = feature_dir or find_feature_dir(root_dir)
     if not resolved_feature or not resolved_feature.is_dir():
         msg = f"Error: Feature directory not found under {root_dir}/.scratch"
@@ -3494,6 +3600,28 @@ def watch_for_signals(
     timeout_disp = int(timeout) if timeout == int(timeout) else timeout
 
     initial_resolved = _scan_resolved_ticket_ids(task_graph_file, issues_dir)
+
+    # Initialize stateful worker stall detection tracking [STALL-01], [STALL-02]
+    if stall_alert_counts is None:
+        stall_alert_counts = {}
+        stall_alert_file = resolved_feature / ".watcher_stall_alerts.json"
+        if stall_alert_file.is_file():
+            try:
+                loaded_counts = json.loads(stall_alert_file.read_text(encoding="utf-8"))
+                if isinstance(loaded_counts, dict):
+                    for k, v in loaded_counts.items():
+                        if isinstance(v, int):
+                            stall_alert_counts[k] = v
+            except Exception:
+                pass
+
+    if last_activity_times is None:
+        last_activity_times = {}
+
+    if circuit_breaker_tripped is None:
+        circuit_breaker_tripped = set()
+
+    known_snapshots: dict[str, dict[str, float]] = {}
 
     out.write(f"Watcher started for feature '{resolved_feature.name}' (timeout: {timeout_disp}s)...\n")
     out.flush()
@@ -3514,7 +3642,10 @@ def watch_for_signals(
             out.write(f"{hb_msg}\n")
             out.flush()
 
-        signal_files = sorted(resolved_feature.glob(".pending_signal_*.json"))
+        try:
+            signal_files = sorted(resolved_feature.glob(".pending_signal_*.json"))
+        except OSError:
+            signal_files = []
         corrupt_tids: list[str] = []
         for sf in signal_files:
             try:
@@ -3574,7 +3705,10 @@ def watch_for_signals(
 
         # Check 3: Check if all tickets in issues/ are resolved
         if issues_dir.is_dir():
-            ticket_files = list(issues_dir.glob("*.md"))
+            try:
+                ticket_files = list(issues_dir.glob("*.md"))
+            except OSError:
+                ticket_files = []
             if ticket_files:
                 all_done = True
                 for tf in ticket_files:
@@ -3592,6 +3726,157 @@ def watch_for_signals(
                     out.write(f"{msg}\n")
                     out.flush()
                     return 0, msg
+
+        # Check 4: Stateful Worker Stall Detection per [STALL-01] and [STALL-02]
+        in_progress_tickets = _scan_in_progress_tickets(task_graph_file, issues_dir)
+        active_tids = set(in_progress_tickets.keys())
+
+        for tracked_tid in list(known_snapshots.keys()):
+            if tracked_tid not in active_tids:
+                known_snapshots.pop(tracked_tid, None)
+                last_activity_times.pop(tracked_tid, None)
+                stall_alert_counts.pop(tracked_tid, None)
+                circuit_breaker_tripped.discard(tracked_tid)
+                stall_alert_file = resolved_feature / ".watcher_stall_alerts.json"
+                try:
+                    stall_alert_file.write_text(json.dumps(stall_alert_counts, indent=2), encoding="utf-8")
+                except Exception:
+                    pass
+
+        for tid in sorted(active_tids):
+            ticket_file = in_progress_tickets.get(tid)
+            t_mtime: float = 0.0
+            if ticket_file:
+                try:
+                    if ticket_file.is_file():
+                        t_mtime = ticket_file.stat().st_mtime
+                except OSError:
+                    pass
+
+            exec_state_file = resolved_feature / "execution-state.json"
+            es_mtime: float = 0.0
+            try:
+                if exec_state_file.is_file():
+                    es_mtime = exec_state_file.stat().st_mtime
+            except OSError:
+                pass
+
+            stage1_mtime: float = 0.0
+            stage1_file = resolved_feature / f"stage1-{tid}.md"
+            try:
+                if not stage1_file.is_file() and tid.isdigit():
+                    alt_norm = resolved_feature / f"stage1-{int(tid)}.md"
+                    if alt_norm.is_file():
+                        stage1_file = alt_norm
+                    else:
+                        alt_padded = resolved_feature / f"stage1-{int(tid):02d}.md"
+                        if alt_padded.is_file():
+                            stage1_file = alt_padded
+                if stage1_file.is_file():
+                    stage1_mtime = stage1_file.stat().st_mtime
+            except OSError:
+                pass
+
+            try:
+                git_mtime = get_git_activity_timestamp(root_dir) or 0.0
+            except OSError:
+                git_mtime = 0.0
+
+            curr_snapshot = {
+                "ticket_mtime": t_mtime,
+                "exec_state_mtime": es_mtime,
+                "stage1_mtime": stage1_mtime,
+                "git_mtime": git_mtime,
+            }
+
+            if tid not in known_snapshots:
+                known_snapshots[tid] = curr_snapshot
+                if tid not in last_activity_times:
+                    max_observed = max(t_mtime, es_mtime, stage1_mtime, git_mtime)
+                    if 0.0 <= (now - max_observed) < stall_timeout:
+                        last_activity_times[tid] = max_observed
+                    else:
+                        last_activity_times[tid] = now
+            else:
+                prev_snap = known_snapshots[tid]
+                activity_detected = False
+                latest_mod_time = now
+
+                if curr_snapshot["ticket_mtime"] != prev_snap["ticket_mtime"]:
+                    activity_detected = True
+                    if 0.0 <= (now - curr_snapshot["ticket_mtime"]) < stall_timeout:
+                        latest_mod_time = max(latest_mod_time, curr_snapshot["ticket_mtime"])
+
+                if curr_snapshot["exec_state_mtime"] != prev_snap["exec_state_mtime"]:
+                    activity_detected = True
+                    if 0.0 <= (now - curr_snapshot["exec_state_mtime"]) < stall_timeout:
+                        latest_mod_time = max(latest_mod_time, curr_snapshot["exec_state_mtime"])
+
+                if curr_snapshot["stage1_mtime"] != prev_snap["stage1_mtime"]:
+                    activity_detected = True
+                    if 0.0 <= (now - curr_snapshot["stage1_mtime"]) < stall_timeout:
+                        latest_mod_time = max(latest_mod_time, curr_snapshot["stage1_mtime"])
+
+                if curr_snapshot["git_mtime"] != prev_snap["git_mtime"]:
+                    activity_detected = True
+                    if 0.0 <= (now - curr_snapshot["git_mtime"]) < stall_timeout:
+                        latest_mod_time = max(latest_mod_time, curr_snapshot["git_mtime"])
+
+                if activity_detected:
+                    last_activity_times[tid] = latest_mod_time
+                    stall_alert_counts[tid] = 0
+                    circuit_breaker_tripped.discard(tid)
+                    known_snapshots[tid] = curr_snapshot
+                    stall_alert_file = resolved_feature / ".watcher_stall_alerts.json"
+                    try:
+                        stall_alert_file.write_text(json.dumps(stall_alert_counts, indent=2), encoding="utf-8")
+                    except Exception:
+                        pass
+
+            inactivity_elapsed = now - last_activity_times.get(tid, now)
+            if inactivity_elapsed >= stall_timeout:
+                stall_count = stall_alert_counts.get(tid, 0)
+                if stall_count >= max_stall_alerts:
+                    # [ERR-STALL-01]: Trip 3-alert stall circuit breaker and suppress further duplicate wakeups
+                    if tid not in circuit_breaker_tripped:
+                        circuit_breaker_tripped.add(tid)
+                        cb_msg = (
+                            f"[STALL_CIRCUIT_BREAKER] Worker for ticket {tid} has triggered {stall_count} "
+                            f"consecutive stall alerts without activity. Circuit breaker tripped: suppressing further duplicate stall alerts. "
+                            f"Manual operator intervention or './scripts/implement-spawn.sh --unclaim {tid}' required."
+                        )
+                        log_file = resolved_feature / ".watcher.log"
+                        try:
+                            with log_file.open("a", encoding="utf-8") as lf:
+                                lf.write(f"{cb_msg}\n")
+                        except Exception:
+                            pass
+                        out.write(f"{cb_msg}\n")
+                        out.flush()
+                    continue
+
+                stall_alert_counts[tid] = stall_count + 1
+                stall_count = stall_alert_counts[tid]
+                stall_alert_file = resolved_feature / ".watcher_stall_alerts.json"
+                try:
+                    stall_alert_file.write_text(json.dumps(stall_alert_counts, indent=2), encoding="utf-8")
+                except Exception:
+                    pass
+
+                msg = (
+                    f"[STALL_DETECTED] Worker for ticket {tid} has stalled: "
+                    f"no activity detected for {int(inactivity_elapsed)}s (threshold: {int(stall_timeout)}s). "
+                    f"Recommended recovery action: run './scripts/implement-spawn.sh --unclaim {tid}' or inspect worker tab."
+                )
+                log_file = resolved_feature / ".watcher.log"
+                try:
+                    with log_file.open("a", encoding="utf-8") as lf:
+                        lf.write(f"{msg} (alert #{stall_count})\n")
+                except Exception:
+                    pass
+                out.write(f"{msg}\n")
+                out.flush()
+                return 0, msg
 
         time.sleep(poll_interval)
 
@@ -3748,6 +4033,7 @@ def auto_fork_background_watcher(
     feature_dir: Path | str | None = None,
     *,
     timeout: int | float = 3600,
+    stall_timeout: int | float = 300,
     command: Sequence[str] | None = None,
     env: Mapping[str, str] | None = None,
     log_max_bytes: int = 5 * 1024 * 1024,
@@ -3796,7 +4082,22 @@ def auto_fork_background_watcher(
         # [EDGE-AUTO-LOG-01]: Check log size bounds and rotate if necessary
         rotate_watcher_log(log_file, max_bytes=log_max_bytes)
 
+        # [EDGE-STALL-01]: Validate stall_timeout parameter
+        if stall_timeout is not None and stall_timeout <= 0:
+            return AutoForkResult(
+                success=False,
+                pid=None,
+                diagnostic=(
+                    f"🛑 [ERR-CONFIG-FAILED] Invalid stall_timeout value ({stall_timeout}): "
+                    "value must be greater than 0 seconds to avoid infinite stall alert loop."
+                ),
+                fallback_command=fallback_cmd,
+                log_file=log_file,
+                pid_file=pid_file,
+            )
+
         safe_timeout = int(timeout) if timeout and timeout > 0 else 3600
+        safe_stall_timeout = int(stall_timeout) if stall_timeout and stall_timeout > 0 else 300
         if command is not None:
             cmd = list(command)
         else:
@@ -3814,6 +4115,8 @@ def auto_fork_background_watcher(
 
             if safe_timeout != 3600:
                 cmd.extend(["--timeout", str(safe_timeout)])
+            if safe_stall_timeout != 300:
+                cmd.extend(["--stall-timeout", str(safe_stall_timeout)])
 
         # [AUTO-SPAWN-BG-01]: Fork detached background watcher process
         log_fd = open(log_file, "a", encoding="utf-8")
@@ -3972,9 +4275,15 @@ def build_parser(discovered_root: Path) -> argparse.ArgumentParser:
         help="Watcher timeout in seconds (default: 3600).",
     )
     parser.add_argument(
+        "--stall-timeout",
+        type=int,
+        default=300,
+        help="Worker stall timeout in seconds (default: 300).",
+    )
+    parser.add_argument(
         "--model",
         default=None,
-        help="LLM model name to supply to agentapi new-conversation (default: flash).",
+        help="LLM model name to supply to agentapi new-conversation (default: inherit).",
     )
     parser.add_argument(
         "--root",
@@ -4055,11 +4364,22 @@ def implement_spawn_entrypoint(
                 except Exception:
                     pass
 
-    # [EDGE-SPAWN-01]: Resolve worker model tier following CLI override > env var > default
+    # [EDGE-SPAWN-01] & [ERR-MODEL-01]: Resolve worker model tier following CLI override > env var > default
     try:
-        resolved_model = resolve_worker_model(getattr(args, "model", None))
+        raw_model_arg = getattr(args, "model", None)
+        if raw_model_arg is not None:
+            validate_worker_model(raw_model_arg)
+        resolved_model = resolve_worker_model(raw_model_arg)
     except ValueError as exc:
         return SpawnExitStatus(1, message=f"🛑 [ERR-CONFIG-FAILED] Invalid model configuration: {exc}")
+
+    # [EDGE-STALL-01]: Validate stall_timeout CLI argument
+    raw_stall_timeout = getattr(args, "stall_timeout", None)
+    if raw_stall_timeout is not None and raw_stall_timeout <= 0:
+        return SpawnExitStatus(
+            1,
+            message=f"🛑 [ERR-CONFIG-FAILED] Invalid --stall-timeout value ({raw_stall_timeout}): value must be greater than 0 seconds to avoid infinite stall alert loop.",
+        )
 
     # [REAC-SPAWN-01]: Handle inbound reactive completion signal if provided
     if getattr(args, "signal", None):
@@ -4067,7 +4387,7 @@ def implement_spawn_entrypoint(
             args.signal,
             root_dir=root_path,
             auto=bool(getattr(args, "auto", False)),
-            model=getattr(args, "model", None),
+            model=resolved_model,
             executable=executable,
         )
         return SpawnExitStatus(
@@ -4082,10 +4402,12 @@ def implement_spawn_entrypoint(
     if getattr(args, "watch", False):
         feat_dir = find_feature_dir(root_path)
         timeout_val = getattr(args, "timeout", 3600) or 3600
+        stall_timeout_val = getattr(args, "stall_timeout", 300) or 300
         watch_code, watch_msg = watch_for_signals(
             root_dir=root_path,
             feature_dir=feat_dir,
             timeout=timeout_val,
+            stall_timeout=stall_timeout_val,
         )
         return SpawnExitStatus(watch_code, message=watch_msg)
 
@@ -4218,25 +4540,39 @@ def implement_spawn_entrypoint(
         # [CLAIM-01] & [ERR-CLAIM-01]: Atomic disk claiming and task graph synchronization
         feature_dir = find_feature_dir(root_path)
         if feature_dir and (feature_dir / "issues").is_dir():
-            claim_res = claim_tickets_atomic(targets=target_tickets, root_dir=root_path)
-            if not claim_res.success:
-                return SpawnExitStatus(1, message=claim_res.diagnostic, model=resolved_model)
+            # [TEST-ISO-02] & [ERR-TEST-ISO-02]: Test-Mode Live Disk Safeguard
+            # When AGY_TEST_MODE=1 is active and execution targets a live host workspace
+            # without a mock executable (is_live_host_agentapi=True, so should_spawn=False)
+            # and AGY_SPAWN_TABS is unset, suppress claim_tickets_atomic under frontier mode
+            # to prevent leaving claimed tickets stuck as in-progress or creating orphan tokens.
+            # Explicit AGY_SPAWN_TABS=0 and mock executable runners continue to perform claims.
+            is_live_test_dry_run = bool(
+                is_frontier
+                and active_env.get("AGY_TEST_MODE") == "1"
+                and is_live_host_agentapi
+                and active_env.get("AGY_SPAWN_TABS") not in ("0", "1")
+            )
 
-            # [EDGE-CONC-01]: Concurrent claim race handling across parallel spawners
-            if claim_res.race_detected and not claim_res.claimed_tickets:
-                msg = claim_res.diagnostic
-                if seam_collision_diag:
-                    msg = f"{seam_collision_diag}\n\n{msg}"
-                return SpawnExitStatus(
-                    0,
-                    message=msg,
-                    target_tickets=[],
-                    spawned_conversations={},
-                    model=resolved_model,
-                )
+            if not is_live_test_dry_run:
+                claim_res = claim_tickets_atomic(targets=target_tickets, root_dir=root_path)
+                if not claim_res.success:
+                    return SpawnExitStatus(1, message=claim_res.diagnostic, model=resolved_model)
 
-            if claim_res.claimed_tickets:
-                target_tickets = claim_res.claimed_tickets
+                # [EDGE-CONC-01]: Concurrent claim race handling across parallel spawners
+                if claim_res.race_detected and not claim_res.claimed_tickets:
+                    msg = claim_res.diagnostic
+                    if seam_collision_diag:
+                        msg = f"{seam_collision_diag}\n\n{msg}"
+                    return SpawnExitStatus(
+                        0,
+                        message=msg,
+                        target_tickets=[],
+                        spawned_conversations={},
+                        model=resolved_model,
+                    )
+
+                if claim_res.claimed_tickets:
+                    target_tickets = claim_res.claimed_tickets
 
             should_spawn = False
             if active_env.get("AGY_SPAWN_TABS") == "0":
@@ -4289,6 +4625,7 @@ def implement_spawn_entrypoint(
                             root_dir=root_path,
                             feature_dir=feature_dir,
                             timeout=getattr(args, "timeout", 3600) or 3600,
+                            stall_timeout=getattr(args, "stall_timeout", 300) or 300,
                             env=active_env,
                         )
                         if w_res.diagnostic:
@@ -4350,6 +4687,7 @@ def implement_spawn_entrypoint(
                             root_dir=root_path,
                             feature_dir=feature_dir,
                             timeout=getattr(args, "timeout", 3600) or 3600,
+                            stall_timeout=getattr(args, "stall_timeout", 300) or 300,
                             env=active_env,
                         )
                         if w_res.diagnostic:

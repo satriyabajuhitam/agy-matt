@@ -10,8 +10,8 @@
     ],
     "negative": [
       {
-        "prompt": "Orchestrate multi-ticket implementation across Git worktree swarm",
-        "owner": "implement-spec"
+        "prompt": "Spawn isolated worker conversation tabs for unblocked frontier tickets from Command Center",
+        "owner": "implement-spawn"
       }
     ]
   }

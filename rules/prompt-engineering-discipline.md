@@ -58,7 +58,7 @@ These standards govern prompt authoring across the `agy-matt` ecosystem, includi
 
 ## 5. Session Architecture: Command Center vs. Worker Hygiene
 
-- **Command Center Session (`/to-tickets`, `/implement-spec`)**:
+- **Command Center Session (`/to-tickets`, `/implement-spawn`)**:
   - Holds authoritative inception context, architectural rationale, and complete task graph state.
   - **Clean Visual Task Dashboards [DASH-01]**: Synthesizes clean visual task graph artifacts containing only the interactive Mermaid dependency DAG (`graph TD`) and Markdown status progress table. Strictly prohibits raw starter prompt code blocks in artifacts.
   - **Single-Line Chat Stream Recommendations [DASH-02] [LEAN-CMD-01]**: Delivers minimal, copy-pasteable 1-line execution commands in chat using explicit paths for implementation (e.g., `/implement .scratch/<feature-slug>/issues/01-<slug>.md`, with `/implement 01` shorthand fallback) and standardized 1-line commands in 4-backtick bash blocks for evaluation and delivery phases (`/code-review --fix`, `/security-audit --fix`, `/pr`). Strictly bars printing multi-line prompt blocks, narrative conversational templates, Context/Seam boilerplate, verification summary transcript echoes, or structured schema dumps (`SECURITY_AUDIT_RESULT`, `PR_RESULT`) into chat streams.

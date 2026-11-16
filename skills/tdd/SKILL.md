@@ -9,7 +9,7 @@ description: >-
 
 # Test-Driven Development (Antigravity Edition)
 
-TDD is the fundamental **red → green execution loop** that powers both single-ticket implementation (`/implement`) and multi-agent spec swarms (`/implement-spec`).
+TDD is the fundamental **red → green execution loop** that powers both single-ticket implementation (`/implement`) and multi-ticket DAG orchestration (`/implement-spawn` / native `/swarm`).
 
 This skill guarantees that every test written is an enduring behavioral contract rather than a fragile snapshot of internal implementation details.
 

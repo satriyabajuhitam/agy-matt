@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from collections.abc import Mapping
 from datetime import datetime, timezone
 import json
 import logging
@@ -23,7 +24,7 @@ import sys
 import time
 import uuid
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Sequence, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -668,6 +669,8 @@ class ManifestValidator:
         if not isinstance(data, dict):
             return [ValidationError(manifest_path, "MANIFEST_MALFORMED", "Root of plugin.json must be a JSON object")]
 
+        errors.extend(self._validate_decommissioned_manifest_entries(manifest_path, data))
+
         # Validate top-level keys
         for key in data.keys():
             if key not in PERMITTED_MANIFEST_KEYS:
@@ -722,8 +725,11 @@ class ManifestValidator:
 
                 # Completeness check: all skills on disk must be declared
                 if skills_dir.exists():
+                    errors.extend(self._validate_decommissioned_skill_dir(skills_dir))
                     for skill_folder in sorted(skills_dir.iterdir()):
                         if skill_folder.is_dir() and (skill_folder / "SKILL.md").exists():
+                            if skill_folder.name == "implement-spec":
+                                continue
                             if skill_folder.name not in declared_skills:
                                 errors.append(
                                     ValidationError(
@@ -1273,15 +1279,19 @@ class ManifestValidator:
     REQUIRED_TICKET_METADATA_KEYS: tuple[str, ...] = (
         "**Context:**",
         "**Seam:**",
+        "**Must Not Touch:**",
         "**Verification:**",
         "**Guardrails:**",
+    )
+    DEFAULT_MUST_NOT_TOUCH: str = (
+        "None (sole active frontier ticket — restrict edits strictly to declared Seam and its corresponding test file)"
     )
 
     def validate_ticket_templates(self, resources_dir: Path) -> tuple[int, list[ValidationError]]:
         """
         Validates ticket templates (ticket-template-local.md and ticket-template-github.md).
         Ensures each file exists, is non-empty, contains first-class execution contract
-        metadata keys (**Context:**, **Seam:**, **Verification:**, **Guardrails:**),
+        metadata keys (**Context:**, **Seam:**, **Must Not Touch:**, **Verification:**, **Guardrails:**),
         and confirms legacy '## Ready-to-Run Starter Prompt' sections and embedded '/implement'
         code blocks are strictly absent.
         """
@@ -3018,15 +3028,6 @@ class ManifestValidator:
             except Exception as exc:
                 errors.append(ValidationError(implement_skill, "FILE_READ_ERROR", f"Could not read {implement_skill.name}: {exc}"))
 
-        impl_spec_skill = root_dir / "skills" / "implement-spec" / "SKILL.md"
-        if impl_spec_skill.is_file():
-            try:
-                is_content = impl_spec_skill.read_text(encoding="utf-8")
-                if "[PRUNE]" not in is_content and "Subtract-Before-Add" not in is_content and "PRUNE" not in is_content:
-                    errors.append(ValidationError(impl_spec_skill, "TRACK10_SUBTRACT_BEFORE_ADD_VIOLATION", "skills/implement-spec/SKILL.md Unified Slicing Protocol must reference [PRUNE] or Subtract-Before-Add"))
-            except Exception as exc:
-                errors.append(ValidationError(impl_spec_skill, "FILE_READ_ERROR", f"Could not read {impl_spec_skill.name}: {exc}"))
-
         # --- Invariant 5: Adversarial Interrogation Protocol in Design Swarms ---
         if orch_rule.is_file():
             try:
@@ -3738,6 +3739,8 @@ class ManifestValidator:
         canonical_map = {
             "context": "Context",
             "seam": "Seam",
+            "must not touch": "Must Not Touch",
+            "must_not_touch": "Must Not Touch",
             "verification": "Verification",
             "guardrails": "Guardrails",
             "status": "Status",
@@ -3808,10 +3811,12 @@ class ManifestValidator:
 
     def extract_ticket_metadata(self, ticket_path: Path) -> dict[str, str]:
         """
-        [ING-02] Extracts first-class execution metadata key-values directly from a ticket file:
-        Context, Seam, Verification, Guardrails, Status, Blocked by, and Title.
+        [ING-02][EDGE-OWN-01] Extracts first-class execution metadata key-values directly from a ticket file:
+        Context, Seam, Must Not Touch, Verification, Guardrails, Status, Blocked by, and Title.
         Normalizes CRLF, strips HTML comments, supports continuation bullet lines,
-        and canonicalizes key casing. Raises ValueError if required execution keys are missing.
+        and canonicalizes key casing. If Must Not Touch is absent or empty, defaults to
+        single-ticket frontier default ([EDGE-OWN-01]). Raises ValueError if required
+        execution keys (Context, Seam, Verification, Guardrails) are missing.
         """
         if not ticket_path.is_file():
             raise FileNotFoundError(f"Ticket file does not exist: {ticket_path}")
@@ -3823,6 +3828,10 @@ class ManifestValidator:
                 raise ValueError(
                     f"Ticket '{ticket_path.name}' is missing required metadata key: '**{req_key}:**'"
                 )
+
+        # [EDGE-OWN-01]: Single-ticket frontier with empty/absent sibling set defaults Must Not Touch to none
+        if "Must Not Touch" not in meta or not meta["Must Not Touch"].strip():
+            meta["Must Not Touch"] = self.DEFAULT_MUST_NOT_TOUCH
 
         return meta
 
@@ -9709,12 +9718,12 @@ Upon completing TDD and compiler verification, report back via send_message adhe
            - Step 5: Documents Single-Ticket Termination Invariant ([TERM-01]), concluding turn immediately
              with Recommend-and-Stop upon ticket resolution and completion artifact rendering.
            - Step 5: Strictly bars DAG frontier recalculation or claiming downstream tickets in the same session ([TERM-01]).
-           - Mentions Anti-Frontier-Draining and exclusivity of frontier draining for /implement-spec ([TERM-02]).
+           - Mentions Anti-Frontier-Draining and exclusivity of frontier draining for /implement-spawn and native /swarm ([TERM-02]).
            - Common Rationalizations & Red Flags reference Single-Ticket Termination / Anti-Frontier-Draining.
         2. rules/subagent-orchestration.md:
            - Declares scenario tags [TERM-01] and [TERM-02]
            - Documents Single-Ticket Termination Invariant (Anti-Frontier-Draining) under Sub-Trigger A2.
-           - Documents in Section 4 that autonomous frontier recalculation is exclusively reserved for /implement-spec (Sub-Trigger A1).
+           - Documents in Section 4 that autonomous frontier recalculation is exclusively reserved for /implement-spawn and native /swarm.
         3. rules/gemini-behavior-guardrails.md:
            - Declares scenario tags [TERM-01] and [TERM-02]
            - Section 4 (Phase Boundary & "Recommend-and-Stop" Enforcement) documents Single-Ticket Termination Invariant.
@@ -9778,8 +9787,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md must reference scenario [TERM-02]"))
                 if "Single-Ticket Termination Invariant" not in orch_content:
                     errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md must document Single-Ticket Termination Invariant"))
-                if not re.search(r"(?i)(?:exclusively\s+reserved\s+for|exclusively\s+permitted\s+under)\s+`?/implement-spec`?", orch_content):
-                    errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md must specify frontier draining is exclusively reserved for /implement-spec"))
+                if not re.search(r"(?i)(?:exclusively\s+reserved\s+for|exclusively\s+permitted\s+under)\s+`?/implement-spawn`?", orch_content):
+                    errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md must specify frontier draining is exclusively reserved for /implement-spawn and native /swarm"))
 
                 s4_match = re.search(r"## 4\.\s+Swarm Orchestration & Concurrency Lifecycle.*?(?=\n## |\Z)", orch_content, re.DOTALL)
                 if not s4_match:
@@ -9788,8 +9797,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     s4 = s4_match.group(0)
                     if "[TERM-02]" not in s4:
                         errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md Section 4 must reference scenario [TERM-02]"))
-                    if not re.search(r"(?i)(?:exclusively\s+reserved\s+for|exclusively\s+permitted\s+under)\s+`?/implement-spec`?", s4):
-                        errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md Section 4 must specify frontier draining exclusivity for /implement-spec"))
+                    if not re.search(r"(?i)(?:exclusively\s+reserved\s+for|exclusively\s+permitted\s+under)\s+`?/implement-spawn`?", s4):
+                        errors.append(ValidationError(subagent_rules, "TERMINATION_INVARIANT_VIOLATION", "rules/subagent-orchestration.md Section 4 must specify frontier draining exclusivity for /implement-spawn and native /swarm"))
             except Exception as exc:
                 errors.append(ValidationError(subagent_rules, "FILE_READ_ERROR", f"Could not read {subagent_rules.name}: {exc}"))
 
@@ -12832,8 +12841,549 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
     validate_manifest_sync = validate_downstream_manifest_sync
 
+    def _validate_decommissioned_skill_dir(self, skills_dir: Path) -> list[ValidationError]:
+        """Reject reintroduction of the decommissioned skills/implement-spec directory."""
+        decom_skill_dir = skills_dir / "implement-spec"
+        if not decom_skill_dir.exists():
+            return []
+        return [
+            ValidationError(
+                decom_skill_dir,
+                "DECOMMISSIONED_SKILL_ORPHAN",
+                "Decommissioned skill directory 'skills/implement-spec' must not exist on disk (ADR 0050)",
+            )
+        ]
 
+    def _validate_decommissioned_manifest_entries(
+        self,
+        manifest_path: Path,
+        data: Mapping[str, object],
+        *,
+        check_skill_count: bool = False,
+    ) -> list[ValidationError]:
+        """Reject /implement-spec entries in plugin.json and optionally enforce the 25-skill count."""
+        errors: list[ValidationError] = []
+        skills = data.get("skills")
+        if isinstance(skills, list):
+            for item in skills:
+                if not isinstance(item, str):
+                    continue
+                clean_item = item.strip()
+                if clean_item.startswith("./"):
+                    clean_item = clean_item[2:]
+                if Path(clean_item).name == "implement-spec" or clean_item == "skills/implement-spec":
+                    errors.append(
+                        ValidationError(
+                            manifest_path,
+                            "DECOMMISSIONED_SKILL_REFERENCE",
+                            f"Skills manifest entry '{item}' references decommissioned skill 'implement-spec' (ADR 0050)",
+                        )
+                    )
+            if check_skill_count and len(skills) != 25:
+                errors.append(
+                    ValidationError(
+                        manifest_path,
+                        "CANONICAL_SKILL_COUNT_MISMATCH",
+                        f"plugin.json 'skills' must declare exactly 25 canonical skills, got {len(skills)}",
+                    )
+                )
 
+        suggested_prompts = data.get("suggestedPrompts")
+        if isinstance(suggested_prompts, list):
+            for item in suggested_prompts:
+                if isinstance(item, str) and "/implement-spec" in item:
+                    errors.append(
+                        ValidationError(
+                            manifest_path,
+                            "DECOMMISSIONED_SKILL_REFERENCE",
+                            f"Suggested prompt '{item}' references decommissioned skill '/implement-spec' (ADR 0050)",
+                        )
+                    )
+        return errors
+
+    def _scan_forbidden_tokens(
+        self,
+        files: Sequence[Path],
+        token_specs: Sequence[tuple[str, str, str]],
+    ) -> tuple[int, list[ValidationError]]:
+        """Scan files for decommissioned rule, skill, or eval tokens."""
+        scanned = 0
+        errors: list[ValidationError] = []
+        for file_path in files:
+            if not file_path.is_file():
+                continue
+            scanned += 1
+            try:
+                content = file_path.read_text(encoding="utf-8")
+            except Exception as exc:
+                errors.append(ValidationError(file_path, "FILE_READ_ERROR", f"Could not read {file_path.name}: {exc}"))
+                continue
+            for token, category, description in token_specs:
+                if token in content:
+                    errors.append(
+                        ValidationError(
+                            file_path,
+                            category,
+                            f"File '{file_path}' must not reference {description} (ADR 0050)",
+                        )
+                    )
+        return scanned, errors
+
+    def validate_decommissioned_implement_spec(
+        self,
+        root_dir: Path | str,
+    ) -> tuple[int, list[ValidationError]]:
+        """
+        Validate permanent decommissioning of /implement-spec and Sub-Trigger A1 ([DECOM-01], [DECOM-02], [ERR-DECOM-01], [EDGE-DECOM-01], ADR 0050).
+        Enforces canonical 25-skill suite and rejects lingering artifacts or references across plugin.json, rules/, skills/, and evals/cases/.
+        """
+        root = Path(root_dir)
+        errors: list[ValidationError] = []
+        scanned = 0
+
+        scanned += 1
+        errors.extend(self._validate_decommissioned_skill_dir(root / "skills"))
+
+        impl_spec_eval = root / "evals" / "cases" / "implement-spec.json"
+        scanned += 1
+        if impl_spec_eval.exists():
+            errors.append(
+                ValidationError(
+                    impl_spec_eval,
+                    "DECOMMISSIONED_EVAL_ORPHAN",
+                    "Decommissioned eval case 'evals/cases/implement-spec.json' must not exist on disk (ADR 0050)",
+                )
+            )
+
+        manifest_path = root / "plugin.json"
+        if manifest_path.is_file():
+            scanned += 1
+            try:
+                manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if isinstance(manifest_data, dict):
+                    errors.extend(
+                        self._validate_decommissioned_manifest_entries(
+                            manifest_path,
+                            manifest_data,
+                            check_skill_count=True,
+                        )
+                    )
+            except Exception as exc:
+                errors.append(ValidationError(manifest_path, "FILE_READ_ERROR", f"Could not inspect plugin.json: {exc}"))
+
+        rules_dir = root / "rules"
+        if rules_dir.is_dir():
+            rule_scanned, rule_errors = self._scan_forbidden_tokens(
+                sorted(rules_dir.rglob("*.md")),
+                (
+                    ("Sub-Trigger A1", "DECOMMISSIONED_RULE_REFERENCE", "excised 'Sub-Trigger A1'"),
+                    ("/implement-spec", "DECOMMISSIONED_SKILL_REFERENCE", "decommissioned '/implement-spec'"),
+                ),
+            )
+            scanned += rule_scanned
+            errors.extend(rule_errors)
+
+        skills_dir = root / "skills"
+        if skills_dir.is_dir():
+            skill_scanned, skill_errors = self._scan_forbidden_tokens(
+                sorted(skills_dir.rglob("*.md")),
+                (("/implement-spec", "DECOMMISSIONED_SKILL_REFERENCE", "decommissioned '/implement-spec'"),),
+            )
+            scanned += skill_scanned
+            errors.extend(skill_errors)
+
+        eval_cases_dir = root / "evals" / "cases"
+        if eval_cases_dir.is_dir():
+            eval_scanned, eval_errors = self._scan_forbidden_tokens(
+                sorted(eval_cases_dir.glob("*.json")),
+                (("implement-spec", "DECOMMISSIONED_EVAL_REFERENCE", "decommissioned 'implement-spec'"),),
+            )
+            scanned += eval_scanned
+            errors.extend(eval_errors)
+
+        return scanned, errors
+
+    def validate_atomic_command_discipline(self, command_line: str) -> tuple[bool, list[str]]:
+        """
+        [EDGE-SANDBOX-01] Validates that a command string adheres to focused, atomic unsandboxed execution discipline:
+        - Must not be wrapped in shell wrappers ('env', 'sudo', 'eval').
+        - Must not chain execution or pipeline commands via multi-stage shell constructs ('|', '&&', ';', '||').
+        - Preserves prefix-based command approval compatibility.
+        """
+        reasons: list[str] = []
+        cleaned = command_line.strip()
+        if not cleaned:
+            return True, []
+
+        tokens = cleaned.split()
+        first_token = tokens[0] if tokens else ""
+        if first_token == "sudo":
+            reasons.append("Disallowed wrapper 'sudo': command must be invoked directly without privilege escalation wrappers")
+        elif first_token == "env":
+            reasons.append("Disallowed wrapper 'env': command must be invoked directly without environment wrapper chaining")
+        elif first_token == "eval":
+            reasons.append("Disallowed wrapper 'eval': command must be invoked directly without shell eval wrapper")
+
+        in_single_quote = False
+        in_double_quote = False
+        i = 0
+        n = len(cleaned)
+        has_pipe = False
+        has_chain = False
+
+        while i < n:
+            ch = cleaned[i]
+            if ch == "'" and not in_double_quote:
+                in_single_quote = not in_single_quote
+            elif ch == '"' and not in_single_quote:
+                in_double_quote = not in_double_quote
+            elif not in_single_quote and not in_double_quote:
+                if ch == "|":
+                    if i + 1 < n and cleaned[i + 1] == "|":
+                        has_chain = True
+                        i += 1
+                    else:
+                        has_pipe = True
+                elif ch == "&":
+                    if i + 1 < n and cleaned[i + 1] == "&":
+                        has_chain = True
+                        i += 1
+                elif ch == ";":
+                    has_chain = True
+            i += 1
+
+        if has_pipe:
+            reasons.append("Disallowed multi-stage shell pipeline ('|'): commands executed under BypassSandbox: true must be focused and atomic")
+        if has_chain:
+            reasons.append("Disallowed chained command execution ('&&', '||', ';'): commands executed under BypassSandbox: true must be focused and atomic")
+
+        return len(reasons) == 0, reasons
+
+    def check_boundary_ownership_violations(
+        self,
+        modified_files: Sequence[str | Path] | str,
+        must_not_touch: Sequence[str | Path] | str,
+        revert: bool = False,
+        repo_root: Path | str | None = None,
+    ) -> tuple[bool, list[str], str]:
+        """
+        [ERR-OWN-01] Checks modified files against Must Not Touch sibling frontier file boundaries:
+        - Parses modified files from Sequence of paths or git status --porcelain / git diff --name-only string.
+        - Parses prohibited paths from Sequence or comma/newline separated string.
+        - If Must Not Touch indicates None (single frontier), no violations are reported ([EDGE-OWN-01]).
+        - If any file listed under Must Not Touch was modified, returns (False, violations, diagnostic).
+        - If revert=True and repo_root is provided, automatically reverts the unauthorized modifications
+          (via git checkout / git restore or file restoration) before slice commit creation.
+        """
+        raw_prohibited: list[str] = []
+        if isinstance(must_not_touch, (list, tuple, set)):
+            raw_prohibited = [str(p).strip() for p in must_not_touch if str(p).strip()]
+        else:
+            raw_str = str(must_not_touch).strip()
+            raw_prohibited = [f.strip() for f in re.split(r"[\n,]+", raw_str) if f.strip()]
+
+        # Filter out items that indicate 'None' (e.g. single-ticket frontier default [EDGE-OWN-01])
+        filtered_prohibited: list[str] = []
+        for item in raw_prohibited:
+            cleaned = item.strip().strip("\"'")
+            if cleaned.lower().startswith("none"):
+                continue
+            filtered_prohibited.append(cleaned)
+
+        if not filtered_prohibited:
+            return True, [], ""
+
+        prohibited_paths: list[PurePosixPath] = []
+        seen_prohibited: set[str] = set()
+        for p in filtered_prohibited:
+            norm = p.replace("\\", "/").strip().lstrip("./").rstrip("/")
+            if not norm or norm == ".":
+                continue
+            posix_p = PurePosixPath(norm)
+            norm_str = posix_p.as_posix()
+            if norm_str not in seen_prohibited:
+                seen_prohibited.add(norm_str)
+                prohibited_paths.append(posix_p)
+
+        mod_paths: list[str] = []
+        if isinstance(modified_files, str):
+            for line in modified_files.splitlines():
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                # Match git status --porcelain format (e.g., ' M path/to/file', '?? path/to/file')
+                porcelain_match = re.match(r"^[ MADRCU?!]{1,2}\s+(.*)$", stripped)
+                if porcelain_match:
+                    path_part = porcelain_match.group(1).strip()
+                    if "->" in path_part:
+                        path_part = path_part.split("->")[-1].strip()
+                    mod_paths.append(path_part.strip("\"'"))
+                else:
+                    mod_paths.append(stripped.strip("\"'"))
+        else:
+            mod_paths = [str(p).strip().strip("\"'") for p in modified_files if str(p).strip()]
+
+        violations: list[str] = []
+        for mod in mod_paths:
+            norm_mod = mod.replace("\\", "/").strip().lstrip("./").rstrip("/")
+            if not norm_mod or norm_mod == ".":
+                continue
+            mod_posix = PurePosixPath(norm_mod)
+            mod_norm_str = mod_posix.as_posix()
+            for prob_posix in prohibited_paths:
+                if mod_posix == prob_posix or mod_posix.is_relative_to(prob_posix):
+                    if mod_norm_str not in violations:
+                        violations.append(mod_norm_str)
+                    break
+
+        if not violations:
+            return True, [], ""
+
+        diagnostic = (
+            f"BOUNDARY_OWNERSHIP_VIOLATION ([ERR-OWN-01]): Unauthorized modifications detected in "
+            f"Must Not Touch sibling frontier file(s): {', '.join(violations)}. Worker exceeded architectural boundary."
+        )
+
+        if revert and repo_root is not None:
+            root = Path(repo_root)
+            for v in violations:
+                try:
+                    res = subprocess.run(
+                        ["git", "checkout", "HEAD", "--", v],
+                        cwd=str(root),
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    if res.returncode != 0:
+                        subprocess.run(
+                            ["git", "restore", "--staged", "--worktree", v],
+                            cwd=str(root),
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                        )
+                except Exception:
+                    pass
+
+        return False, violations, diagnostic
+
+    def validate_double_verification_boundary(
+        self,
+        ticket_or_meta: dict[str, str] | Path | str,
+        modified_files: Sequence[str | Path] | str | None = None,
+        repo_root: Path | str | None = None,
+        revert: bool = False,
+    ) -> tuple[bool, list[str], str]:
+        """
+        [ERR-OWN-01] Validates boundary ownership at the Double-Verification Gate:
+        Extracts Must Not Touch from ticket metadata, determines modified files
+        (inspecting git status --porcelain in repo_root if not explicitly provided),
+        and asserts zero modifications to sibling frontier files.
+        """
+        if isinstance(ticket_or_meta, (str, Path)):
+            p = Path(ticket_or_meta)
+            meta = self.extract_ticket_metadata(p)
+        else:
+            meta = ticket_or_meta
+
+        must_not_touch = meta.get("Must Not Touch", self.DEFAULT_MUST_NOT_TOUCH)
+
+        if modified_files is None and repo_root is not None:
+            root = Path(repo_root)
+            try:
+                proc = subprocess.run(
+                    ["git", "status", "--porcelain"],
+                    cwd=str(root),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                modified_files = proc.stdout
+            except Exception:
+                modified_files = ""
+
+        return self.check_boundary_ownership_violations(
+            modified_files=modified_files or [],
+            must_not_touch=must_not_touch,
+            revert=revert,
+            repo_root=repo_root,
+        )
+
+    def validate_orchestration_invariants(
+        self, root_dir: Path | str = REPO_ROOT
+    ) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Sandbox Guardrail Integrity and Atomic Unsandboxed Command Discipline ([SANDBOX-01], [ERR-SANDBOX-01], [EDGE-SANDBOX-01]):
+        Mechanically verifies that:
+        1. skills/implement/SKILL.md
+        2. skills/to-spec/SKILL.md
+        3. rules/orchestration/trigger-a-spec-and-implementation.md
+        contain:
+        - First-Attempt Unsandboxed Execution directive ('BypassSandbox: true' on first run_command call) ([SANDBOX-01], [ERR-SANDBOX-01]).
+        - Atomic unsandboxed command execution discipline without shell wrapper chaining ('env', 'sudo', 'eval' or pipelines) ([EDGE-SANDBOX-01]).
+        """
+        errors: list[ValidationError] = []
+        root = Path(root_dir)
+        target_rel_paths: tuple[Path, ...] = (
+            Path("skills/implement/SKILL.md"),
+            Path("skills/to-spec/SKILL.md"),
+            Path("rules/orchestration/trigger-a-spec-and-implementation.md"),
+        )
+        scanned = len(target_rel_paths)
+
+        for rel_path in target_rel_paths:
+            file_path = root / rel_path
+            if not file_path.is_file():
+                errors.append(
+                    ValidationError(
+                        file_path,
+                        "ORCHESTRATION_INVARIANT_VIOLATION",
+                        f"Missing required orchestration file '{rel_path}'",
+                    )
+                )
+                continue
+
+            try:
+                content = file_path.read_text(encoding="utf-8")
+            except Exception as exc:
+                errors.append(
+                    ValidationError(
+                        file_path,
+                        "FILE_READ_ERROR",
+                        f"Could not read orchestration file '{rel_path}': {exc}",
+                    )
+                )
+                continue
+
+            # Invariant 1: First-Attempt Unsandboxed Execution directive (BypassSandbox: true) ([SANDBOX-01], [ERR-SANDBOX-01])
+            has_bypass_sandbox = bool(re.search(r"BypassSandbox:\s*true", content))
+            has_sandbox_tag = "[SANDBOX-01]" in content or bool(re.search(r"(?i)first-attempt\s+unsandboxed", content))
+            if not (has_bypass_sandbox and has_sandbox_tag):
+                errors.append(
+                    ValidationError(
+                        file_path,
+                        "ORCHESTRATION_INVARIANT_VIOLATION",
+                        f"'{rel_path}' must mandate First-Attempt Unsandboxed Execution with 'BypassSandbox: true' directive ([SANDBOX-01])",
+                    )
+                )
+
+            # Invariant 2: Atomic unsandboxed command discipline without wrapper chaining (env, sudo, eval) ([EDGE-SANDBOX-01])
+            has_edge_sandbox_tag = "[EDGE-SANDBOX-01]" in content or bool(re.search(r"(?i)atomic\s+(?:unsandboxed\s+)?command", content))
+            has_no_wrappers = bool(
+                re.search(r"(?i)without\s+wrapping.*?(?:env|sudo|eval)", content)
+                or (re.search(r"\benv\b", content) and re.search(r"\bsudo\b", content) and re.search(r"\beval\b", content))
+            )
+            if not (has_edge_sandbox_tag and has_no_wrappers):
+                errors.append(
+                    ValidationError(
+                        file_path,
+                        "ORCHESTRATION_INVARIANT_VIOLATION",
+                        f"'{rel_path}' must mandate atomic unsandboxed command execution discipline without shell wrapper chaining (env, sudo, eval) ([EDGE-SANDBOX-01])",
+                    )
+                )
+
+        return scanned, errors
+
+    def validate_swarm_composition_invariants(
+        self, root_dir: Path | str = REPO_ROOT
+    ) -> tuple[int, list[ValidationError]]:
+        """
+        [SWARM-COMP-01] [ERR-SWARM-COMP-01] [EDGE-SWARM-COMP-01]
+        Validates Native Swarm Composition, Lazy Verifier Activation, and Scaling Ratio Invariants:
+        Mechanically verifies that:
+        1. skills/implement-spawn/SKILL.md
+        2. skills/ask-matt/SKILL.md
+        both contain:
+        - Lazy Verifier Activation invariant and premature Turn 1 verifier spawning prohibition
+          via swarm{action: "add"} alongside @author wasting ~16,000 input tokens ([ERR-SWARM-COMP-01]).
+        - Isolated Git worktree execution rule via workspace: "share" ([ERR-SWARM-COMP-01]).
+        - Verifier scaling ratio of 1 @verifier per 2–4 @author workers ([EDGE-SWARM-COMP-01]).
+        - Single-ticket routing to /implement rather than incurring multi-agent /swarm board overhead ([EDGE-SWARM-COMP-01]).
+        """
+        errors: list[ValidationError] = []
+        root = Path(root_dir)
+        target_rel_paths: tuple[Path, ...] = (
+            Path("skills/implement-spawn/SKILL.md"),
+            Path("skills/ask-matt/SKILL.md"),
+        )
+        scanned = len(target_rel_paths)
+
+        for rel_path in target_rel_paths:
+            file_path = root / rel_path
+            if not file_path.is_file():
+                errors.append(
+                    ValidationError(
+                        file_path,
+                        "SWARM_COMPOSITION_INVARIANT_VIOLATION",
+                        f"Missing required runbook file '{rel_path}'",
+                    )
+                )
+                continue
+
+            try:
+                content = file_path.read_text(encoding="utf-8")
+            except Exception as exc:
+                errors.append(
+                    ValidationError(
+                        file_path,
+                        "FILE_READ_ERROR",
+                        f"Could not read runbook file '{rel_path}': {exc}",
+                    )
+                )
+                continue
+
+            # Invariant 1: Lazy Verifier Activation and prohibition of premature Turn 1 verifier spawning ([ERR-SWARM-COMP-01])
+            has_lazy_verifier = bool(re.search(r"(?i)lazy\s+verifier\s+activation", content))
+            has_err_tag = "[ERR-SWARM-COMP-01]" in content
+            has_swarm_action_add = bool(re.search(r'swarm\{\s*action:\s*"add"\s*\}', content))
+            has_verifier_token_waste = bool(re.search(r"16,?000", content))
+            if not (has_lazy_verifier and has_err_tag and has_swarm_action_add and has_verifier_token_waste):
+                errors.append(
+                    ValidationError(
+                        file_path,
+                        "SWARM_COMPOSITION_INVARIANT_VIOLATION",
+                        f"'{rel_path}' must document Lazy Verifier Activation and explicitly forbid premature Turn 1 verifier spawning via swarm{{action: \"add\"}} wasting ~16,000 input tokens ([ERR-SWARM-COMP-01])",
+                    )
+                )
+
+            # Invariant 2: Isolated Git worktrees rule via workspace: "share" ([ERR-SWARM-COMP-01])
+            has_workspace_share = bool(re.search(r'workspace:\s*"share"', content))
+            if not has_workspace_share:
+                errors.append(
+                    ValidationError(
+                        file_path,
+                        "SWARM_COMPOSITION_INVARIANT_VIOLATION",
+                        f"'{rel_path}' must document isolated Git worktree execution rule with 'workspace: \"share\"' ([ERR-SWARM-COMP-01])",
+                    )
+                )
+
+            # Invariant 3: Verifier scaling ratio of 1 @verifier per 2-4 @author workers ([EDGE-SWARM-COMP-01])
+            has_edge_tag = "[EDGE-SWARM-COMP-01]" in content
+            has_scaling_ratio = bool(re.search(r"1\s*`?@verifier`?\s*per\s*2[–\-]4\s*`?@author", content))
+            if not (has_edge_tag and has_scaling_ratio):
+                errors.append(
+                    ValidationError(
+                        file_path,
+                        "SWARM_COMPOSITION_INVARIANT_VIOLATION",
+                        f"'{rel_path}' must document verifier scaling ratio of 1 @verifier per 2–4 @author workers ([EDGE-SWARM-COMP-01])",
+                    )
+                )
+
+            # Invariant 4: Single-ticket routing to /implement (frontier size 1) ([EDGE-SWARM-COMP-01])
+            has_single_ticket_routing = bool(re.search(r"/implement", content)) and bool(
+                re.search(r"(?i)(?:frontier\s*size\s*1|single\s*(?:unblocked\s*)?ticket)", content)
+            )
+            if not has_single_ticket_routing:
+                errors.append(
+                    ValidationError(
+                        file_path,
+                        "SWARM_COMPOSITION_INVARIANT_VIOLATION",
+                        f"'{rel_path}' must direct single-ticket execution to /implement micro-swarms rather than native /swarm ([EDGE-SWARM-COMP-01])",
+                    )
+                )
+
+        return scanned, errors
 
 
 SKIPPED_SCHEMES: tuple[str, ...] = (
@@ -13553,6 +14103,24 @@ def run_integrity_check(
     if verbose or not parity_errors:
         reporter.report_success("11-asset installer parity & cache hygiene across distribution channels", parity_scanned)
 
+    # 3zq. Decommissioned implement-spec & canonical 25-skill suite enforcement ([DECOM-01], [ERR-DECOM-01], ADR 0050)
+    decom_scanned, decom_errors = manifest_validator.validate_decommissioned_implement_spec(root_dir)
+    all_errors.extend(decom_errors)
+    if verbose or not decom_errors:
+        reporter.report_success("decommissioned implement-spec & canonical 25-skill suite ([DECOM-01])", decom_scanned)
+
+    # 3zr. Sandbox guardrail integrity check & atomic unsandboxed command discipline ([SANDBOX-01], [ERR-SANDBOX-01], [EDGE-SANDBOX-01])
+    orch_inv_scanned, orch_inv_errors = manifest_validator.validate_orchestration_invariants(root_dir)
+    all_errors.extend(orch_inv_errors)
+    if verbose or not orch_inv_errors:
+        reporter.report_success("sandbox guardrail integrity check & atomic unsandboxed command discipline", orch_inv_scanned)
+
+    # 3zs. Native swarm lazy verifier activation & scaling ratio invariants ([SWARM-COMP-01], [ERR-SWARM-COMP-01], [EDGE-SWARM-COMP-01])
+    swarm_comp_scanned, swarm_comp_errors = manifest_validator.validate_swarm_composition_invariants(root_dir)
+    all_errors.extend(swarm_comp_errors)
+    if verbose or not swarm_comp_errors:
+        reporter.report_success("native swarm lazy verifier activation & scaling ratio invariants", swarm_comp_scanned)
+
     if check_collisions:
         collision_pairs, collision_errors = manifest_validator.check_skill_collisions(skills_dir)
         all_errors.extend(collision_errors)
@@ -13575,6 +14143,14 @@ def run_integrity_check(
         reporter.report_success(f"internal markdown links & anchors across {doc_count} documents", link_count)
 
     if all_errors:
+        deduped_errors: list[ValidationError] = []
+        seen_keys: set[tuple[Path, str, str]] = set()
+        for validation_err in all_errors:
+            key = (validation_err.file_path, validation_err.category, validation_err.message)
+            if key not in seen_keys:
+                seen_keys.add(key)
+                deduped_errors.append(validation_err)
+        all_errors = deduped_errors
         reporter.report_errors(all_errors, root_dir)
 
     reporter.report_summary(

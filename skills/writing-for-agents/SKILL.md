@@ -176,7 +176,7 @@ Authoring instructions that agents execute in downstream sessions or delegate to
 
 ### 5. Session Architecture: Command Center vs. Worker Hygiene
 
-1. **Command Center Sessions (`/to-tickets`, `/implement-spec`)**:
+1. **Command Center Sessions (`/to-tickets`, `/implement-spawn`)**:
    - The primary conversation where upstream planning, grilling (`/grill-with-docs`), and specification (`/to-spec`) occurred.
    - Holds the complete, unpolluted domain context, architectural rationale, and global task graph state.
    - **Clean Visual Task Dashboards [DASH-01]**: Synthesizes clean visual task graph artifacts containing only the interactive Mermaid dependency DAG (`graph TD`) and Markdown status progress table. Strictly prohibits raw starter prompt code blocks in artifacts.

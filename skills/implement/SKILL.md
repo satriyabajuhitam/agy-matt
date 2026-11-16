@@ -39,8 +39,9 @@ flowchart TD
 1. **Intelligent Ticket Ingestion & Explicit Path Priority ([ING-01])**:
    - Explicit syntax: `/implement .scratch/<feature-slug>/issues/<NN>-<slug>.md` (Authoritative explicit path).
    - Shorthand syntax: `/implement <NN>` (e.g. `/implement 01`). Locates `.scratch/<feature-slug>/issues/<NN>-*.md` without asking operator for full path or metadata strings.
-2. **Autonomous Execution Metadata Extraction ([ING-02])**:
-   - Extract contracts: `**Context:**`, `**Seam:**`, `**Verification:**`, `**Guardrails:**`.
+2. **Autonomous Execution Metadata Extraction ([ING-02], [OWN-01])**:
+   - Extract contracts: `**Context:**`, `**Seam:**`, `**Must Not Touch:**`, `**Verification:**`, `**Guardrails:**`.
+   - If `**Must Not Touch:**` is absent in single-ticket frontiers, default to `None (sole active frontier ticket — restrict edits strictly to declared Seam and its corresponding test file)` ([EDGE-OWN-01]).
    - Inspect spec section via `view_file`. Settle technical forks via empirical verification / runnable proof. Step 1 must explicitly document [PRUNE] ticket verification.
 3. **Deterministic Pre-Flight Ticket Rejection Gate ([REJ-01], [REJ-02], [COMP-01])**:
    - The ticket must include line range anchors (`#L`), mandate concrete seam anchor with symbol ('#symbol') (strictly prohibit broad directories in Seam), mandate targeted test commands in Verification (strictly prohibit broad repository test suites in Verification), mandate Given/When/Then or BDD scenarios in Acceptance Criteria ([TRACK12_ANTI_SCENARIO_LOSS_VIOLATION]), and mandate Completion Protocol in ticket ([COMP-01]).
@@ -55,7 +56,7 @@ flowchart TD
    - Must restrict pre-flight file reads to at most two files (ticket + spec) ([PRE-02]). Dispatch on Turn 1 or Turn 2.
 8. **Autonomous Routing & Single-Hop Builder ([ORCH-01], [ORCH-02])**:
    - Direct Mode (`--direct`): For 1-line hotfixes, execute inline in primary session via [TDD Skill](../tdd/SKILL.md) and jump to Step 4.
-   - Single-Hop Delegation: Dispatch `spec-implementer` (`Workspace: "inherit"`), keeping the primary chat session free from raw test runner logs and intermediate file edits, preventing Antigravity auto-compaction.
+   - Single-Hop Delegation: Dispatch `spec-implementer` (`Workspace: "inherit"`, `"Model": "inherit"`), keeping the primary chat session free from raw test runner logs and intermediate file edits, preventing Antigravity auto-compaction.
 
 ### Step 2: Milestone 1 Notification & Stage 1 Builder Subagent Dispatch ([ORCH-01])
 
@@ -64,16 +65,25 @@ flowchart TD
      ```markdown
      > 🚀 **Stage 1 (Builder)**: Subagent `spec-implementer` active in background. Standing by for completion...
      ```
-2. **Autonomous Brief & Given/When/Then Scenario Binding ([ORCH-01], [PRUNE-01])**:
+2. **Autonomous Brief & Given/When/Then Scenario Binding ([ORCH-01], [PRUNE-01], [OWN-01])**:
    - Construct 6-field brief. Translate Given/When/Then Scenario Binding 1:1 to public seam tests. Subagents observe fast-path targeting [FAST-01].
-   - **Ticket Mutation & Commit Prohibition in Brief Guardrails ([GATE-01], [PRUNE-01])**:
+   - **Boundary Ownership & Must Not Touch Guardrail Injection ([OWN-01], [EDGE-OWN-01])**:
+     The Pipeline Coordinator injects both the owned `**Seam:**` boundary and the `**Must Not Touch:**` exclusion list into the 6-field brief for Stage 1 (and Stage 2 Active Improvement Worker in Step 3.4) workers:
+     - `<architectural_seam>`: Explicitly defines owned targets (from `**Seam:**` and its corresponding test file) and prohibited sibling files (from `**Must Not Touch:**`, or `None (sole active frontier ticket — restrict edits strictly to declared Seam and its corresponding test file)`).
+     - `<strict_guardrails>`: Enforces `Must Not Touch list: <sibling active-frontier files>` (strictly prohibited from modifying any file listed under Must Not Touch; coordinator rejects commits with boundary ownership violation diagnostics if touched per `[ERR-OWN-01]`).
+   - **Ticket Mutation & Commit Prohibition in Brief Guardrails ([GATE-01], [PRUNE-01], [SANDBOX-01], [EDGE-SANDBOX-01])**:
      The brief template `<strict_guardrails>` strictly mandates:
+     - First-Attempt Unsandboxed Execution ([SANDBOX-01]): On Linux hosts, pass `BypassSandbox: true` on the very first `run_command` call without attempting `BypassSandbox: false` first, preventing "readonly /etc/*: globs not supported" sandbox retry turns.
+     - Atomic Unsandboxed Command Discipline ([EDGE-SANDBOX-01]): Under `BypassSandbox: true` on Linux hosts, invoke focused, atomic commands (such as `./scripts/verify-build.sh` or `python3 -m unittest <test-module>`) without wrapping them in shell wrappers (`env`, `sudo`, `eval`) or multi-stage shell pipelines, preserving prefix-based command approval compatibility.
      - Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Only the Pipeline Coordinator executes resolve-ticket.sh in Step 5.
      - Prohibition of Intermediate Commits ([PRUNE-01]): NEVER execute `git add` or `git commit`. Subagents report stage completion without committing to HEAD.
      - Subagents report stage completion without ticket-level resolution status.
+     - Boundary Ownership: Strictly prohibit modifying any files listed in `Must Not Touch` ([OWN-01]).
      - NEVER attempt cross-conversation ConnectRPC signaling (`agentapi_client` or IPC).
-3. **Skeptical Reporting Protocol & Circuit Breaker**:
-   - Builder returns `send_message` with Skepticism Disclaimer template:
+3. **Skeptical Reporting Protocol & Zero-Copy On-Disk Stage Handoff ([ZCOPY-01], [EDGE-ZCOPY-01])**:
+   - Builder writes its full Skeptical Reporting Protocol report (Skepticism Disclaimer, 3-Tier Verification Record, and modified files) atomically (`Overwrite: true`) to `.scratch/<feature-slug>/stage1-<ticket-id>.md` on disk and notifies the coordinator via `send_message` with the file path ([ZCOPY-01]).
+   - **Overwrite Idempotency ([EDGE-ZCOPY-01])**: When writing or updating `.scratch/<feature-slug>/stage1-<ticket-id>.md` across retry or repair cycles, the report file is overwritten atomically (`Overwrite: true`) with the latest verification record and modified file list, ensuring Stage 2 reads fresh on-disk state without stale artifact corruption.
+   - Skepticism Disclaimer template:
      ```markdown
      > [!WARNING] **Skepticism Disclaimer**
      > Self-reported green status may harbor subtle edge-case gaps.
@@ -89,14 +99,16 @@ flowchart TD
 1. **Stage Transition ([STATE-02])**: Transition `STAGE_2_BUILDER` to `COMPLETED` and update `execution-state.json` to `STAGE_3_ADAPTIVE_REVIEW` without premature resolution or invoking `./scripts/resolve-ticket.sh`.
 2. **Autonomous Adaptive Review Routing Protocol ([ADAPT-01], [ADAPT-02])**:
    - **Fast Path (~80% Clean Leaf Tickets, 2 to 3 minute turnaround) ([ADAPT-01])**: Must specify at most 2 retry cycles for Fast Path, 100% Deep Verification (zero Unverified warnings), and zero public attack surfaces. Skip Stage 2; advance directly to Step 4.
-   - **Escalation Path (Risk-Triggered Active Review) ([ADAPT-02])**: Must specify 3 or more retry cycles as escalation trigger, Unverified edge cases or warnings, schema mutations, or attack surfaces: `**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`. Coordinator dispatches Stage 2 `code-reviewer` with `Workspace: "inherit"` to stress-test the implementation upon escalation.
+   - **Escalation Path (Risk-Triggered Active Review) ([ADAPT-02])**: Must specify 3 or more retry cycles as escalation trigger, Unverified edge cases or warnings, schema mutations, or attack surfaces: `**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`. Coordinator dispatches Stage 2 `code-reviewer` with `Workspace: "inherit"`, `"Model": "inherit"` to stress-test the implementation upon escalation.
 3. **Milestone 2 Notification (On Escalation)**:
    - Emit blockquote: `> 🔍 **Stage 2 (Improvement)**: Subagent `code-reviewer` active in background. Standing by for audit...`
-4. **Dispatch Active Improvement Worker & Dual-Mode Reviewer Invariant ([ADAPT-02], [IMPR-01], [IMPR-02], [EPHM-01], [TAG-01])**:
+4. **Dispatch Active Improvement Worker & Dual-Mode Reviewer Invariant ([ADAPT-02], [IMPR-01], [IMPR-02], [EPHM-01], [TAG-01], [ZCOPY-01], [EDGE-ZCOPY-01], [ERR-ZCOPY-01])**:
+   - **Rejection of Missing or Empty Stage 1 Report ([ERR-ZCOPY-01])**: Before dispatching Stage 2 Active Improvement Worker or evaluating the Adaptive Review Gate, the Pipeline Coordinator inspects `.scratch/<feature-slug>/stage1-<ticket-id>.md` on disk. If Stage 1 Builder returns `BUILDER_GREEN` via `send_message` but fails to write `.scratch/<feature-slug>/stage1-<ticket-id>.md` or writes a zero-byte file, the coordinator detects the missing or empty artifact on disk, rejects blind Stage 2 dispatch, and halts Stage 2 dispatch to require Stage 1 artifact persistence or escalates via the failure circuit breaker ([ERR-ZCOPY-01]).
    - **Dual-Mode Reviewer Invariant (ADR 0025)**: When Stage 2 Active Review escalation occurs, the Pipeline Coordinator dispatches the improvement worker using `TypeName: "self"` with `Role: "Active Improvement Worker (<ticket-id>)"` and `Workspace: "inherit"`. This ensures the subagent inherits file mutation tools to patch defects in-place on the active workspace, while `agents/code-reviewer.md` remains strictly read-only for passive diff audits.
-   - Spawns a brand-new subagent instance via `invoke_subagent` with `Workspace: "inherit"`, TypeName: 'self', `Role: "Active Improvement Worker (<ticket-id>)"`, and 0 prior tokens ([EPHM-01]). Primary session is strictly prohibited from sending review instructions via `send_message` or reusing Stage 1 subagent ID ([EPHM-02]); cross-stage transitions are mediated exclusively by spawning fresh subagents.
-   - Standardized Three-Tag enclosure (`<original_task>`, `<prior_attempt>`, `<instructions>`) ([TAG-01], [TAG-02]): passes only structured markdown summaries and file pointers; strictly prohibited from dumping raw terminal test runner outputs or verbose compiler logs.
-   - **Active Improvement Worker <strict_guardrails> ([GATE-01], [PRUNE-01])**: Includes `<strict_guardrails>` with Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved. Prohibition of Intermediate Commits ([PRUNE-01]): report stage completion without committing to HEAD. NEVER attempt cross-conversation ConnectRPC signaling (`agentapi_client`).
+   - Spawns a brand-new subagent instance via `invoke_subagent` with `Workspace: "inherit"`, `"Model": "inherit"`, TypeName: 'self', `Role: "Active Improvement Worker (<ticket-id>)"`, and 0 prior tokens ([EPHM-01]). Primary session is strictly prohibited from sending review instructions via `send_message` or reusing Stage 1 subagent ID ([EPHM-02]); cross-stage transitions are mediated exclusively by spawning fresh subagents.
+   - Standardized Three-Tag enclosure (`<original_task>`, `<prior_attempt>`, `<instructions>`) ([TAG-01], [TAG-02], [ZCOPY-01]): passes only structured markdown summaries and file pointers; strictly prohibited from dumping raw terminal test runner outputs or verbose compiler logs.
+   - **Zero-Copy Pointer Handoff ([ZCOPY-01], [EDGE-ZCOPY-01])**: When Stage 2 Active Improvement Worker escalation triggers, the Pipeline Coordinator passes only the on-disk file pointer `.scratch/<feature-slug>/stage1-<ticket-id>.md` inside `<prior_attempt>` without copy-pasting or summarizing the report text in chat memory or the prompt ([ZCOPY-01]). Stage 2 reads the fresh on-disk state without stale artifact corruption ([EDGE-ZCOPY-01]).
+   - **Active Improvement Worker <strict_guardrails> ([GATE-01], [PRUNE-01], [OWN-01], [SANDBOX-01], [EDGE-SANDBOX-01])**: Includes `<strict_guardrails>` with First-Attempt Unsandboxed Execution ([SANDBOX-01]) mandating `BypassSandbox: true` on the very first `run_command` call on Linux hosts without attempting `BypassSandbox: false` first, Atomic Unsandboxed Command Discipline ([EDGE-SANDBOX-01]) invoking focused atomic commands without wrapping in shell wrappers (`env`, `sudo`, `eval`) or pipelines, Ticket Mutation Prohibition: NEVER edit ticket files in .scratch/ or set Status: resolved, Prohibition of Intermediate Commits ([PRUNE-01]): report stage completion without committing to HEAD, Boundary Ownership: Strictly prohibit modifying any files listed in `Must Not Touch` ([OWN-01]), injects owned `**Seam:**` and `**Must Not Touch:**` into `<architectural_seam>` and `<strict_guardrails>`, and NEVER attempt cross-conversation ConnectRPC signaling (`agentapi_client`).
    - Worker must instruct worker to break the prior attempt, instruct in-place defect remediation, and verify exit code 0 ([IMPR-01]).
    - Report via `send_message` with "What the prior attempt got wrong" section specifying failure lineage fields: `Input`, `Expected`, `Actual`, `Root Cause`, Skepticism Disclaimer, and 3-Tier Verification Record ([IMPR-02]).
 5. **Fail-Safe Escalation Degradation Protocol ([ESC-01])**: On timeout or quota exhaustion, mark `ESCALATION_BYPASSED_TIMEOUT`, add risk advisory, advance to Step 4. See [Error Handling and Recovery](references/error-handling-and-recovery.md).
@@ -112,7 +124,10 @@ flowchart TD
    - Anti-False-Green Invariant (Prohibition of Premature Victory): must mandate exit code 0 before resolving the ticket. Defer full repository regression suites to pull request creation.
 4. **Bounded Verification Output Invariant ([BND-01], [BND-02])**:
    - Emits concise summary notification on clean exit 0 ([BND-01]) and does not dump hundreds of lines of passing test traces. On failure, prints error diagnostics, stack traces, and failing assertions ([BND-02]).
-5. **Coordinator Commit Authority ([ORCH-03], [PRUNE-01])**: Pipeline Coordinator retains exclusive authority to commit; subagents are prohibited from committing ([PRUNE-01]). Coordinator executes: `git commit -m "feat(<scope>): <summary>"`.
+5. **Boundary Ownership Verification & Sibling File Revert ([ERR-OWN-01])**:
+   - Before committing, the Pipeline Coordinator executes `git status --porcelain` / `git diff --name-only` to inspect worker modifications against `**Must Not Touch:**`.
+   - If any file listed under `**Must Not Touch:**` was modified, the coordinator rejects the commit with a boundary ownership violation diagnostic (`[ERR-OWN-01]`), and reverts unauthorized modifications (`git checkout -- <file>` or `git restore <file>`) before slice commit creation.
+6. **Coordinator Commit Authority ([ORCH-03], [PRUNE-01])**: Pipeline Coordinator retains exclusive authority to commit; subagents are prohibited from committing ([PRUNE-01]). Coordinator executes: `git commit -m "feat(<scope>): <summary>"`.
 
 ### Step 5: Completion Artifact & Branch Commit
 
@@ -125,14 +140,15 @@ flowchart TD
      `[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> || .agents/plugins/agy-matt/scripts/resolve-ticket.sh <ticket-id> <commit-sha>`
    - Document session.json resolution and state teardown in `execution-state.json`.
 3. **Render Completion Artifact**: Render [Completion Artifact](./resources/completion-artifact-template.md).
-4. **Phase Boundary Transition, Single-Ticket Termination & Prompt Suppression Invariant ([TERM-01], [TERM-02], [EXCL-01], [EXCL-02], [RUN-03], [ERR-EXCL-01], [EDGE-EXCL-01], [EDGE-BIFUR-01])**:
+4. **Phase Boundary Transition, Single-Ticket Termination & Prompt Suppression Invariant ([TERM-01], [TERM-02], [ERR-TERM-01], [EDGE-TERM-01], [EXCL-01], [EXCL-02], [RUN-03], [ERR-EXCL-01], [EDGE-EXCL-01], [EDGE-BIFUR-01])**:
    - **Command Center Prompt Exclusivity ([EXCL-01])**: The Command Center session retains exclusive ownership of phase routing decisions and generating authoritative, copy-pasteable execution briefs for all downstream phases (`/implement`, `/code-review`, `/security-audit`, `/pr`, `/retro`).
    - **Worker Downstream Prompt Suppression ([EXCL-02])**: Fresh worker sessions (`/implement <ticket>`) are strictly forbidden from outputting `/implement <next-ticket>`, `/code-review`, or any subsequent phase commands.
    - **Single-Ticket Frontier Boundary Protection ([ERR-EXCL-01])**: Worker agent execution policy MUST block downstream prompt generation as a boundary violation when attempting to inspect peer ticket dependencies or draft downstream starter prompts for unassigned tickets. The agent MUST suppress all speculative downstream commands from chat output and enforce single-ticket scope by restricting its completion output exclusively to local ticket resolution.
-   - **Final DAG Ticket Resolution Worker Completion ([EDGE-EXCL-01])**: When a fresh worker session executes the final remaining ticket in a task graph DAG where all peer tickets are resolved, passes verification, commits code, and completes local resolution, the worker MUST emit its ultra-lean status confirmation directing the operator to report final completion (`"semua tiket selesai"`) to CC. The worker MUST NOT synthesize `/code-review` briefs or initiate review workflows within the worker tab.
+   - **Worker-Tab Frontier Draining Rejection ([ERR-TERM-01])**: When completing `/implement <ticket-ref>` or receiving an operator prompt attempting to drain subsequent DAG tickets inside the worker tab, the worker strictly refuses in-tab frontier draining, claiming downstream frontier tickets, or invoking deprecated implement-spec. The worker strictly limits execution to the assigned ticket and outputs its bounded 2-line completion confirmation directing the operator back to the Command Center under Recommend-and-Stop.
+   - **Final DAG Ticket Resolution Boundary ([EDGE-TERM-01], [EDGE-EXCL-01])**: When a worker session executes the final remaining ticket in `.scratch/<feature-slug>/task-graph.md` such that `./scripts/resolve-ticket.sh <ticket-id> <commit-sha>` brings the DAG to 100% completion, the worker session still terminates strictly under the Single-Ticket Termination Invariant with its 2-line completion confirmation and Command Center return instruction (`"semua tiket selesai"`). The worker session MUST NOT synthesize `/code-review` briefs, initiate review workflows within the worker tab, or autonomously execute `/code-review`, `/security-audit`, `/pr`, or decommissioned implement-spec from inside the worker tab.
    - **Multi-Turn Worker Termination Hygiene ([EDGE-BIFUR-01])**: When a worker session undergoes multiple turns during implementation and verification, upon final verification success and slice commit creation, the agent MUST NOT synthesize retroactive or predictive summaries of subsequent tickets. The agent MUST conclude the turn strictly with the 2-line status confirmation and Command Center return instruction under Recommend-and-Stop.
    - **Ultra-Lean Status Confirmation & Return Directive ([EXCL-02], [BIFUR-02])**: When execution concludes after passing the Double-Verification Gate and creating a verified slice commit, the worker runbook MUST instruct the worker to emit an ultra-lean status confirmation containing task identity, commit SHA, and report path, and explicitly instruct the operator to return to the Command Center to report completion.
-   - **Single-Ticket Termination Invariant and Anti-Frontier-Draining ([TERM-01], [TERM-02])**: Coordinator immediately concludes its turn under Recommend-and-Stop. Strictly prohibited from recalculating the DAG frontier in the same session; frontier draining is exclusively reserved for `/implement-spec` ([TERM-02]).
+   - **Single-Ticket Termination Invariant and Anti-Frontier-Draining ([TERM-01], [TERM-02], [ERR-ZCOPY-01])**: Coordinator immediately concludes its turn under Recommend-and-Stop. Strictly prohibited from recalculating the DAG frontier in the same session; multi-ticket frontier spawning and reactive auto-chaining are exclusively permitted from the Command Center via `/implement-spawn` (or opt-in native `/swarm` multi-frontier composition), and single-ticket execution under `/implement` categorically rejects draining the frontier ([TERM-02]). Rejects missing or empty Stage 1 artifacts on disk prior to escalation or resolution ([ERR-ZCOPY-01]).
    - **Cross-Conversation Signals Prohibition**: The agent does not output any claim of dispatching cross-conversation signals to Command Center; all state reporting is handled exclusively on disk.
    - **Lean Summary & Immediate Halt**: Emit Lean 3-Line Summary confirming on-disk update of `task-graph.md` with zero references to Brain UI Artifact mirroring. Prohibition of transcript diagram dumps ([SUMM-02]). Conclude immediately under Recommend-and-Stop.
 
@@ -147,7 +163,9 @@ When executing assigned tickets, models frequently rationalize shortcuts. Recogn
 - *"I'll write code directly in primary session."* — Anti-Monolithic Invariant: delegate to `spec-implementer`.
 - *"The subagent failed twice; I'll loop retries."* — 2 consecutive failures trip Attack the Premise circuit breaker.
 - *"I can mark resolved as soon as Stage 1 reports green."* — Stage-Gated Single-Dispatch ([GATE-01]).
-- *"Now that this ticket is done, I should recalculate DAG and do next ticket."* — Single-Ticket Termination / Anti-Frontier-Draining: frontier draining is exclusively reserved for `/implement-spec` ([TERM-01], [TERM-02]).
+- *"Now that this ticket is done, I should recalculate DAG and do next ticket."* — Single-Ticket Termination / Anti-Frontier-Draining: multi-ticket frontier spawning and reactive auto-chaining are exclusively permitted from the Command Center via `/implement-spawn` (or opt-in native `/swarm` multi-frontier composition), and single-ticket execution under `/implement` categorically rejects draining the frontier ([TERM-01], [TERM-02]).
+- *"Now that this ticket is done, I should drain the next frontier ticket or run implement-spec in this tab."* — Rejection of in-tab frontier draining or deprecated implement-spec invocations ([ERR-TERM-01]). The worker tab strictly bounds to the assigned ticket, refusing in-tab frontier draining, and outputs its 2-line completion confirmation directing return to Command Center under Recommend-and-Stop.
+- *"Since resolving this final ticket reaches 100% DAG completion, I should transition to code review, security audit, or PR right here."* — Final DAG ticket resolution boundary ([EDGE-TERM-01], [EDGE-EXCL-01]). Even on 100% DAG completion, the worker tab terminates under Single-Ticket Termination Invariant with its 2-line confirmation without running `/code-review`, `/security-audit`, `/pr`, or decommissioned implement-spec.
 - *"I should tell the operator what command or ticket to run next."* — Command Center retains exclusive ownership of phase routing decisions and generating execution briefs ([EXCL-01]). Worker sessions must suppress downstream commands ([EXCL-02]).
 - *"I should check peer dependencies or draft prompts for next tickets."* — Blocked as a boundary violation; worker sessions must enforce single-ticket scope exclusively ([ERR-EXCL-01]).
 - *"Since this is the final ticket in the DAG, I should synthesize the `/code-review` brief or prompt."* — Rejection of downstream phase hopping. Direct operator to report `"semua tiket selesai"` to CC and conclude under Recommend-and-Stop ([EDGE-EXCL-01]).
@@ -169,11 +187,14 @@ Halt implementation immediately if any of these red flags are detected:
 - Declaring completion without executing Double-Verification Gate with exit code 0 in primary session ([GATE-01]).
 - Implementing code directly in primary session without `--direct` flag (Anti-Monolithic Invariant).
 - Skipping Stage 2 Active Improvement Worker when risk signals are detected.
+- Proceeding to Stage 2 escalation or Double-Verification Gate when `.scratch/<feature-slug>/stage1-<ticket-id>.md` is missing or zero-byte on disk (violates [ERR-ZCOPY-01]).
 - Looping retries or downgrading models upon review timeout instead of `ESCALATION_BYPASSED_TIMEOUT` ([ESC-01]).
 - Polling in a loop instead of relying on reactive wakeup via `send_message`.
 - Calling test runners or compilers in primary session prior to subagent dispatch ([PRE-01]).
 - Reading more than two files in primary session before subagent dispatch ([PRE-02]).
 - Recalculating DAG frontier or claiming downstream tickets after completing assigned ticket (violates Single-Ticket Termination / Anti-Frontier-Draining [TERM-01], [TERM-02]).
+- Attempting to drain downstream DAG frontier tickets or invoke deprecated implement-spec within a worker tab instead of returning to Command Center under Recommend-and-Stop ([ERR-TERM-01]).
+- Autonomously executing `/code-review`, `/security-audit`, `/pr`, or deprecated implement-spec from inside the worker tab upon resolving the final remaining ticket in the DAG ([EDGE-TERM-01]).
 - Updating ticket status to `resolved` on disk before Double-Verification Gate exits code 0 ([GATE-01]).
 - Subagents attempting git commits or ticket resolution on disk ([PRUNE-01], [GATE-01]).
 - Outputting `/implement <next-ticket>`, `/code-review`, or any subsequent phase commands from worker session instead of directing operator return to Command Center ([EXCL-01], [EXCL-02]).

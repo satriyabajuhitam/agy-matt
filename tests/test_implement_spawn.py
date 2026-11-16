@@ -44,6 +44,7 @@ from scripts.internal.implement_spawn import (
     extract_quoted_tickets,
     extract_seam_file_path,
     finalize_spawning_turn,
+    find_feature_dir,
     format_concurrency_advisory,
     handle_reactive_signal,
     implement_spawn_entrypoint,
@@ -157,9 +158,20 @@ class TestImplementSpawnScaffolding(unittest.TestCase):
         self.assertEqual(status.target_tickets, ["01", "02"])
 
     def test_entrypoint_with_frontier_flag(self) -> None:
-        """Asserts implement_spawn_entrypoint accepts --frontier flag."""
-        status = implement_spawn_entrypoint(["--frontier", "--root", str(REPO_ROOT)])
+        """Asserts implement_spawn_entrypoint accepts --frontier flag against isolated root."""
+        status = implement_spawn_entrypoint(["--frontier", "--root", str(self.temp_dir)])
         self.assertEqual(status.exit_code, 0)
+
+    def test_entrypoint_with_frontier_flag_does_not_mutate_live_repo(self) -> None:
+        """
+        [TEST-ISO-02]: Asserts live REPO_ROOT/.scratch is never mutated by test runs.
+        """
+        feature_dir = find_feature_dir(REPO_ROOT)
+        before_claims = set(feature_dir.glob(".spawn_claim_*")) if feature_dir else set()
+        status = implement_spawn_entrypoint(["--frontier", "--root", str(self.temp_dir)])
+        self.assertEqual(status.exit_code, 0)
+        after_claims = set(feature_dir.glob(".spawn_claim_*")) if feature_dir else set()
+        self.assertEqual(before_claims, after_claims, "Live REPO_ROOT/.scratch must not have new claim files created")
 
     def test_cli_forwarding_via_bash_wrapper(self) -> None:
         """Asserts ./scripts/implement-spawn.sh passes arguments cleanly to python backend."""
@@ -325,7 +337,7 @@ class TestQuoteModeAndMalformedErrors(unittest.TestCase):
         self.assertEqual(status_quote_multi.target_tickets, ["06", "07"])
 
         # [ERR-ING-01]: Empty, conversational, or non-numeric input diagnostics
-        status_empty = implement_spawn_entrypoint([], root_dir=REPO_ROOT)
+        status_empty = implement_spawn_entrypoint([], root_dir=Path(self.temp_dir))
         self.assertEqual(status_empty.exit_code, 1)
         self.assertEqual(status_empty.code, 1)
         self.assertIn("🛑 [ERR-PARSE-EMPTY] Unable to resolve target ticket from prompt", status_empty.message)
@@ -334,21 +346,21 @@ class TestQuoteModeAndMalformedErrors(unittest.TestCase):
         self.assertIn("quote mode", status_empty.message.lower())
 
         status_conv_missing = implement_spawn_entrypoint(
-            ["kerjakan", "tiket", "ini", "--root", str(REPO_ROOT)]
+            ["kerjakan", "tiket", "ini", "--root", str(self.temp_dir)]
         )
         self.assertEqual(status_conv_missing.exit_code, 1)
         self.assertEqual(status_conv_missing.code, 1)
         self.assertIn("🛑 [ERR-PARSE-EMPTY] Unable to resolve target ticket from prompt", status_conv_missing.message)
 
         status_garbage = implement_spawn_entrypoint(
-            ["foobar", "invalid-target", "--root", str(REPO_ROOT)]
+            ["foobar", "invalid-target", "--root", str(self.temp_dir)]
         )
         self.assertEqual(status_garbage.exit_code, 1)
         self.assertIn("🛑 [ERR-PARSE-EMPTY]", status_garbage.message)
 
         # [ERR-ING-01]: CLI script wrapper error behavior
         proc_err = subprocess.run(
-            [str(self.script_path), "kerjakan", "tiket", "ini", "--root", str(REPO_ROOT)],
+            [str(self.script_path), "kerjakan", "tiket", "ini", "--root", str(self.temp_dir)],
             capture_output=True,
             text=True,
             timeout=5.0,
@@ -1256,7 +1268,7 @@ class TestAtomicTicketClaiming(unittest.TestCase):
         # Tuple unpacking: success, diagnostic
         success, diag = res
         self.assertTrue(success)
-        self.assertIn("01", diag)
+        self.assertIn("01", str(diag))
         self.assertEqual(res.claimed_tickets, ["01"])
 
 
@@ -1467,7 +1479,7 @@ class TestAtomicTicketUnclaim(unittest.TestCase):
         # Unpack as tuple
         success, diag = res
         self.assertTrue(success)
-        self.assertIn("01", diag)
+        self.assertIn("01", str(diag))
 
 
 class TestStarterPromptAndModelConfig(unittest.TestCase):
@@ -1563,12 +1575,12 @@ class TestStarterPromptAndModelConfig(unittest.TestCase):
             build_worker_prompt("   ")
 
         # =========================================================================
-        # 2. [EDGE-SPAWN-01]: Model parameter override precedence & validation
+        # 2. [EDGE-SPAWN-01] & [MODEL-01]: Model parameter override precedence & validation
         # =========================================================================
-        # Precedence Priority 3: Default "flash" when no override and no env var
+        # Precedence Priority 3: Default "inherit" when no override and no env var
         clean_env: dict[str, str] = {}
-        self.assertEqual(resolve_worker_model(None, env=clean_env), "flash")
-        self.assertEqual(resolve_worker_model(env=clean_env), "flash")
+        self.assertEqual(resolve_worker_model(None, env=clean_env), "inherit")
+        self.assertEqual(resolve_worker_model(env=clean_env), "inherit")
 
         # Precedence Priority 2: AGY_WORKER_MODEL environment variable
         env_with_model = {"AGY_WORKER_MODEL": "flash_lite"}
@@ -1588,12 +1600,12 @@ class TestStarterPromptAndModelConfig(unittest.TestCase):
         self.assertEqual(resolve_worker_model("", env=env_with_model), "flash_lite")
         self.assertEqual(resolve_worker_model("   ", env=env_with_model), "flash_lite")
 
-        # Empty explicit override and empty env var fall back to default "flash"
+        # Empty explicit override and empty env var fall back to default "inherit"
         env_empty = {"AGY_WORKER_MODEL": ""}
         env_ws = {"AGY_WORKER_MODEL": "   "}
-        self.assertEqual(resolve_worker_model("", env=env_empty), "flash")
-        self.assertEqual(resolve_worker_model("   ", env=env_ws), "flash")
-        self.assertEqual(resolve_worker_model(None, env=env_empty), "flash")
+        self.assertEqual(resolve_worker_model("", env=env_empty), "inherit")
+        self.assertEqual(resolve_worker_model("   ", env=env_ws), "inherit")
+        self.assertEqual(resolve_worker_model(None, env=env_empty), "inherit")
 
         # Non-empty validation:
         # validate_worker_model validates non-empty string
@@ -1632,6 +1644,21 @@ class TestStarterPromptAndModelConfig(unittest.TestCase):
             else:
                 os.environ.pop("AGY_WORKER_MODEL", None)
 
+        # 3C: Default model inheritance when --model flag omitted and AGY_WORKER_MODEL unset
+        self._create_ticket("03-cache.md", "03", "Cache Service", "ready-for-agent", "None")
+        st_default = implement_spawn_entrypoint(["03", "--root", str(self.temp_dir)])
+        self.assertEqual(st_default.exit_code, 0)
+        self.assertEqual(st_default.model, "inherit")
+
+        # 3D: [ERR-MODEL-01] Empty or whitespace-only --model argument returns exit code 1 with diagnostic
+        st_err_empty = implement_spawn_entrypoint(["01", "--model", "", "--root", str(self.temp_dir)])
+        self.assertEqual(st_err_empty.exit_code, 1)
+        self.assertIn("🛑 [ERR-CONFIG-FAILED] Invalid model configuration", st_err_empty.message)
+
+        st_err_ws = implement_spawn_entrypoint(["01", "--model", "   ", "--root", str(self.temp_dir)])
+        self.assertEqual(st_err_ws.exit_code, 1)
+        self.assertIn("🛑 [ERR-CONFIG-FAILED] Invalid model configuration", st_err_ws.message)
+
     def test_starter_prompt_and_model_overrides_markdown_links_and_shorthands(self) -> None:
         """
         Validates markdown link syntax, raw filename, and integer/shorthand ticket identifiers.
@@ -1660,13 +1687,13 @@ class TestStarterPromptAndModelConfig(unittest.TestCase):
         """
         matrix = [
             # (flag, env_val, expected)
-            (None, None, "flash"),
-            (None, "", "flash"),
-            (None, "   ", "flash"),
+            (None, None, "inherit"),
+            (None, "", "inherit"),
+            (None, "   ", "inherit"),
             (None, "flash_lite", "flash_lite"),
             (None, "inherit", "inherit"),
-            ("", None, "flash"),
-            ("", "", "flash"),
+            ("", None, "inherit"),
+            ("", "", "inherit"),
             ("   ", "flash_lite", "flash_lite"),
             ("pro", None, "pro"),
             ("pro", "", "pro"),
@@ -2087,6 +2114,118 @@ else:
         err_output = stderr_buf.getvalue()
         self.assertIn("🛑 [ERR-SPAWN-FAILED]", err_output)
         self.assertIn("````bash", err_output)
+
+    def test_coordinator_model_inheritance_omits_cli_flag(self) -> None:
+        """
+        [MODEL-01], [MODEL-02], [EDGE-MODEL-01]:
+        Validates that spawn_conversation_tab defaults model to 'inherit',
+        omits --model CLI flag when model is 'inherit', passes --model=<name>
+        when explicit model is provided, and SpawnTabResult/SpawnExitStatus default to 'inherit'.
+        """
+        t_path = self.issues_dir / "07-model-test.md"
+        t_path.write_text(
+            "# 07: Model Inheritance Test\n\n"
+            "**Status:** ready-for-agent\n"
+            "**Blocked by:** None\n\n"
+            "Implementation details.\n",
+            encoding="utf-8",
+        )
+
+        os.environ["MOCK_AGENTAPI_MODE"] = "success"
+        os.environ["MOCK_AGENTAPI_SCHEMA"] = "nested"
+        os.environ["MOCK_AGENTAPI_UUID"] = "model-uuid-7777-8888-9999-000000000000"
+
+        # Case 1: Default model (omitted) -> defaults to 'inherit' and omits --model in agentapi command
+        res_default = spawn_conversation_tab(
+            "07",
+            root_dir=self.temp_dir,
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertTrue(res_default.success)
+        self.assertEqual(res_default.model, "inherit")
+
+        lines = self.log_file.read_text(encoding="utf-8").strip().splitlines()
+        last_args = json.loads(lines[-1])
+        model_flags = [arg for arg in last_args if arg.startswith("--model=")]
+        self.assertEqual(model_flags, [], "Must omit --model flag when inheriting coordinator model")
+
+        # Case 2: Explicit model="inherit" -> omits --model in agentapi command
+        res_inherit = spawn_conversation_tab(
+            "07",
+            model="inherit",
+            root_dir=self.temp_dir,
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertTrue(res_inherit.success)
+        self.assertEqual(res_inherit.model, "inherit")
+
+        lines = self.log_file.read_text(encoding="utf-8").strip().splitlines()
+        last_args = json.loads(lines[-1])
+        model_flags = [arg for arg in last_args if arg.startswith("--model=")]
+        self.assertEqual(model_flags, [], "Must omit --model flag when explicit model is 'inherit'")
+
+        # Case 3: Explicit non-inherit model (e.g. 'pro') -> includes --model=pro
+        res_pro = spawn_conversation_tab(
+            "07",
+            model="pro",
+            root_dir=self.temp_dir,
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertTrue(res_pro.success)
+        self.assertEqual(res_pro.model, "pro")
+
+        lines = self.log_file.read_text(encoding="utf-8").strip().splitlines()
+        last_args = json.loads(lines[-1])
+        model_flags = [arg for arg in last_args if arg.startswith("--model=")]
+        self.assertEqual(model_flags, ["--model=pro"], "Must pass --model=pro when explicit model is provided")
+
+        # Case 4: Explicit non-inherit model (e.g. 'flash') -> includes --model=flash
+        res_flash = spawn_conversation_tab(
+            "07",
+            model="flash",
+            root_dir=self.temp_dir,
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertTrue(res_flash.success)
+        self.assertEqual(res_flash.model, "flash")
+
+        lines = self.log_file.read_text(encoding="utf-8").strip().splitlines()
+        last_args = json.loads(lines[-1])
+        model_flags = [arg for arg in last_args if arg.startswith("--model=")]
+        self.assertEqual(model_flags, ["--model=flash"], "Must pass --model=flash when explicit model is 'flash'")
+
+        # Case 5: Structured class defaults
+        tab_res = SpawnTabResult(True, "07")
+        self.assertEqual(tab_res.model, "inherit")
+
+        exit_st = SpawnExitStatus(0)
+        self.assertEqual(exit_st.model, "inherit")
+
+    def test_main_flow_runbooks_model_inheritance(self) -> None:
+        """
+        [MODEL-01]: Main Flow skill runbooks must specify 'Model': 'inherit'
+        and contain zero hardcoded 'Model': 'flash' overrides.
+        """
+        main_flow_runbooks = [
+            REPO_ROOT / "skills" / "code-review" / "SKILL.md",
+            REPO_ROOT / "skills" / "security-audit" / "SKILL.md",
+            REPO_ROOT / "skills" / "implement" / "SKILL.md",
+            REPO_ROOT / "skills" / "to-spec" / "SKILL.md",
+        ]
+
+        for rb_path in main_flow_runbooks:
+            self.assertTrue(rb_path.exists(), f"{rb_path} must exist")
+            content = rb_path.read_text(encoding="utf-8")
+            self.assertNotIn(
+                '"Model": "flash"',
+                content,
+                f"{rb_path} contains hardcoded 'Model': 'flash' override",
+            )
+            self.assertIn(
+                '"Model": "inherit"',
+                content,
+                f"{rb_path} must specify 'Model': 'inherit'",
+            )
 
 
 
@@ -4512,7 +4651,7 @@ class TestCommitShaNormalization(unittest.TestCase):
         - Empty and '-' sentinel -> preserved
         - Git ref resolution in repository
         """
-        from scripts.internal.resolve_ticket import normalize_commit_sha
+        from scripts.internal.verify_integrity import normalize_commit_sha
 
         # 1. 40-character hex SHA
         full_sha = "1f8452dba350638f5e685369c81aab94b79abd51"
@@ -6399,6 +6538,888 @@ class TestImplementSpawnIntegrationReactiveAutoAdvance(unittest.TestCase):
         self.assertEqual(status.target_tickets, ["02"])
         self.assertIn("02", status.spawned_conversations)
 
+
+class TestWorkerModelValidationAndInheritanceTicket04(unittest.TestCase):
+    """
+    Ticket 04: Validate Worker Model Arguments and Omit --model CLI Flag When Inheriting Coordinator Model.
+    Validates [ERR-MODEL-01] and [EDGE-MODEL-01].
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="implement_spawn_ticket04_")
+        self.feature_dir = Path(self.temp_dir) / ".scratch" / "test-feature"
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.mock_script = Path(self.temp_dir) / "mock_agentapi.py"
+        self.log_file = Path(self.temp_dir) / "mock_agentapi.log"
+
+        self.mock_script.write_text(
+            f"""#!/usr/bin/env python3
+import json
+import sys
+
+log_file = {repr(str(self.log_file))}
+with open(log_file, "a", encoding="utf-8") as f:
+    f.write(json.dumps(sys.argv) + "\\n")
+
+res = {{"response": {{"newConversation": {{"prompt": sys.argv[-1] if len(sys.argv) > 1 else "", "conversationId": "ticket04-conv-id-12345"}}}}}}
+sys.stdout.write(json.dumps(res) + "\\n")
+sys.exit(0)
+""",
+            encoding="utf-8",
+        )
+        self.mock_script.chmod(0o755)
+
+        # Initialize mock git repository in temp_dir for git rev-parse HEAD and ticket signals
+        subprocess.run(["git", "init"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=self.temp_dir, capture_output=True, check=True)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _create_ticket(
+        self,
+        filename: str,
+        ticket_id: str,
+        title: str,
+        status: str = "ready-for-agent",
+        blockers: str = "None",
+        seam: str = "scripts/seam.py",
+    ) -> Path:
+        t_path = self.issues_dir / filename
+        content = (
+            f"# {ticket_id}: {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blockers}\n"
+            f"**Seam:** {seam}\n\n"
+            f"Implementation details for {ticket_id}.\n"
+        )
+        t_path.write_text(content, encoding="utf-8")
+        return t_path
+
+    def test_err_model_01_validation_rejects_empty_or_whitespace_strings(self) -> None:
+        """
+        [ERR-MODEL-01]: validate_worker_model raises ValueError when passed empty string,
+        whitespace-only strings, or None.
+        """
+        invalid_inputs: list[str | None] = ["", "   ", "\t", "\n", " \t \r\n ", None]
+        for val in invalid_inputs:
+            with self.subTest(invalid_model=val):
+                with self.assertRaises(ValueError) as ctx:
+                    validate_worker_model(val)
+                self.assertIn("empty string", str(ctx.exception).lower())
+
+        # Valid non-empty strings pass and are stripped
+        self.assertEqual(validate_worker_model("pro"), "pro")
+        self.assertEqual(validate_worker_model("  flash  "), "flash")
+        self.assertEqual(validate_worker_model("inherit"), "inherit")
+
+    def test_err_model_01_entrypoint_rejects_empty_or_whitespace_model_flag_without_spawning(self) -> None:
+        """
+        [ERR-MODEL-01]: implement_spawn_entrypoint returns exit code 1 with diagnostic
+        🛑 [ERR-CONFIG-FAILED] Invalid model configuration when passed --model "" or --model "   ",
+        and absolutely no worker tab is spawned.
+        """
+        self._create_ticket("01-task.md", "01", "Task One")
+
+        for flag_val in ["", "   ", "\t"]:
+            with self.subTest(flag_val=repr(flag_val)):
+                status = implement_spawn_entrypoint(
+                    ["01", "--model", flag_val, "--root", str(self.temp_dir)],
+                    executable=[sys.executable, str(self.mock_script)],
+                )
+                self.assertEqual(status.exit_code, 1)
+                self.assertIn("🛑 [ERR-CONFIG-FAILED] Invalid model configuration", status.message)
+                self.assertFalse(self.log_file.exists(), "No mock agentapi process should have been executed")
+                self.assertEqual(len(status.spawned_conversations), 0)
+
+    def test_err_model_01_spawn_conversation_tab_direct_rejects_empty_model(self) -> None:
+        """
+        [ERR-MODEL-01]: Direct invocation of spawn_conversation_tab with empty or whitespace model
+        raises ValueError, preventing dispatch with malformed --model= flag.
+        """
+        self._create_ticket("01-task.md", "01", "Task One")
+        for val in ["", "   "]:
+            with self.subTest(model=repr(val)):
+                with self.assertRaises(ValueError):
+                    spawn_conversation_tab(
+                        "01",
+                        model=val,
+                        root_dir=self.temp_dir,
+                        executable=[sys.executable, str(self.mock_script)],
+                    )
+                self.assertFalse(self.log_file.exists(), "No tab should be spawned when model argument is invalid")
+
+    def test_edge_model_01_spawn_conversation_tab_omits_model_flag_when_inherit(self) -> None:
+        """
+        [EDGE-MODEL-01]: When model is 'inherit' (default or explicit),
+        spawn_conversation_tab omits --model flag from agentapi command vector,
+        and records 'inherit' in SpawnTabResult.model.
+        """
+        self._create_ticket("01-task.md", "01", "Task One")
+
+        # Case A: Default model (omitted) -> defaults to 'inherit'
+        res_default = spawn_conversation_tab(
+            "01",
+            root_dir=self.temp_dir,
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertTrue(res_default.success)
+        self.assertEqual(res_default.model, "inherit")
+
+        log_lines = self.log_file.read_text(encoding="utf-8").strip().splitlines()
+        cmd_default = json.loads(log_lines[-1])
+        model_flags = [arg for arg in cmd_default if arg.startswith("--model")]
+        self.assertEqual(model_flags, [], "Must omit --model CLI argument when inheriting model")
+
+        # Case B: Explicit model="inherit"
+        res_explicit = spawn_conversation_tab(
+            "01",
+            model="inherit",
+            root_dir=self.temp_dir,
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertTrue(res_explicit.success)
+        self.assertEqual(res_explicit.model, "inherit")
+
+        log_lines = self.log_file.read_text(encoding="utf-8").strip().splitlines()
+        cmd_explicit = json.loads(log_lines[-1])
+        model_flags = [arg for arg in cmd_explicit if arg.startswith("--model")]
+        self.assertEqual(model_flags, [], "Must omit --model CLI argument when explicit model is inherit")
+
+    def test_edge_model_01_reactive_auto_spawn_omits_model_flag_and_records_inherit_in_exit_status(self) -> None:
+        """
+        [EDGE-MODEL-01]: In --auto reactive spawning upon completion signal,
+        omits --model CLI argument from agentapi call when inheriting coordinator model,
+        and records 'inherit' in SpawnExitStatus.model.
+        """
+        # Create ticket 16 (resolved) and ticket 17 (blocked by 16)
+        self._create_ticket("16-task.md", "16", "Task 16", status="ready-for-agent")
+        self._create_ticket("17-task.md", "17", "Task 17", status="ready-for-agent", blockers="16")
+
+        task_graph = self.feature_dir / "task-graph.md"
+        task_graph.write_text(
+            "# Task Graph\n\n"
+            "```mermaid\ngraph TD\n16 --> 17\n```\n\n"
+            "- [ ] `16-task.md` (ready-for-agent)\n"
+            "- [ ] `17-task.md` (ready-for-agent)\n",
+            encoding="utf-8",
+        )
+
+        dummy_file = Path(self.temp_dir) / "dummy.txt"
+        dummy_file.write_text("ticket 16 slice", encoding="utf-8")
+        subprocess.run(["git", "add", "dummy.txt"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "feat(test): ticket 16 commit"], cwd=self.temp_dir, capture_output=True, check=True)
+        commit_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.temp_dir, capture_output=True, text=True, check=True).stdout.strip()
+
+        # Invoke implement_spawn_entrypoint with --signal and --auto (default model: inherit)
+        status = implement_spawn_entrypoint(
+            ["--signal", f"DONE:16 commit={commit_sha}", "--auto", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(self.mock_script)],
+        )
+
+        self.assertEqual(status.exit_code, 0)
+        self.assertEqual(status.model, "inherit")
+        self.assertEqual(status.target_tickets, ["17"])
+
+        log_lines = self.log_file.read_text(encoding="utf-8").strip().splitlines()
+        self.assertGreater(len(log_lines), 0)
+        cmd_auto = json.loads(log_lines[-1])
+        model_flags = [arg for arg in cmd_auto if arg.startswith("--model")]
+        self.assertEqual(model_flags, [], "Reactive tab spawn must omit --model flag when inheriting model")
+
+    def test_edge_model_01_status_dataclass_defaults(self) -> None:
+        """
+        [EDGE-MODEL-01]: SpawnTabResult and SpawnExitStatus default model attribute to 'inherit'.
+        """
+        tab_res = SpawnTabResult(True, "01")
+        self.assertEqual(tab_res.model, "inherit")
+
+        exit_st = SpawnExitStatus(0)
+        self.assertEqual(exit_st.model, "inherit")
+
+
+class TestWorkerStallDetection(unittest.TestCase):
+    """
+    Ticket 11: Stateful Worker Stall Detection and Activity Timestamp Refresh.
+    Validates [STALL-01] and [STALL-02].
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="test_worker_stall_")
+        self.test_dir = Path(self.temp_dir)
+        self.feature_slug = "stall-detection"
+        self.feature_dir = self.test_dir / ".scratch" / self.feature_slug
+        self.feature_dir.mkdir(parents=True, exist_ok=True)
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.task_graph = self.feature_dir / "task-graph.md"
+        self.task_graph.write_text(
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "|---|---|---|---|---|\n"
+            "| [11](issues/11-worker.md) | Stateful Worker Stall | - | 🟡 in-progress | - |\n",
+            encoding="utf-8",
+        )
+        self.ticket_file = self.issues_dir / "11-worker.md"
+        self.ticket_file.write_text(
+            "# 11: Stateful Worker Stall\n\n"
+            "**Status:** in-progress\n"
+            "**Blocked by:** -\n"
+            "**Seam:** scripts/internal/implement_spawn.py#watch_for_signals\n",
+            encoding="utf-8",
+        )
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_stall_01_parser_defaults_and_signature(self) -> None:
+        """
+        [STALL-01]: Validates build_parser exposes --stall-timeout (default: 300)
+        and watch_for_signals exposes stall_timeout parameter defaulting to 300.
+        """
+        import inspect
+        from scripts.internal.implement_spawn import build_parser, watch_for_signals
+
+        parser = build_parser(self.test_dir)
+        stall_action = next(a for a in parser._actions if "--stall-timeout" in a.option_strings)
+        self.assertEqual(stall_action.default, 300)
+        self.assertEqual(stall_action.type, int)
+
+        sig = inspect.signature(watch_for_signals)
+        self.assertIn("stall_timeout", sig.parameters)
+        self.assertIn(sig.parameters["stall_timeout"].default, (300, 300.0))
+
+    def test_stall_01_stalled_worker_triggers_diagnostic_and_wakes_cc(self) -> None:
+        """
+        [STALL-01]: When an in-progress ticket has no activity for >= stall_timeout seconds,
+        watch_for_signals emits [STALL_DETECTED] diagnostic identifying ticket ID, inactivity seconds,
+        recommended recovery action (--unclaim or tab inspection), increments stall alert counter,
+        and exits 0 to wake Command Center.
+        """
+        import io
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        alert_counts: dict[str, int] = {}
+        code, msg = watch_for_signals(
+            root_dir=self.test_dir,
+            feature_dir=self.feature_dir,
+            timeout=2.0,
+            poll_interval=0.01,
+            stall_timeout=0.05,
+            stream=out_stream,
+            stall_alert_counts=alert_counts,
+        )
+
+        self.assertEqual(code, 0, "Watcher must exit 0 on stall detection to wake Command Center")
+        self.assertIn("[STALL_DETECTED]", msg)
+        self.assertIn("11", msg, "Diagnostic must identify stalled ticket ID")
+        self.assertTrue(
+            "unclaim" in msg.lower() or "tab" in msg.lower(),
+            "Diagnostic must recommend recovery action (--unclaim or tab inspection)",
+        )
+        self.assertEqual(alert_counts.get("11"), 1, "Stall alert counter for ticket 11 must be incremented to 1")
+        self.assertIn("[STALL_DETECTED]", out_stream.getvalue())
+
+    def test_stall_01_simulated_300s_inactivity_threshold(self) -> None:
+        """
+        [STALL-01]: Validates simulated 300s elapsed threshold using mocked time.time()
+        triggering [STALL_DETECTED] with 300s elapsed and incrementing alert counter.
+        """
+        import io
+        from unittest.mock import patch
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        alert_counts: dict[str, int] = {}
+        fake_times = [1000.0, 1000.0, 1300.0, 1301.0]
+
+        def fake_time() -> float:
+            if fake_times:
+                return fake_times.pop(0)
+            return 1302.0
+
+        with patch("time.time", side_effect=fake_time):
+            code, msg = watch_for_signals(
+                root_dir=self.test_dir,
+                feature_dir=self.feature_dir,
+                timeout=3600,
+                poll_interval=2.0,
+                stall_timeout=300,
+                stream=out_stream,
+                stall_alert_counts=alert_counts,
+            )
+
+        self.assertEqual(code, 0)
+        self.assertIn("[STALL_DETECTED]", msg)
+        self.assertIn("11", msg)
+        self.assertIn("300s", msg)
+        self.assertEqual(alert_counts.get("11"), 1)
+
+    def test_stall_02_activity_refresh_via_execution_state(self) -> None:
+        """
+        [STALL-02]: When worker actively updates execution-state.json within stall_timeout,
+        activity timestamp refreshes and zero false-positive [STALL_DETECTED] alerts are emitted.
+        """
+        import io
+        from unittest.mock import patch
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        alert_counts: dict[str, int] = {}
+        # Timeline:
+        # t=1000: start
+        # t=1200: worker touches execution-state.json (activity!) -> refresh to 1200
+        # t=1350: completion token placed (total 350s since start > 300, but only 150s since activity)
+        fake_times = [1000.0, 1000.0, 1200.0, 1350.0]
+
+        def fake_time() -> float:
+            if fake_times:
+                return fake_times.pop(0)
+            return 1351.0
+
+        def fake_sleep(_sec: float) -> None:
+            # First sleep at 1000: update execution-state.json
+            exec_state = self.feature_dir / "execution-state.json"
+            if not exec_state.exists():
+                exec_state.write_text(json.dumps({"stage": "builder"}), encoding="utf-8")
+            else:
+                # Second sleep at 1200: place completion token
+                sig_file = self.feature_dir / ".pending_signal_11.json"
+                sig_file.write_text(json.dumps({"ticketId": "11", "commitSha": "deadbeef"}), encoding="utf-8")
+
+        with patch("time.time", side_effect=fake_time), patch("time.sleep", side_effect=fake_sleep):
+            code, msg = watch_for_signals(
+                root_dir=self.test_dir,
+                feature_dir=self.feature_dir,
+                timeout=3600,
+                poll_interval=2.0,
+                stall_timeout=300,
+                stream=out_stream,
+                stall_alert_counts=alert_counts,
+            )
+
+        self.assertEqual(code, 0)
+        self.assertIn("Ticket 11 completed", msg)
+        self.assertNotIn("[STALL_DETECTED]", msg)
+        self.assertEqual(alert_counts.get("11", 0), 0)
+
+    def test_stall_02_activity_refresh_via_stage1_report(self) -> None:
+        """
+        [STALL-02]: When worker writes stage1-11.md within stall_timeout,
+        activity timestamp refreshes and zero false-positive [STALL_DETECTED] alerts are emitted.
+        """
+        import io
+        from unittest.mock import patch
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        alert_counts: dict[str, int] = {}
+        fake_times = [1000.0, 1000.0, 1250.0, 1400.0]
+
+        def fake_time() -> float:
+            if fake_times:
+                return fake_times.pop(0)
+            return 1401.0
+
+        def fake_sleep(_sec: float) -> None:
+            stage1_report = self.feature_dir / "stage1-11.md"
+            if not stage1_report.exists():
+                stage1_report.write_text("# Stage 1 Report for 11\nstatus: green\n", encoding="utf-8")
+            else:
+                sig_file = self.feature_dir / ".pending_signal_11.json"
+                sig_file.write_text(json.dumps({"ticketId": "11", "commitSha": "cafe123"}), encoding="utf-8")
+
+        with patch("time.time", side_effect=fake_time), patch("time.sleep", side_effect=fake_sleep):
+            code, msg = watch_for_signals(
+                root_dir=self.test_dir,
+                feature_dir=self.feature_dir,
+                timeout=3600,
+                poll_interval=2.0,
+                stall_timeout=300,
+                stream=out_stream,
+                stall_alert_counts=alert_counts,
+            )
+
+        self.assertEqual(code, 0)
+        self.assertIn("Ticket 11 completed", msg)
+        self.assertNotIn("[STALL_DETECTED]", msg)
+        self.assertEqual(alert_counts.get("11", 0), 0)
+
+    def test_stall_02_activity_refresh_via_git_working_tree(self) -> None:
+        """
+        [STALL-02]: When worker modifies tracked files in git working tree within stall_timeout,
+        activity timestamp refreshes and zero false-positive [STALL_DETECTED] alerts are emitted.
+        """
+        import io
+        from unittest.mock import patch
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        # Initialize real git repo in temp_dir
+        subprocess.run(["git", "init"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=self.temp_dir, capture_output=True, check=True)
+        src_file = self.test_dir / "seam_worker.py"
+        src_file.write_text("# initial production seam\n", encoding="utf-8")
+        subprocess.run(["git", "add", "seam_worker.py"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=self.temp_dir, capture_output=True, check=True)
+
+        out_stream = io.StringIO()
+        alert_counts: dict[str, int] = {}
+        fake_times = [1000.0, 1000.0, 1200.0, 1350.0]
+
+        def fake_time() -> float:
+            if fake_times:
+                return fake_times.pop(0)
+            return 1351.0
+
+        def fake_sleep(_sec: float) -> None:
+            if src_file.read_text(encoding="utf-8") == "# initial production seam\n":
+                # Worker modifies source file
+                src_file.write_text("# worker modified production seam\n", encoding="utf-8")
+            else:
+                sig_file = self.feature_dir / ".pending_signal_11.json"
+                sig_file.write_text(json.dumps({"ticketId": "11", "commitSha": "f00ba42"}), encoding="utf-8")
+
+        with patch("time.time", side_effect=fake_time), patch("time.sleep", side_effect=fake_sleep):
+            code, msg = watch_for_signals(
+                root_dir=self.test_dir,
+                feature_dir=self.feature_dir,
+                timeout=3600,
+                poll_interval=2.0,
+                stall_timeout=300,
+                stream=out_stream,
+                stall_alert_counts=alert_counts,
+            )
+
+        self.assertEqual(code, 0)
+        self.assertIn("Ticket 11 completed", msg)
+        self.assertNotIn("[STALL_DETECTED]", msg)
+        self.assertEqual(alert_counts.get("11", 0), 0)
+
+    def test_auto_fork_background_watcher_accepts_and_forwards_stall_timeout(self) -> None:
+        """
+        Validates auto_fork_background_watcher accepts stall_timeout and forwards
+        --stall-timeout to the spawned watcher process when different from 300.
+        """
+        from scripts.internal.implement_spawn import auto_fork_background_watcher
+
+        # Call with custom stall_timeout
+        res = auto_fork_background_watcher(
+            root_dir=self.test_dir,
+            feature_dir=self.feature_dir,
+            timeout=1800,
+            stall_timeout=450,
+        )
+        self.assertTrue(res.success)
+        self.assertIsNotNone(res.pid)
+        # Check command spawned in proc
+        from scripts.internal.implement_spawn import _ACTIVE_DETACHED_PROCS
+        proc = _ACTIVE_DETACHED_PROCS[-1]
+        cmd_args = proc.args if isinstance(proc.args, list) else []
+        self.assertIn("--stall-timeout", cmd_args)
+        self.assertIn("450", cmd_args)
+        self.assertIn("--timeout", cmd_args)
+        self.assertIn("1800", cmd_args)
+
+class TestStallCircuitOrStallTimeout(unittest.TestCase):
+    """
+    Ticket 12: Enforce 3-Alert Stall Circuit Breaker and Detached Watcher --stall-timeout Forwarding.
+    Exercises [ERR-STALL-01] and [EDGE-STALL-01].
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="test_worker_stall_")
+        self.test_dir = Path(self.temp_dir)
+        self.feature_slug = "stall-detection"
+        self.feature_dir = self.test_dir / ".scratch" / self.feature_slug
+        self.feature_dir.mkdir(parents=True, exist_ok=True)
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.task_graph = self.feature_dir / "task-graph.md"
+        self.task_graph.write_text(
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "|---|---|---|---|---|\n"
+            "| [11](issues/11-worker.md) | Stateful Worker Stall | - | 🟡 in-progress | - |\n",
+            encoding="utf-8",
+        )
+        self.ticket_file = self.issues_dir / "11-worker.md"
+        self.ticket_file.write_text(
+            "# 11: Stateful Worker Stall\n\n"
+            "**Status:** in-progress\n"
+            "**Blocked by:** -\n"
+            "**Seam:** scripts/internal/implement_spawn.py#watch_for_signals\n",
+            encoding="utf-8",
+        )
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_err_stall_01_circuit_breaker_trips_after_3_alerts_and_suppresses_duplicate_wakeups(self) -> None:
+        """
+        [ERR-STALL-01]: When a ticket has already triggered 3 [STALL_DETECTED] alerts,
+        subsequent stall intervals trip the 3-alert circuit breaker (max_stall_alerts = 3),
+        suppress further duplicate [STALL_DETECTED] wakeups for that stall episode,
+        and log [STALL_CIRCUIT_BREAKER] in .watcher.log advising manual operator intervention
+        or ./scripts/implement-spawn.sh --unclaim <tid>.
+        """
+        import io
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        # Pre-seed alert_counts as if 3 alerts have already fired for ticket 11
+        alert_counts: dict[str, int] = {"11": 3}
+        log_file = self.feature_dir / ".watcher.log"
+        if log_file.exists():
+            log_file.unlink()
+
+        code, msg = watch_for_signals(
+            root_dir=self.test_dir,
+            feature_dir=self.feature_dir,
+            timeout=0.1,
+            poll_interval=0.01,
+            stall_timeout=0.02,
+            stream=out_stream,
+            stall_alert_counts=alert_counts,
+        )
+
+        # Watcher must NOT wake up with [STALL_DETECTED]; it should reach timeout horizon
+        self.assertEqual(code, 0)
+        self.assertNotIn("[STALL_DETECTED]", msg, "Duplicate [STALL_DETECTED] wakeup must be suppressed")
+        self.assertIn("WATCH_TIMEOUT", msg)
+
+        # .watcher.log must contain [STALL_CIRCUIT_BREAKER]
+        self.assertTrue(log_file.exists(), ".watcher.log must be created")
+        log_content = log_file.read_text(encoding="utf-8")
+        self.assertIn("[STALL_CIRCUIT_BREAKER]", log_content)
+        self.assertIn("11", log_content, "Circuit breaker log must reference ticket ID")
+        self.assertTrue(
+            "unclaim 11" in log_content or "manual operator intervention" in log_content.lower(),
+            "Log must advise manual operator intervention or --unclaim <tid>",
+        )
+
+        # Alert count must remain 3 (not increment unbounded)
+        self.assertEqual(alert_counts.get("11"), 3)
+
+    def test_err_stall_01_circuit_breaker_resets_on_intervening_activity(self) -> None:
+        """
+        [ERR-STALL-01]: After circuit breaker trips, intervening activity on the ticket
+        resets the stall episode (alert count resets to 0), permitting fresh stall alerts later.
+        """
+        import io
+        from unittest.mock import patch
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        alert_counts: dict[str, int] = {"11": 3}
+        fake_times = [1000.0, 1000.0, 1010.0, 1020.0, 1350.0]
+
+        def fake_time() -> float:
+            if fake_times:
+                return fake_times.pop(0)
+            return 1351.0
+
+        def fake_sleep(_sec: float) -> None:
+            # Worker writes execution-state.json to indicate activity
+            exec_state = self.feature_dir / "execution-state.json"
+            if not exec_state.exists():
+                exec_state.write_text(json.dumps({"stage": "builder"}), encoding="utf-8")
+            else:
+                # Place completion signal
+                sig_file = self.feature_dir / ".pending_signal_11.json"
+                sig_file.write_text(json.dumps({"ticketId": "11", "commitSha": "abc1234"}), encoding="utf-8")
+
+        with patch("time.time", side_effect=fake_time), patch("time.sleep", side_effect=fake_sleep):
+            code, msg = watch_for_signals(
+                root_dir=self.test_dir,
+                feature_dir=self.feature_dir,
+                timeout=3600,
+                poll_interval=2.0,
+                stall_timeout=300,
+                stream=out_stream,
+                stall_alert_counts=alert_counts,
+            )
+
+        self.assertEqual(code, 0)
+        self.assertIn("Ticket 11 completed", msg)
+        self.assertEqual(alert_counts.get("11"), 0, "Alert counter must be reset to 0 after activity")
+
+    def test_edge_stall_01_non_positive_stall_timeout_rejected_by_entrypoint(self) -> None:
+        """
+        [EDGE-STALL-01]: Non-positive --stall-timeout values (<= 0) are rejected with
+        exit code 1 and an actionable diagnostic message.
+        """
+        from scripts.internal.implement_spawn import implement_spawn_entrypoint
+
+        # Test --watch with --stall-timeout 0
+        status_zero = implement_spawn_entrypoint(["--watch", "--stall-timeout", "0", "--root", str(self.test_dir)])
+        self.assertEqual(status_zero.code, 1, "Exit code must be 1 for --stall-timeout 0")
+        self.assertIn("stall-timeout", status_zero.message.lower())
+        self.assertTrue(
+            "0" in status_zero.message or "positive" in status_zero.message or "greater" in status_zero.message
+        )
+
+        # Test --watch with --stall-timeout -10
+        status_neg = implement_spawn_entrypoint(["--watch", "--stall-timeout", "-10", "--root", str(self.test_dir)])
+        self.assertEqual(status_neg.code, 1, "Exit code must be 1 for negative --stall-timeout")
+        self.assertIn("stall-timeout", status_neg.message.lower())
+
+        # Test --auto with --stall-timeout 0
+        status_auto = implement_spawn_entrypoint(["--auto", "--stall-timeout", "0", "11", "--root", str(self.test_dir)])
+        self.assertEqual(status_auto.code, 1, "Exit code must be 1 for --auto with --stall-timeout 0")
+        self.assertIn("stall-timeout", status_auto.message.lower())
+
+    def test_edge_stall_01_auto_fork_background_watcher_rejects_non_positive_stall_timeout(self) -> None:
+        """
+        [EDGE-STALL-01]: auto_fork_background_watcher rejects non-positive stall_timeout values.
+        """
+        from scripts.internal.implement_spawn import auto_fork_background_watcher
+
+        res_zero = auto_fork_background_watcher(
+            root_dir=self.test_dir,
+            feature_dir=self.feature_dir,
+            stall_timeout=0,
+        )
+        self.assertFalse(res_zero.success)
+        self.assertIn("stall_timeout", res_zero.diagnostic.lower())
+
+        res_neg = auto_fork_background_watcher(
+            root_dir=self.test_dir,
+            feature_dir=self.feature_dir,
+            stall_timeout=-5,
+        )
+        self.assertFalse(res_neg.success)
+        self.assertIn("stall_timeout", res_neg.diagnostic.lower())
+
+    def test_edge_stall_01_transient_oserror_handled_gracefully(self) -> None:
+        """
+        [EDGE-STALL-01]: Transient OSError during .scratch file checks degrades gracefully
+        without crashing the watcher loop.
+        """
+        import io
+        import os
+        from unittest.mock import patch
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        orig_stat = os.stat
+        call_count = 0
+
+        def buggy_stat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+            nonlocal call_count
+            if "stage1" in str(path) or "execution-state" in str(path):
+                call_count += 1
+                if call_count <= 2:
+                    raise OSError("Transient disk I/O lock")
+            return orig_stat(path, *args, **kwargs)
+
+        with patch("os.stat", side_effect=buggy_stat):
+            code, msg = watch_for_signals(
+                root_dir=self.test_dir,
+                feature_dir=self.feature_dir,
+                timeout=0.08,
+                poll_interval=0.01,
+                stall_timeout=100.0,
+                stream=out_stream,
+            )
+
+        self.assertEqual(code, 0)
+        self.assertIn("WATCH_TIMEOUT", msg)
+
+
+TestStallCircuitOrStallTimeout.__qualname__ = "stall_circuit or stall_timeout"
+
+
+class TestLiveScratchIsolation(unittest.TestCase):
+    """
+    [TEST-ISO-02] & [ERR-TEST-ISO-02]:
+    Verifies that running implement_spawn_entrypoint with --frontier does not mutate
+    live or fixture .scratch directories to in-progress or leave orphan .spawn_claim_* tokens.
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="test_iso_live_scratch_")
+        self.feature_dir = Path(self.temp_dir) / ".scratch" / "test-isolation-feat"
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _create_ticket(
+        self,
+        filename: str,
+        ticket_id: str,
+        title: str,
+        status: str = "ready-for-agent",
+        blockers: str = "None",
+    ) -> Path:
+        p = self.issues_dir / filename
+        content = (
+            f"# {ticket_id}: {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blockers}\n"
+            f"**Context:** docs/spec.md\n"
+            f"**Seam:** src/{ticket_id}.py\n"
+            f"**Verification:** true\n\n"
+            f"Detailed description for {ticket_id}.\n"
+        )
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def _create_task_graph(self, rows: list[tuple[str, str, str, str]]) -> Path:
+        tg = self.feature_dir / "task-graph.md"
+        lines = [
+            "# 🧭 Task Graph: Test Feature",
+            "",
+            "### Status Progress Table",
+            "| Ticket | Title | Blockers | Status | Verified Commit |",
+            "| :--- | :--- | :--- | :--- | :--- |",
+        ]
+        for tid, title, blockers, status in rows:
+            lines.append(f"| [{tid}](issues/{tid}.md) | {title} | {blockers} | {status} | - |")
+        lines.append("")
+        tg.write_text("\n".join(lines), encoding="utf-8")
+        return tg
+
+    def test_iso_live_scratch_frontier_remains_unmutated_in_test_mode(self) -> None:
+        """
+        [TEST-ISO-02]: GIVEN a repository containing an active .scratch tracker with
+        unblocked ready-for-agent tickets, WHEN implement_spawn_entrypoint with --frontier
+        executes against it in test mode, THEN it resolves the candidate frontier without
+        mutating ticket files, task-graph.md, or creating orphan .spawn_claim_* tokens.
+        """
+        t01 = self._create_ticket("01-core.md", "01", "Core Module", "ready-for-agent", "None")
+        t02 = self._create_ticket("02-ext.md", "02", "Extension Module", "ready-for-agent", "01")
+        tg = self._create_task_graph([
+            ("01", "Core Module", "None", "⏳ ready-for-agent"),
+            ("02", "Extension Module", "01", "⏳ ready-for-agent"),
+        ])
+
+        init_t01 = t01.read_text(encoding="utf-8")
+        init_t02 = t02.read_text(encoding="utf-8")
+        init_tg = tg.read_text(encoding="utf-8")
+
+        status = implement_spawn_entrypoint(["--frontier", "--root", str(self.temp_dir)])
+
+        self.assertEqual(status.exit_code, 0)
+        self.assertEqual(status.target_tickets, ["01"])
+        self.assertEqual(status.spawned_conversations, {})
+
+        # Assert disk state is completely untouched
+        self.assertEqual(t01.read_text(encoding="utf-8"), init_t01)
+        self.assertEqual(t02.read_text(encoding="utf-8"), init_t02)
+        self.assertEqual(tg.read_text(encoding="utf-8"), init_tg)
+
+        claim_files = list(self.feature_dir.glob(".spawn_claim_*"))
+        self.assertEqual(claim_files, [], f"Expected no claim tokens, found: {claim_files}")
+
+    def test_iso_live_scratch_err_test_iso_02_preserves_explicit_safeguard_and_mock(self) -> None:
+        """
+        [ERR-TEST-ISO-02]: Validates that while implicit test-mode live host agentapi suppresses
+        claim mutations, explicit AGY_SPAWN_TABS=0 and mock executable runners continue to perform
+        claims and isolated spawning as designed.
+        """
+        t01 = self._create_ticket("01-core.md", "01", "Core Module", "ready-for-agent", "None")
+        tg = self._create_task_graph([
+            ("01", "Core Module", "None", "⏳ ready-for-agent"),
+        ])
+
+        # 0. Implicit test mode with live host agentapi (AGY_SPAWN_TABS unset) suppresses claim
+        status_implicit = implement_spawn_entrypoint(["--frontier", "--root", str(self.temp_dir)])
+        self.assertEqual(status_implicit.exit_code, 0)
+        self.assertEqual(status_implicit.target_tickets, ["01"])
+        self.assertIn("**Status:** ready-for-agent", t01.read_text(encoding="utf-8"))
+        self.assertFalse((self.feature_dir / ".spawn_claim_01").exists())
+
+        # 1. Explicit AGY_SPAWN_TABS=0 preserves claim behavior
+        status_safeguard = implement_spawn_entrypoint(
+            ["--frontier", "--root", str(self.temp_dir)],
+            env={"AGY_SPAWN_TABS": "0"},
+        )
+        self.assertEqual(status_safeguard.exit_code, 0)
+        self.assertEqual(status_safeguard.target_tickets, ["01"])
+        self.assertIn("**Status:** in-progress", t01.read_text(encoding="utf-8"))
+        self.assertTrue((self.feature_dir / ".spawn_claim_01").exists())
+
+        # Reset ticket 01 for mock executable verification
+        (self.feature_dir / ".spawn_claim_01").unlink(missing_ok=True)
+        t01.write_text(
+            "# 01: Core Module\n\n**Status:** ready-for-agent\n**Blocked by:** None\n**Context:** docs/spec.md\n**Seam:** src/01.py\n**Verification:** true\n",
+            encoding="utf-8",
+        )
+        tg.write_text(
+            "# 🧭 Task Graph: Test Feature\n\n### Status Progress Table\n| Ticket | Title | Blockers | Status | Verified Commit |\n| :--- | :--- | :--- | :--- | :--- |\n| [01](issues/01.md) | Core Module | None | ⏳ ready-for-agent | - |\n",
+            encoding="utf-8",
+        )
+
+        mock_script = Path(self.temp_dir) / "mock_agentapi.py"
+        mock_log = Path(self.temp_dir) / "mock_agentapi.log"
+        mock_code = (
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "res = {'response': {'newConversation': {'conversationId': 'conv-mock-iso-01'}}}\n"
+            "sys.stdout.write(json.dumps(res) + '\\n')\n"
+            "sys.exit(0)\n"
+        )
+        mock_script.write_text(mock_code, encoding="utf-8")
+        mock_script.chmod(0o755)
+
+        status_mock = implement_spawn_entrypoint(
+            ["--frontier", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(mock_script)],
+        )
+        self.assertEqual(status_mock.exit_code, 0)
+        self.assertEqual(status_mock.target_tickets, ["01"])
+        self.assertEqual(status_mock.spawned_conversations, {"01": "conv-mock-iso-01"})
+
+    def test_spawn_conversation_tab_normalizes_base_cmd_across_executable_variants(self) -> None:
+        """
+        Verifies spawn_conversation_tab normalizes executable across list, shell string, and single binary
+        and appends new-conversation, --title, optional --model, and prompt uniformly.
+        """
+        self._create_ticket("01-core.md", "01", "Core Module", "ready-for-agent", "None")
+        self._create_task_graph([
+            ("01", "Core Module", "None", "⏳ ready-for-agent"),
+        ])
+        mock_script = Path(self.temp_dir) / "mock_argv.py"
+        mock_log = Path(self.temp_dir) / "mock_argv.log"
+        mock_script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            f"with open({str(mock_log)!r}, 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(sys.argv) + '\\n')\n"
+            "res = {'response': {'newConversation': {'conversationId': 'conv-norm-01'}}}\n"
+            "sys.stdout.write(json.dumps(res) + '\\n')\n",
+            encoding="utf-8",
+        )
+        mock_script.chmod(0o755)
+
+        variants: list[tuple[Sequence[str] | str, str, list[str]]] = [
+            ([sys.executable, str(mock_script)], "pro", [str(mock_script), "new-conversation", "--title=Tiket-01: Core Module", "--model=pro", "/implement 01"]),
+            (f"{sys.executable} {mock_script}", "inherit", [str(mock_script), "new-conversation", "--title=Tiket-01: Core Module", "/implement 01"]),
+            (str(mock_script), "flash", [str(mock_script), "new-conversation", "--title=Tiket-01: Core Module", "--model=flash", "/implement 01"]),
+        ]
+        for idx, (exec_arg, model_arg, expected_argv) in enumerate(variants):
+            mock_log.unlink(missing_ok=True)
+            res = spawn_conversation_tab(
+                "01",
+                prompt="/implement 01",
+                title="Tiket-01: Core Module",
+                model=model_arg,
+                feature_dir=self.feature_dir,
+                root_dir=self.temp_dir,
+                executable=exec_arg,
+            )
+            self.assertTrue(res.success, f"Variant {idx} failed: {res.diagnostic}")
+            recorded_argv = json.loads(mock_log.read_text(encoding="utf-8").strip())
+            self.assertEqual(recorded_argv, expected_argv)
+
+
+TestLiveScratchIsolation.__qualname__ = "frontier_flag or test_iso_live_scratch"
 
 
 if __name__ == "__main__":

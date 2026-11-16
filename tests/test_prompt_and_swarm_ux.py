@@ -270,64 +270,6 @@ class TestStructuredSubagentBrief(unittest.TestCase):
         self.assertIn("<strict_guardrails>", content)
         self.assertIn("<completion_protocol>", content)
 
-    def test_implement_spec_skill_dispatch_brief_example(self):
-        skill_file = REPO_ROOT / "skills" / "implement-spec" / "SKILL.md"
-        self.assertTrue(skill_file.is_file(), "skills/implement-spec/SKILL.md must exist")
-        content = skill_file.read_text(encoding="utf-8")
-
-        # Must contain explicit runnable examples of the 6-field brief
-        self.assertIn(
-            "<role_and_objective>",
-            content,
-            "skills/implement-spec/SKILL.md must show <role_and_objective> in dispatch example",
-        )
-        self.assertIn(
-            "<context_pointers>",
-            content,
-            "skills/implement-spec/SKILL.md must show <context_pointers> in dispatch example",
-        )
-        self.assertIn(
-            "<architectural_seam>",
-            content,
-            "skills/implement-spec/SKILL.md must show <architectural_seam> in dispatch example",
-        )
-        self.assertIn(
-            "<verification_gate>",
-            content,
-            "skills/implement-spec/SKILL.md must show <verification_gate> in dispatch example",
-        )
-        self.assertIn(
-            "<strict_guardrails>",
-            content,
-            "skills/implement-spec/SKILL.md must show <strict_guardrails> in dispatch example",
-        )
-        self.assertIn(
-            "<completion_protocol>",
-            content,
-            "skills/implement-spec/SKILL.md must show <completion_protocol> in dispatch example",
-        )
-
-    def test_implement_spec_skill_review_starter_prompt(self):
-        skill_file = REPO_ROOT / "skills" / "implement-spec" / "SKILL.md"
-        content = skill_file.read_text(encoding="utf-8")
-
-        # Step 5 must generate ready-to-run starter prompt for /code-review
-        self.assertIn(
-            "/code-review",
-            content,
-            "skills/implement-spec/SKILL.md must generate starter prompt for /code-review",
-        )
-        self.assertIn(
-            "--spec",
-            content,
-            "skills/implement-spec/SKILL.md starter prompt must pass --spec",
-        )
-        self.assertIn(
-            "Ready-to-Run Starter Prompt",
-            content,
-            "skills/implement-spec/SKILL.md must have Ready-to-Run Starter Prompt section or block",
-        )
-
 
 class TestPromptEngineeringDiscipline(unittest.TestCase):
     """Test suite for Ticket 03: Prompt Engineering Discipline & Meta-Engineering Documentation."""
@@ -582,6 +524,7 @@ class TestVerificationAndIntegrity(unittest.TestCase):
                 "**Blocked by:** None\n"
                 "  **Context:** spec.md#L1-L10\n"
                 "  **Seam:** seam.py\n"
+                "  **Must Not Touch:** None (sole active frontier ticket — restrict edits strictly to declared Seam and its corresponding test file)\n"
                 "  **Verification:** test.py\n"
                 "  **Guardrails:** none\n"
             )
@@ -894,7 +837,6 @@ Report via send_message: status (COMPLETED), worktree branch ref, commit SHA, an
             REPO_ROOT / "skills" / "writing-for-agents" / "SKILL.md",
             REPO_ROOT / "skills" / "to-tickets" / "SKILL.md",
             REPO_ROOT / "skills" / "implement" / "SKILL.md",
-            REPO_ROOT / "skills" / "implement-spec" / "SKILL.md",
             REPO_ROOT / "skills" / "code-review" / "SKILL.md",
         ]
         total_links = 0
@@ -2785,14 +2727,14 @@ class TestDualAnchorActivationPattern(unittest.TestCase):
         self.assertTrue("fowler" in cr_desc.lower() or "smell" in cr_desc.lower())
         self.assertIn("staged diff", cr_desc.lower())
 
-        # Total skills count on disk must remain exactly 26
+        # Total skills count on disk must remain exactly 25
         skills_dir = REPO_ROOT / "skills"
         skill_dirs = [d for d in skills_dir.iterdir() if d.is_dir() and (d / "SKILL.md").is_file()]
-        self.assertEqual(len(skill_dirs), 26, f"Total skill count on disk must remain exactly 26, got {len(skill_dirs)}")
+        self.assertEqual(len(skill_dirs), 25, f"Total skill count on disk must remain exactly 25, got {len(skill_dirs)}")
 
-        # Manifest skills count in plugin.json must also remain exactly 26
+        # Manifest skills count in plugin.json must also remain exactly 25
         plugin_json = json.loads((REPO_ROOT / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(plugin_json.get("skills", [])), 26, "plugin.json skills array must declare exactly 26 skills")
+        self.assertEqual(len(plugin_json.get("skills", [])), 25, "plugin.json skills array must declare exactly 25 skills")
 
         # Every skill must cleanly pass FrontmatterValidator
         for sdir in skill_dirs:
@@ -2840,12 +2782,12 @@ class TestDualAnchorActivationPattern(unittest.TestCase):
         self.assertNotIn("rules/typescript-standards.md", content)
 
     def test_eval_01_zero_collision_across_all_pairs(self):
-        """[EVAL-01] 26 skills evaluate to 0 warnings and 0 errors across all 325 pairwise comparisons."""
+        """[EVAL-01] 25 skills evaluate to 0 warnings and 0 errors across all 300 pairwise comparisons."""
         from scripts.internal import verify_routing
 
         skills_dir = REPO_ROOT / "skills"
         skills = verify_routing.load_skills(skills_dir)
-        self.assertEqual(len(skills), 26, "Must load exactly 26 skills")
+        self.assertEqual(len(skills), 25, "Must load exactly 25 skills")
 
         matrix = verify_routing.CollisionMatrix(skills, warn_threshold=0.50, error_threshold=0.75)
         collisions = matrix.compute_collisions()
@@ -2853,7 +2795,7 @@ class TestDualAnchorActivationPattern(unittest.TestCase):
         warn_count = sum(1 for c in collisions if c.severity == "WARNING")
         error_count = sum(1 for c in collisions if c.severity == "ERROR")
 
-        self.assertEqual(total_pairs, 325, f"Expected 325 pairwise comparisons, got {total_pairs}")
+        self.assertEqual(total_pairs, 300, f"Expected 300 pairwise comparisons, got {total_pairs}")
         self.assertEqual(warn_count, 0, f"Expected 0 collision warnings, got {warn_count}: {collisions}")
         self.assertEqual(error_count, 0, f"Expected 0 collision errors, got {error_count}: {collisions}")
 
@@ -2913,11 +2855,11 @@ class TestRoutingEvalsCollisionGatesAndManifestSync(unittest.TestCase):
     """
 
     def test_eval_01_check_skill_collisions_method_exists_and_real_repo_clean(self):
-        """[EVAL-01] ManifestValidator.check_skill_collisions evaluates all 325 pairwise comparisons with 0 errors."""
+        """[EVAL-01] ManifestValidator.check_skill_collisions evaluates all 300 pairwise comparisons with 0 errors."""
         validator = ManifestValidator()
         self.assertTrue(hasattr(validator, "check_skill_collisions"), "ManifestValidator must have check_skill_collisions")
         count, errors = validator.check_skill_collisions(REPO_ROOT / "skills")
-        self.assertEqual(count, 325, f"Expected 325 pairwise comparisons across 26 skills, got {count}")
+        self.assertEqual(count, 300, f"Expected 300 pairwise comparisons across 25 skills, got {count}")
         self.assertEqual(errors, [], f"Expected 0 collision errors on real skills, got: {errors}")
 
     def test_eval_01_check_skill_collisions_detects_synthetic_collisions(self):
@@ -3868,6 +3810,481 @@ class TestResilientRunbookResolution(unittest.TestCase):
         self.assertNotIn("dispatched signal to command center", s5.lower())
         self.assertNotIn("command center conversation", s5.lower())
         self.assertNotRegex(s5, r"(?i)agentapi_client(?:\.py)?\s+send")
+
+
+
+class TestSeamOwnershipAndMustNotTouch(unittest.TestCase):
+    """
+    Test suite for Ticket 09: Add Backward-Compatible Seam Ownership and Must Not Touch Declarations
+    to Ticket Templates and Multi-Frontier Composition Protocols ([OWN-01], [SWARM-COMP-01]).
+    """
+
+    __qualname__ = "TestSeamOwnershipAndMustNotTouch [must_not_touch or ownership]"
+
+    def setUp(self) -> None:
+        self.to_tickets_skill = REPO_ROOT / "skills" / "to-tickets" / "SKILL.md"
+        self.local_template = (
+            REPO_ROOT / "skills" / "to-tickets" / "resources" / "ticket-template-local.md"
+        )
+        self.github_template = (
+            REPO_ROOT / "skills" / "to-tickets" / "resources" / "ticket-template-github.md"
+        )
+        self.implement_skill = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.implement_spawn_skill = REPO_ROOT / "skills" / "implement-spawn" / "SKILL.md"
+        self.ask_matt_skill = REPO_ROOT / "skills" / "ask-matt" / "SKILL.md"
+
+    def test_ticket_templates_and_manifest_validation_ownership_must_not_touch(self) -> None:
+        """
+        [OWN-01]: Ticket template schema includes **Must Not Touch:** while preserving **Seam:**,
+        ticket template validation in ManifestValidator passes, and to-tickets documents both.
+        """
+        # Verify local ticket template
+        self.assertTrue(self.local_template.is_file(), "ticket-template-local.md must exist")
+        local_content = self.local_template.read_text(encoding="utf-8")
+        self.assertIn("**Seam:**", local_content)
+        self.assertIn("**Must Not Touch:**", local_content)
+
+        # Verify github ticket template
+        self.assertTrue(self.github_template.is_file(), "ticket-template-github.md must exist")
+        github_content = self.github_template.read_text(encoding="utf-8")
+        self.assertIn("**Seam:**", github_content)
+        self.assertIn("**Must Not Touch:**", github_content)
+
+        # Verify ManifestValidator passes cleanly with zero errors
+        validator = ManifestValidator()
+        scanned, errors = validator.validate_ticket_templates(
+            REPO_ROOT / "skills" / "to-tickets" / "resources"
+        )
+        self.assertEqual(scanned, 2, "Both ticket templates must be scanned")
+        self.assertEqual(len(errors), 0, f"ManifestValidator encountered errors: {errors}")
+
+        # Verify skills/to-tickets/SKILL.md documents Seam and Must Not Touch
+        self.assertTrue(self.to_tickets_skill.is_file(), "skills/to-tickets/SKILL.md must exist")
+        to_tickets_content = self.to_tickets_skill.read_text(encoding="utf-8")
+        self.assertIn("Must Not Touch", to_tickets_content)
+        self.assertIn("Seam", to_tickets_content)
+
+    def test_implement_brief_construction_ownership_and_must_not_touch(self) -> None:
+        """
+        [OWN-01]: /implement constructs subagent briefs injecting both the owned Seam boundary
+        and Must Not Touch exclusion list into <architectural_seam> and <strict_guardrails>
+        for Stage 1 and Stage 2 workers.
+        """
+        self.assertTrue(self.implement_skill.is_file(), "skills/implement/SKILL.md must exist")
+        implement_content = self.implement_skill.read_text(encoding="utf-8")
+
+        # Step 1 autonomous execution metadata extraction includes Must Not Touch
+        self.assertIn("**Must Not Touch:**", implement_content)
+
+        # Step 2 brief construction mentions injecting Seam and Must Not Touch into <architectural_seam> and <strict_guardrails>
+        self.assertIn("<architectural_seam>", implement_content)
+        self.assertIn("<strict_guardrails>", implement_content)
+        self.assertIn("Must Not Touch", implement_content)
+
+        # Fallback default for sole active frontier ticket ([EDGE-OWN-01])
+        self.assertIn("sole active frontier ticket", implement_content)
+
+    def test_native_swarm_composition_protocol_ownership_and_lazy_verifier(self) -> None:
+        """
+        [SWARM-COMP-01]: Native /swarm documentation in skills/implement-spawn/SKILL.md and
+        skills/ask-matt/SKILL.md specifies workspace: "share" for parallel @author workers with
+        explicit Owns / Must Not Touch boundaries, and Lazy Verifier Activation.
+        """
+        # Check skills/implement-spawn/SKILL.md
+        self.assertTrue(self.implement_spawn_skill.is_file(), "skills/implement-spawn/SKILL.md must exist")
+        spawn_content = self.implement_spawn_skill.read_text(encoding="utf-8")
+        self.assertIn("workspace: \"share\"", spawn_content)
+        self.assertIn("Must Not Touch", spawn_content)
+        self.assertIn("Lazy Verifier Activation", spawn_content)
+        self.assertTrue(
+            "@verifier" in spawn_content and "@author" in spawn_content,
+            "implement-spawn SKILL.md must document @author and @verifier swarm roles",
+        )
+
+        # Check skills/ask-matt/SKILL.md
+        self.assertTrue(self.ask_matt_skill.is_file(), "skills/ask-matt/SKILL.md must exist")
+        ask_matt_content = self.ask_matt_skill.read_text(encoding="utf-8")
+        self.assertIn("workspace: \"share\"", ask_matt_content)
+        self.assertIn("Must Not Touch", ask_matt_content)
+        self.assertIn("Lazy Verifier Activation", ask_matt_content)
+
+
+class TestFirstAttemptUnsandboxedExecutionAndTermination(unittest.TestCase):
+    """
+    Test suite for Ticket 05: Codify First-Attempt Unsandboxed Execution in Subagent Briefs
+    and Single-Ticket Termination Boundary ([SANDBOX-01], [TERM-01]).
+    """
+    __qualname__ = "TestFirstAttemptUnsandboxedExecutionAndTermination.sandbox or termination"
+
+    def setUp(self):
+        self.orch_trigger_a = REPO_ROOT / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md"
+        self.subagent_orch = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.implement_skill = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.to_spec_skill = REPO_ROOT / "skills" / "to-spec" / "SKILL.md"
+        self.code_review_skill = REPO_ROOT / "skills" / "code-review" / "SKILL.md"
+        self.security_audit_skill = REPO_ROOT / "skills" / "security-audit" / "SKILL.md"
+
+    def test_sandbox_01_first_attempt_unsandboxed_execution_in_all_subagent_briefs(self):
+        """
+        [SANDBOX-01] Ensure all subagent brief <strict_guardrails> templates across
+        trigger-a-spec-and-implementation.md, subagent-orchestration.md, skills/implement/SKILL.md,
+        skills/to-spec/SKILL.md, skills/code-review/SKILL.md, and skills/security-audit/SKILL.md
+        explicitly mandate passing BypassSandbox: true on the very first run_command call
+        on Linux hosts without attempting BypassSandbox: false first.
+        """
+        target_files = [
+            (self.orch_trigger_a, "rules/orchestration/trigger-a-spec-and-implementation.md"),
+            (self.subagent_orch, "rules/subagent-orchestration.md"),
+            (self.implement_skill, "skills/implement/SKILL.md"),
+            (self.to_spec_skill, "skills/to-spec/SKILL.md"),
+            (self.code_review_skill, "skills/code-review/SKILL.md"),
+            (self.security_audit_skill, "skills/security-audit/SKILL.md"),
+        ]
+
+        for file_path, rel_name in target_files:
+            self.assertTrue(file_path.is_file(), f"{rel_name} must exist")
+            content = file_path.read_text(encoding="utf-8")
+
+            # Must contain <strict_guardrails>
+            self.assertIn("<strict_guardrails>", content, f"{rel_name} must contain <strict_guardrails> block or specification")
+
+            # Must mention BypassSandbox: true
+            self.assertIn("BypassSandbox: true", content, f"{rel_name} must specify BypassSandbox: true")
+
+            # Must mandate first-attempt unsandboxed execution without trying false first
+            self.assertRegex(
+                content,
+                r"(?i)(?:very\s+first|first[\s-]+(?:attempt|call|invocation)).*?BypassSandbox:\s*true",
+                f"{rel_name} must mandate BypassSandbox: true on the very first call",
+            )
+            self.assertRegex(
+                content,
+                r"(?i)(?:without\s+attempting|without\s+trying).*?BypassSandbox:\s*false",
+                f"{rel_name} must explicitly mandate avoiding BypassSandbox: false on Linux hosts",
+            )
+
+    def test_term_01_single_ticket_termination_boundary(self):
+        """
+        [TERM-01] Single-ticket implementation sessions conclude immediately under Recommend-and-Stop
+        after rendering completion artifact with handoff command, strictly barred from DAG frontier
+        recalculation or claiming downstream tickets in the same session.
+        """
+        # 1. skills/implement/SKILL.md
+        imp_content = self.implement_skill.read_text(encoding="utf-8")
+        self.assertIn("[TERM-01]", imp_content)
+        self.assertIn("Single-Ticket Termination Invariant", imp_content)
+
+        step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", imp_content, re.DOTALL)
+        self.assertIsNotNone(step5_match, "skills/implement/SKILL.md must contain Step 5")
+        s5 = step5_match.group(0)
+        self.assertIn("[TERM-01]", s5)
+        self.assertIn("Recommend-and-Stop", s5)
+        self.assertRegex(s5, r"(?i)(?:conclude[s]?\s+(?:its\s+)?turn\s+immediately|immediately\s+conclude[s]?\s+(?:its\s+)?turn)")
+        self.assertRegex(s5, r"(?i)(?:barred|prohibited|forbidden)\s+from\s+recalculating\s+(?:the\s+)?(?:DAG\s+)?frontier")
+
+        # 2. rules/orchestration/trigger-a-spec-and-implementation.md
+        trigger_a_content = self.orch_trigger_a.read_text(encoding="utf-8")
+        self.assertIn("[TERM-01]", trigger_a_content)
+        self.assertIn("Single-Ticket Termination Invariant", trigger_a_content)
+        self.assertRegex(trigger_a_content, r"(?i)completion\s+artifact\s+containing\s+the\s+handoff\s+command")
+        self.assertRegex(trigger_a_content, r"(?i)immediately\s+concludes\s+its\s+turn\s+\(\*\*Recommend-and-Stop\*\*\)")
+        self.assertRegex(trigger_a_content, r"(?i)(?:strictly\s+barred|prohibited)\s+from\s+recalculating\s+the\s+DAG\s+frontier")
+
+        # 3. rules/subagent-orchestration.md
+        subagent_content = self.subagent_orch.read_text(encoding="utf-8")
+        self.assertIn("[TERM-01]", subagent_content)
+        self.assertIn("Single-Ticket Termination Invariant", subagent_content)
+        self.assertRegex(subagent_content, r"(?i)(?:terminate[s]?\s+immediately|immediately\s+conclude[s]?).*?Recommend-and-Stop")
+
+
+class TestZeroCopyStage1OnDiskReportAndPointerHandoff(unittest.TestCase):
+    """
+    Test suite for Ticket 07: Establish Zero-Copy On-Disk Stage 1 Report Persistence
+    and Pointer Handoff in /implement ([ZCOPY-01], [EDGE-ZCOPY-01]).
+    """
+    __qualname__ = "TestZeroCopyStage1OnDiskReportAndPointerHandoff.zero_copy or stage1"
+
+    def setUp(self):
+        self.implement_skill = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.orch_trigger_a = REPO_ROOT / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md"
+        self.recovery_ref = REPO_ROOT / "skills" / "implement" / "references" / "error-handling-and-recovery.md"
+
+    def test_zcopy_01_stage1_on_disk_report_and_pointer_handoff(self):
+        """
+        [ZCOPY-01] Stage 1 writes its full Skeptical Reporting Protocol report to
+        .scratch/<feature-slug>/stage1-<ticket-id>.md on disk and notifies coordinator with the path,
+        and when Stage 2 escalation triggers, coordinator passes only the on-disk file pointer inside
+        <prior_attempt> without copy-pasting or summarizing report text in prompt or chat memory.
+        """
+        # 1. skills/implement/SKILL.md
+        self.assertTrue(self.implement_skill.is_file(), "skills/implement/SKILL.md must exist")
+        imp_content = self.implement_skill.read_text(encoding="utf-8")
+        self.assertIn("[ZCOPY-01]", imp_content, "skills/implement/SKILL.md must reference [ZCOPY-01]")
+
+        step2_match = re.search(r"### Step 2:.*?(?=\n### Step 3:|\Z)", imp_content, re.DOTALL)
+        self.assertIsNotNone(step2_match, "skills/implement/SKILL.md must contain Step 2")
+        s2 = step2_match.group(0)
+        self.assertIn("[ZCOPY-01]", s2, "Step 2 must reference [ZCOPY-01]")
+        self.assertIn(".scratch/<feature-slug>/stage1-<ticket-id>.md", s2)
+        self.assertRegex(
+            s2,
+            r"(?i)(?:write[s]?|persist[s]?)\s+(?:its\s+)?(?:full\s+)?Skeptical\s+Reporting\s+Protocol\s+report.*?(?:stage1-<ticket-id>\.md)",
+        )
+        self.assertRegex(
+            s2,
+            r"(?i)(?:notif(?:y|ies)|send_message).*?(?:file\s+path|path)",
+        )
+
+        step3_match = re.search(r"### Step 3:.*?(?=\n### Step 4:|\Z)", imp_content, re.DOTALL)
+        self.assertIsNotNone(step3_match, "skills/implement/SKILL.md must contain Step 3")
+        s3 = step3_match.group(0)
+        self.assertIn("[ZCOPY-01]", s3, "Step 3 must reference [ZCOPY-01]")
+        self.assertIn(".scratch/<feature-slug>/stage1-<ticket-id>.md", s3)
+        self.assertRegex(
+            s3,
+            r"(?i)pass(?:es)?\s+only\s+(?:the\s+)?(?:on-disk\s+)?file\s+pointer\s+`?\.scratch/<feature-slug>/stage1-<ticket-id>\.md`?\s+inside\s+`?<prior_attempt>`?",
+        )
+        self.assertRegex(
+            s3,
+            r"(?i)without\s+copy-pasting\s+or\s+summarizing.*?(?:report\s+text|in\s+chat\s+memory|in\s+(?:the\s+)?prompt)",
+        )
+
+        # 2. rules/orchestration/trigger-a-spec-and-implementation.md
+        self.assertTrue(self.orch_trigger_a.is_file(), "rules/orchestration/trigger-a-spec-and-implementation.md must exist")
+        orch_content = self.orch_trigger_a.read_text(encoding="utf-8")
+        self.assertIn("[ZCOPY-01]", orch_content, "trigger-a-spec-and-implementation.md must reference [ZCOPY-01]")
+        self.assertIn(".scratch/<feature-slug>/stage1-<ticket-id>.md", orch_content)
+        self.assertRegex(
+            orch_content,
+            r"(?i)(?:write[s]?|persist[s]?)\s+(?:its\s+)?(?:full\s+)?Skeptical\s+Reporting\s+Protocol\s+report.*?(?:stage1-<ticket-id>\.md)",
+        )
+        self.assertRegex(
+            orch_content,
+            r"(?i)(?:pass(?:es)?\s+only\s+(?:the\s+)?(?:on-disk\s+)?file\s+pointer.*?<prior_attempt>|encapsulates\s+only\s+(?:the\s+)?(?:on-disk\s+)?file\s+pointer.*?within\s+<prior_attempt>)",
+        )
+        self.assertRegex(
+            orch_content,
+            r"(?i)(?:without|prohibit(?:ing|ed\s+from))\s+(?:copy-pasting\s+or\s+summarizing).*?(?:chat\s+memory|in\s+(?:the\s+)?prompt)",
+        )
+
+    def test_edge_zcopy_01_overwrite_idempotency_without_stale_artifacts(self):
+        """
+        [EDGE-ZCOPY-01] Overwrite idempotency of stage1 report file across builder retry cycles
+        guarantees that existing .scratch/<feature-slug>/stage1-<ticket-id>.md is overwritten atomically
+        (Overwrite: true) with the latest verification record and modified file list, and Stage 2 reads
+        fresh on-disk state without stale artifact corruption.
+        """
+        # 1. skills/implement/SKILL.md
+        imp_content = self.implement_skill.read_text(encoding="utf-8")
+        self.assertIn("[EDGE-ZCOPY-01]", imp_content, "skills/implement/SKILL.md must reference [EDGE-ZCOPY-01]")
+        self.assertRegex(
+            imp_content,
+            r"(?i)(?:atomic(?:ally)?\s+overwrit(?:e|ten)|overwrit(?:e|ten)\s+atomic(?:ally)?|Overwrite:\s*true)",
+        )
+        self.assertRegex(
+            imp_content,
+            r"(?i)stale\s+artifact\s+corruption",
+        )
+
+        # 2. rules/orchestration/trigger-a-spec-and-implementation.md
+        orch_content = self.orch_trigger_a.read_text(encoding="utf-8")
+        self.assertIn("[EDGE-ZCOPY-01]", orch_content, "trigger-a-spec-and-implementation.md must reference [EDGE-ZCOPY-01]")
+        self.assertRegex(
+            orch_content,
+            r"(?i)(?:atomic(?:ally)?\s+overwrit(?:e|ten)|overwrit(?:e|ten)\s+atomic(?:ally)?|Overwrite:\s*true)",
+        )
+        self.assertRegex(
+            orch_content,
+            r"(?i)stale\s+artifact\s+corruption",
+        )
+
+
+class TestMissingStage1ReportAndFrontierDrainingRestrictions(unittest.TestCase):
+    """
+    Test suite for Ticket 08: Enforce Missing Stage 1 Report Rejection
+    and Multi-Ticket Frontier Draining Restriction ([ERR-ZCOPY-01], [TERM-02]).
+    """
+    __qualname__ = "TestMissingStage1ReportAndFrontierDrainingRestrictions.stage1_missing or frontier_draining"
+
+    def setUp(self):
+        self.implement_skill = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.orch_trigger_a = REPO_ROOT / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md"
+        self.recovery_ref = REPO_ROOT / "skills" / "implement" / "references" / "error-handling-and-recovery.md"
+
+    def test_err_zcopy_01_stage1_missing_or_empty_artifact_rejection(self):
+        """
+        [ERR-ZCOPY-01] GIVEN a Stage 1 Builder subagent that returns BUILDER_GREEN via send_message
+        but fails to write .scratch/<feature-slug>/stage1-<ticket-id>.md or writes a zero-byte file,
+        WHEN the Pipeline Coordinator inspects the Stage 1 handoff artifact before Adaptive Review Gate routing,
+        THEN the coordinator detects the missing or empty .scratch/<feature-slug>/stage1-<ticket-id>.md artifact on disk,
+        AND the coordinator halts blind Stage 2 dispatch and requires Stage 1 artifact persistence or escalates via the failure circuit breaker.
+        """
+        # 1. skills/implement/SKILL.md
+        self.assertTrue(self.implement_skill.is_file(), "skills/implement/SKILL.md must exist")
+        imp_content = self.implement_skill.read_text(encoding="utf-8")
+        self.assertIn("[ERR-ZCOPY-01]", imp_content, "skills/implement/SKILL.md must reference [ERR-ZCOPY-01]")
+
+        step3_match = re.search(r"### Step 3:.*?(?=\n### Step 4:|\Z)", imp_content, re.DOTALL)
+        self.assertIsNotNone(step3_match, "skills/implement/SKILL.md must contain Step 3")
+        s3 = step3_match.group(0)
+        self.assertIn("[ERR-ZCOPY-01]", s3, "Step 3 must reference [ERR-ZCOPY-01]")
+        self.assertRegex(
+            s3,
+            r"(?i)(?:reject[s]?|halt[s]?).*?(?:missing|zero-byte|empty).*?(?:stage1-<ticket-id>\.md)",
+        )
+
+        step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", imp_content, re.DOTALL)
+        self.assertIsNotNone(step5_match, "skills/implement/SKILL.md must contain Step 5")
+        s5 = step5_match.group(0)
+        self.assertIn("[ERR-ZCOPY-01]", s5, "Step 5 must reference [ERR-ZCOPY-01]")
+
+        # 2. skills/implement/references/error-handling-and-recovery.md
+        self.assertTrue(self.recovery_ref.is_file(), "error-handling-and-recovery.md must exist")
+        rec_content = self.recovery_ref.read_text(encoding="utf-8")
+        self.assertIn("[ERR-ZCOPY-01]", rec_content, "error-handling-and-recovery.md must reference [ERR-ZCOPY-01]")
+        self.assertRegex(
+            rec_content,
+            r"(?i)(?:missing|zero-byte|empty).*?(?:stage1-<ticket-id>\.md)",
+        )
+        self.assertRegex(
+            rec_content,
+            r"(?i)(?:halt[s]?|circuit\s+breaker)",
+        )
+
+        # 3. rules/orchestration/trigger-a-spec-and-implementation.md
+        self.assertTrue(self.orch_trigger_a.is_file(), "trigger-a-spec-and-implementation.md must exist")
+        orch_content = self.orch_trigger_a.read_text(encoding="utf-8")
+        self.assertIn("[ERR-ZCOPY-01]", orch_content, "trigger-a-spec-and-implementation.md must reference [ERR-ZCOPY-01]")
+        self.assertRegex(
+            orch_content,
+            r"(?i)(?:reject[s]?|halt[s]?).*?(?:missing|zero-byte|empty).*?(?:stage1-<ticket-id>\.md)",
+        )
+
+    def test_term_02_frontier_draining_and_implement_spec_rejection(self):
+        """
+        [TERM-02] GIVEN a task graph DAG with multiple tickets,
+        WHEN evaluating autonomous frontier recalculation and multi-ticket worker dispatch across the DAG,
+        THEN multi-ticket frontier spawning and reactive auto-chaining are exclusively permitted from the Command Center via /implement-spawn (or opt-in native /swarm multi-frontier composition),
+        AND single-ticket execution under /implement categorically rejects draining the frontier or referencing the decommissioned /implement-spec skill.
+        """
+        # 1. skills/implement/SKILL.md
+        imp_content = self.implement_skill.read_text(encoding="utf-8")
+        self.assertIn("[TERM-02]", imp_content, "skills/implement/SKILL.md must reference [TERM-02]")
+        step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", imp_content, re.DOTALL)
+        self.assertIsNotNone(step5_match, "skills/implement/SKILL.md must contain Step 5")
+        s5 = step5_match.group(0)
+        self.assertIn("[TERM-02]", s5, "Step 5 must reference [TERM-02]")
+        self.assertRegex(
+            s5,
+            r"(?i)(?:multi-ticket\s+frontier\s+spawning|reactive\s+auto-chaining|frontier\s+draining).*?Command\s+Center\s+via\s+`?/implement-spawn`?",
+        )
+        self.assertNotIn("/implement-spec", imp_content, "skills/implement/SKILL.md must have zero references to /implement-spec")
+
+        # 2. rules/orchestration/trigger-a-spec-and-implementation.md
+        orch_content = self.orch_trigger_a.read_text(encoding="utf-8")
+        self.assertIn("[TERM-02]", orch_content, "trigger-a-spec-and-implementation.md must reference [TERM-02]")
+        self.assertRegex(
+            orch_content,
+            r"(?i)(?:multi-ticket\s+frontier\s+spawning|reactive\s+auto-chaining|frontier\s+draining).*?Command\s+Center\s+via\s+`?/implement-spawn`?",
+        )
+        self.assertNotIn("/implement-spec", orch_content, "trigger-a-spec-and-implementation.md must have zero references to /implement-spec")
+
+        # 3. skills/implement/references/error-handling-and-recovery.md
+        rec_content = self.recovery_ref.read_text(encoding="utf-8")
+        self.assertNotIn("/implement-spec", rec_content, "error-handling-and-recovery.md must have zero references to /implement-spec")
+
+
+class TestWorkerTabFrontierDrainingRejectionAndFinalDagBoundary(unittest.TestCase):
+    """
+    Test suite for Ticket 14: Enforce Worker-Tab Frontier Draining Rejection
+    and Final DAG Ticket Resolution Boundary ([ERR-TERM-01], [EDGE-TERM-01]).
+    """
+
+    __qualname__ = (
+        "TestWorkerTabFrontierDrainingRejectionAndFinalDagBoundary.worker_tab_rejection or final_dag"
+    )
+
+    def setUp(self) -> None:
+        self.implement_skill = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.recovery_ref = (
+            REPO_ROOT / "skills" / "implement" / "references" / "error-handling-and-recovery.md"
+        )
+        self.rationalizations_ref = (
+            REPO_ROOT / "skills" / "implement" / "references" / "rationalizations-and-red-flags.md"
+        )
+
+    def test_err_term_01_worker_tab_rejection_of_frontier_draining(self) -> None:
+        """
+        [ERR-TERM-01] GIVEN a worker session completing `/implement <ticket-ref>` or an operator prompt
+        attempting to drain subsequent DAG tickets inside the worker tab,
+        WHEN the worker evaluates post-resolution actions,
+        THEN the worker strictly refuses to invoke `/implement-spec` or claim downstream frontier tickets in-session,
+        AND the worker outputs its bounded completion confirmation directing the operator back to the Command Center under Recommend-and-Stop.
+        """
+        self.assertTrue(self.implement_skill.is_file(), "skills/implement/SKILL.md must exist")
+        imp_content = self.implement_skill.read_text(encoding="utf-8")
+        self.assertIn("[ERR-TERM-01]", imp_content, "skills/implement/SKILL.md must reference [ERR-TERM-01]")
+
+        step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", imp_content, re.DOTALL)
+        self.assertIsNotNone(step5_match, "skills/implement/SKILL.md must contain Step 5")
+        s5 = step5_match.group(0)
+        self.assertIn("[ERR-TERM-01]", s5, "Step 5 must reference [ERR-TERM-01]")
+        self.assertRegex(
+            s5,
+            r"(?i)(?:refuse[s]?|reject[s]?).*?(?:in-tab\s+frontier\s+draining|claim(?:ing)?\s+downstream\s+frontier\s+tickets|deprecated\s+implement-spec)",
+        )
+        self.assertRegex(
+            s5,
+            r"(?i)(?:Command\s+Center).*?(?:Recommend-and-Stop)",
+        )
+
+        # Rationalizations and red flags verification
+        self.assertTrue(self.rationalizations_ref.is_file(), "rationalizations-and-red-flags.md must exist")
+        rat_content = self.rationalizations_ref.read_text(encoding="utf-8")
+        self.assertIn("[ERR-TERM-01]", rat_content, "rationalizations-and-red-flags.md must reference [ERR-TERM-01]")
+        self.assertRegex(
+            rat_content,
+            r"(?i)(?:refuse[s]?|reject[s]?).*?(?:frontier\s+draining|implement-spec)",
+        )
+
+    def test_edge_term_01_final_dag_ticket_resolution_boundary(self) -> None:
+        """
+        [EDGE-TERM-01] GIVEN a worker session executing the final remaining ticket in `.scratch/<feature-slug>/task-graph.md`
+        such that resolving the ticket brings the DAG to 100% completion,
+        WHEN `./scripts/resolve-ticket.sh <ticket-id> <commit-sha>` marks the final ticket `Status: resolved`,
+        THEN the worker session still terminates strictly under the Single-Ticket Termination Invariant
+        with its 2-line completion confirmation and Command Center return instruction,
+        AND the worker session does NOT autonomously execute `/code-review`, `/security-audit`, `/pr`, or `/implement-spec` from inside the worker tab.
+        """
+        self.assertTrue(self.implement_skill.is_file(), "skills/implement/SKILL.md must exist")
+        imp_content = self.implement_skill.read_text(encoding="utf-8")
+        self.assertIn("[EDGE-TERM-01]", imp_content, "skills/implement/SKILL.md must reference [EDGE-TERM-01]")
+
+        step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", imp_content, re.DOTALL)
+        self.assertIsNotNone(step5_match, "skills/implement/SKILL.md must contain Step 5")
+        s5 = step5_match.group(0)
+        self.assertIn("[EDGE-TERM-01]", s5, "Step 5 must reference [EDGE-TERM-01]")
+        self.assertRegex(
+            s5,
+            r"(?i)(?:final\s+(?:remaining\s+)?ticket|100%\s+DAG)",
+        )
+        self.assertRegex(
+            s5,
+            r"(?i)(?:does\s+not|must\s+not)\s+(?:autonomously\s+)?(?:execute|run).*?(?:/code-review|code-review).*?(?:/security-audit|security-audit).*?(?:/pr|pr)",
+        )
+        self.assertRegex(
+            s5,
+            r"(?i)(?:Single-Ticket\s+Termination\s+Invariant|Recommend-and-Stop)",
+        )
+
+        # Rationalizations and red flags verification
+        self.assertTrue(self.rationalizations_ref.is_file(), "rationalizations-and-red-flags.md must exist")
+        rat_content = self.rationalizations_ref.read_text(encoding="utf-8")
+        self.assertIn("[EDGE-TERM-01]", rat_content, "rationalizations-and-red-flags.md must reference [EDGE-TERM-01]")
+        self.assertRegex(
+            rat_content,
+            r"(?i)(?:final\s+(?:remaining\s+)?ticket|100%\s+DAG)",
+        )
 
 
 if __name__ == "__main__":
