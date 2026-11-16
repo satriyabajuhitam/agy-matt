@@ -3996,6 +3996,107 @@ class TestFirstAttemptUnsandboxedExecutionAndTermination(unittest.TestCase):
         self.assertRegex(subagent_content, r"(?i)(?:terminate[s]?\s+immediately|immediately\s+conclude[s]?).*?Recommend-and-Stop")
 
 
+class TestZeroCopyStage1OnDiskReportAndPointerHandoff(unittest.TestCase):
+    """
+    Test suite for Ticket 07: Establish Zero-Copy On-Disk Stage 1 Report Persistence
+    and Pointer Handoff in /implement ([ZCOPY-01], [EDGE-ZCOPY-01]).
+    """
+    __qualname__ = "TestZeroCopyStage1OnDiskReportAndPointerHandoff.zero_copy or stage1"
+
+    def setUp(self):
+        self.implement_skill = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.orch_trigger_a = REPO_ROOT / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md"
+
+    def test_zcopy_01_stage1_on_disk_report_and_pointer_handoff(self):
+        """
+        [ZCOPY-01] Stage 1 writes its full Skeptical Reporting Protocol report to
+        .scratch/<feature-slug>/stage1-<ticket-id>.md on disk and notifies coordinator with the path,
+        and when Stage 2 escalation triggers, coordinator passes only the on-disk file pointer inside
+        <prior_attempt> without copy-pasting or summarizing report text in prompt or chat memory.
+        """
+        # 1. skills/implement/SKILL.md
+        self.assertTrue(self.implement_skill.is_file(), "skills/implement/SKILL.md must exist")
+        imp_content = self.implement_skill.read_text(encoding="utf-8")
+        self.assertIn("[ZCOPY-01]", imp_content, "skills/implement/SKILL.md must reference [ZCOPY-01]")
+
+        step2_match = re.search(r"### Step 2:.*?(?=\n### Step 3:|\Z)", imp_content, re.DOTALL)
+        self.assertIsNotNone(step2_match, "skills/implement/SKILL.md must contain Step 2")
+        s2 = step2_match.group(0)
+        self.assertIn("[ZCOPY-01]", s2, "Step 2 must reference [ZCOPY-01]")
+        self.assertIn(".scratch/<feature-slug>/stage1-<ticket-id>.md", s2)
+        self.assertRegex(
+            s2,
+            r"(?i)(?:write[s]?|persist[s]?)\s+(?:its\s+)?(?:full\s+)?Skeptical\s+Reporting\s+Protocol\s+report.*?(?:stage1-<ticket-id>\.md)",
+        )
+        self.assertRegex(
+            s2,
+            r"(?i)(?:notif(?:y|ies)|send_message).*?(?:file\s+path|path)",
+        )
+
+        step3_match = re.search(r"### Step 3:.*?(?=\n### Step 4:|\Z)", imp_content, re.DOTALL)
+        self.assertIsNotNone(step3_match, "skills/implement/SKILL.md must contain Step 3")
+        s3 = step3_match.group(0)
+        self.assertIn("[ZCOPY-01]", s3, "Step 3 must reference [ZCOPY-01]")
+        self.assertIn(".scratch/<feature-slug>/stage1-<ticket-id>.md", s3)
+        self.assertRegex(
+            s3,
+            r"(?i)pass(?:es)?\s+only\s+(?:the\s+)?(?:on-disk\s+)?file\s+pointer\s+`?\.scratch/<feature-slug>/stage1-<ticket-id>\.md`?\s+inside\s+`?<prior_attempt>`?",
+        )
+        self.assertRegex(
+            s3,
+            r"(?i)without\s+copy-pasting\s+or\s+summarizing.*?(?:report\s+text|in\s+chat\s+memory|in\s+(?:the\s+)?prompt)",
+        )
+
+        # 2. rules/orchestration/trigger-a-spec-and-implementation.md
+        self.assertTrue(self.orch_trigger_a.is_file(), "rules/orchestration/trigger-a-spec-and-implementation.md must exist")
+        orch_content = self.orch_trigger_a.read_text(encoding="utf-8")
+        self.assertIn("[ZCOPY-01]", orch_content, "trigger-a-spec-and-implementation.md must reference [ZCOPY-01]")
+        self.assertIn(".scratch/<feature-slug>/stage1-<ticket-id>.md", orch_content)
+        self.assertRegex(
+            orch_content,
+            r"(?i)(?:write[s]?|persist[s]?)\s+(?:its\s+)?(?:full\s+)?Skeptical\s+Reporting\s+Protocol\s+report.*?(?:stage1-<ticket-id>\.md)",
+        )
+        self.assertRegex(
+            orch_content,
+            r"(?i)(?:pass(?:es)?\s+only\s+(?:the\s+)?(?:on-disk\s+)?file\s+pointer.*?<prior_attempt>|encapsulates\s+only\s+(?:the\s+)?(?:on-disk\s+)?file\s+pointer.*?within\s+<prior_attempt>)",
+        )
+        self.assertRegex(
+            orch_content,
+            r"(?i)(?:without|prohibit(?:ing|ed\s+from))\s+(?:copy-pasting\s+or\s+summarizing).*?(?:chat\s+memory|in\s+(?:the\s+)?prompt)",
+        )
+
+    def test_edge_zcopy_01_overwrite_idempotency_without_stale_artifacts(self):
+        """
+        [EDGE-ZCOPY-01] Overwrite idempotency of stage1 report file across builder retry cycles
+        guarantees that existing .scratch/<feature-slug>/stage1-<ticket-id>.md is overwritten atomically
+        (Overwrite: true) with the latest verification record and modified file list, and Stage 2 reads
+        fresh on-disk state without stale artifact corruption.
+        """
+        # 1. skills/implement/SKILL.md
+        imp_content = self.implement_skill.read_text(encoding="utf-8")
+        self.assertIn("[EDGE-ZCOPY-01]", imp_content, "skills/implement/SKILL.md must reference [EDGE-ZCOPY-01]")
+        self.assertRegex(
+            imp_content,
+            r"(?i)(?:atomic(?:ally)?\s+overwrit(?:e|ten)|overwrit(?:e|ten)\s+atomic(?:ally)?|Overwrite:\s*true)",
+        )
+        self.assertRegex(
+            imp_content,
+            r"(?i)stale\s+artifact\s+corruption",
+        )
+
+        # 2. rules/orchestration/trigger-a-spec-and-implementation.md
+        orch_content = self.orch_trigger_a.read_text(encoding="utf-8")
+        self.assertIn("[EDGE-ZCOPY-01]", orch_content, "trigger-a-spec-and-implementation.md must reference [EDGE-ZCOPY-01]")
+        self.assertRegex(
+            orch_content,
+            r"(?i)(?:atomic(?:ally)?\s+overwrit(?:e|ten)|overwrit(?:e|ten)\s+atomic(?:ally)?|Overwrite:\s*true)",
+        )
+        self.assertRegex(
+            orch_content,
+            r"(?i)stale\s+artifact\s+corruption",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
 
