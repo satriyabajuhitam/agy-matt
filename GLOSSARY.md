@@ -169,8 +169,16 @@ A cross-examination procedure during architectural design exploration where comp
 _Avoid_: Design review, peer check
 
 **Workspace-Level Plugin Invariant**:
-The architectural rule designating `agy-matt` strictly as a workspace-scoped plugin activated within target project roots (`.agents/plugins/agy-matt`), prohibiting global machine-level installation to prevent context window bloat, hook execution overhead, and Total TypeScript / TDD rule intrusion on non-TypeScript projects.
-_Avoid_: Global plugin, system-wide plugin, default global installation
+The architectural recommendation designating workspace-scoped installation (`.agents/plugins/agy-matt`) as the preferred deployment pattern for per-project context isolation, while ensuring global GitHub-based installation (`~/.gemini/config/plugins/agy-matt`) operates safely without false-positive gate blocks or broken integrity checks.
+_Avoid_: Hardcoded global path assumption, unguarded global stop hook
+
+**No-Project Gate Bypass**:
+The lifecycle guard in the Adaptive Quality Gate (`scripts/internal/adaptive_gate.py`) that immediately disarms (`{}`) when a hook stdin payload lacks a valid active `workspacePaths` entry (such as no-project CLI sessions) or resolves onto the plugin's own installation directory without an explicit CLI `--root` override.
+_Avoid_: CWD fallback leak, plugin self-gating
+
+**Ephemeral Gitignored Link Exemption**:
+The integrity validation rule in `scripts/internal/verify_integrity.py` excluding markdown references targeting gitignored ephemeral local directories (`.scratch/`, `.worktrees/`, `.agents/`) from `BROKEN_INTERNAL_LINK` failures so fresh GitHub clones and CI checkouts pass `./scripts/verify-plugin-integrity.sh`.
+_Avoid_: Mandatory local scratch folder, false dead-link failure
 
 **Canonical Plugin Discovery Root**:
 The standard native directory (`.agents/plugins/<plugin-name>/`) specified by official Google Antigravity documentation that is discovered automatically by the Antigravity App, CLI, and IDE without requiring secondary path configurations or JSON manifests.
