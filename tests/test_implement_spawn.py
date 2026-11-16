@@ -44,6 +44,7 @@ from scripts.internal.implement_spawn import (
     extract_quoted_tickets,
     extract_seam_file_path,
     finalize_spawning_turn,
+    find_feature_dir,
     format_concurrency_advisory,
     handle_reactive_signal,
     implement_spawn_entrypoint,
@@ -157,9 +158,20 @@ class TestImplementSpawnScaffolding(unittest.TestCase):
         self.assertEqual(status.target_tickets, ["01", "02"])
 
     def test_entrypoint_with_frontier_flag(self) -> None:
-        """Asserts implement_spawn_entrypoint accepts --frontier flag."""
-        status = implement_spawn_entrypoint(["--frontier", "--root", str(REPO_ROOT)])
+        """Asserts implement_spawn_entrypoint accepts --frontier flag against isolated root."""
+        status = implement_spawn_entrypoint(["--frontier", "--root", str(self.temp_dir)])
         self.assertEqual(status.exit_code, 0)
+
+    def test_entrypoint_with_frontier_flag_does_not_mutate_live_repo(self) -> None:
+        """
+        [TEST-ISO-02]: Asserts live REPO_ROOT/.scratch is never mutated by test runs.
+        """
+        feature_dir = find_feature_dir(REPO_ROOT)
+        before_claims = set(feature_dir.glob(".spawn_claim_*")) if feature_dir else set()
+        status = implement_spawn_entrypoint(["--frontier", "--root", str(self.temp_dir)])
+        self.assertEqual(status.exit_code, 0)
+        after_claims = set(feature_dir.glob(".spawn_claim_*")) if feature_dir else set()
+        self.assertEqual(before_claims, after_claims, "Live REPO_ROOT/.scratch must not have new claim files created")
 
     def test_cli_forwarding_via_bash_wrapper(self) -> None:
         """Asserts ./scripts/implement-spawn.sh passes arguments cleanly to python backend."""
@@ -325,7 +337,7 @@ class TestQuoteModeAndMalformedErrors(unittest.TestCase):
         self.assertEqual(status_quote_multi.target_tickets, ["06", "07"])
 
         # [ERR-ING-01]: Empty, conversational, or non-numeric input diagnostics
-        status_empty = implement_spawn_entrypoint([], root_dir=REPO_ROOT)
+        status_empty = implement_spawn_entrypoint([], root_dir=Path(self.temp_dir))
         self.assertEqual(status_empty.exit_code, 1)
         self.assertEqual(status_empty.code, 1)
         self.assertIn("🛑 [ERR-PARSE-EMPTY] Unable to resolve target ticket from prompt", status_empty.message)
@@ -334,21 +346,21 @@ class TestQuoteModeAndMalformedErrors(unittest.TestCase):
         self.assertIn("quote mode", status_empty.message.lower())
 
         status_conv_missing = implement_spawn_entrypoint(
-            ["kerjakan", "tiket", "ini", "--root", str(REPO_ROOT)]
+            ["kerjakan", "tiket", "ini", "--root", str(self.temp_dir)]
         )
         self.assertEqual(status_conv_missing.exit_code, 1)
         self.assertEqual(status_conv_missing.code, 1)
         self.assertIn("🛑 [ERR-PARSE-EMPTY] Unable to resolve target ticket from prompt", status_conv_missing.message)
 
         status_garbage = implement_spawn_entrypoint(
-            ["foobar", "invalid-target", "--root", str(REPO_ROOT)]
+            ["foobar", "invalid-target", "--root", str(self.temp_dir)]
         )
         self.assertEqual(status_garbage.exit_code, 1)
         self.assertIn("🛑 [ERR-PARSE-EMPTY]", status_garbage.message)
 
         # [ERR-ING-01]: CLI script wrapper error behavior
         proc_err = subprocess.run(
-            [str(self.script_path), "kerjakan", "tiket", "ini", "--root", str(REPO_ROOT)],
+            [str(self.script_path), "kerjakan", "tiket", "ini", "--root", str(self.temp_dir)],
             capture_output=True,
             text=True,
             timeout=5.0,
@@ -7221,6 +7233,151 @@ class TestStallCircuitOrStallTimeout(unittest.TestCase):
 TestStallCircuitOrStallTimeout.__qualname__ = "stall_circuit or stall_timeout"
 
 
+class TestLiveScratchIsolation(unittest.TestCase):
+    """
+    [TEST-ISO-02] & [ERR-TEST-ISO-02]:
+    Verifies that running implement_spawn_entrypoint with --frontier does not mutate
+    live or fixture .scratch directories to in-progress or leave orphan .spawn_claim_* tokens.
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="test_iso_live_scratch_")
+        self.feature_dir = Path(self.temp_dir) / ".scratch" / "test-isolation-feat"
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _create_ticket(
+        self,
+        filename: str,
+        ticket_id: str,
+        title: str,
+        status: str = "ready-for-agent",
+        blockers: str = "None",
+    ) -> Path:
+        p = self.issues_dir / filename
+        content = (
+            f"# {ticket_id}: {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blockers}\n"
+            f"**Context:** docs/spec.md\n"
+            f"**Seam:** src/{ticket_id}.py\n"
+            f"**Verification:** true\n\n"
+            f"Detailed description for {ticket_id}.\n"
+        )
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def _create_task_graph(self, rows: list[tuple[str, str, str, str]]) -> Path:
+        tg = self.feature_dir / "task-graph.md"
+        lines = [
+            "# 🧭 Task Graph: Test Feature",
+            "",
+            "### Status Progress Table",
+            "| Ticket | Title | Blockers | Status | Verified Commit |",
+            "| :--- | :--- | :--- | :--- | :--- |",
+        ]
+        for tid, title, blockers, status in rows:
+            lines.append(f"| [{tid}](issues/{tid}.md) | {title} | {blockers} | {status} | - |")
+        lines.append("")
+        tg.write_text("\n".join(lines), encoding="utf-8")
+        return tg
+
+    def test_iso_live_scratch_frontier_remains_unmutated_in_test_mode(self) -> None:
+        """
+        [TEST-ISO-02]: GIVEN a repository containing an active .scratch tracker with
+        unblocked ready-for-agent tickets, WHEN implement_spawn_entrypoint with --frontier
+        executes against it in test mode, THEN it resolves the candidate frontier without
+        mutating ticket files, task-graph.md, or creating orphan .spawn_claim_* tokens.
+        """
+        t01 = self._create_ticket("01-core.md", "01", "Core Module", "ready-for-agent", "None")
+        t02 = self._create_ticket("02-ext.md", "02", "Extension Module", "ready-for-agent", "01")
+        tg = self._create_task_graph([
+            ("01", "Core Module", "None", "⏳ ready-for-agent"),
+            ("02", "Extension Module", "01", "⏳ ready-for-agent"),
+        ])
+
+        init_t01 = t01.read_text(encoding="utf-8")
+        init_t02 = t02.read_text(encoding="utf-8")
+        init_tg = tg.read_text(encoding="utf-8")
+
+        status = implement_spawn_entrypoint(["--frontier", "--root", str(self.temp_dir)])
+
+        self.assertEqual(status.exit_code, 0)
+        self.assertEqual(status.target_tickets, ["01"])
+        self.assertEqual(status.spawned_conversations, {})
+
+        # Assert disk state is completely untouched
+        self.assertEqual(t01.read_text(encoding="utf-8"), init_t01)
+        self.assertEqual(t02.read_text(encoding="utf-8"), init_t02)
+        self.assertEqual(tg.read_text(encoding="utf-8"), init_tg)
+
+        claim_files = list(self.feature_dir.glob(".spawn_claim_*"))
+        self.assertEqual(claim_files, [], f"Expected no claim tokens, found: {claim_files}")
+
+    def test_iso_live_scratch_err_test_iso_02_preserves_explicit_safeguard_and_mock(self) -> None:
+        """
+        [ERR-TEST-ISO-02]: Validates that while implicit test-mode live host agentapi suppresses
+        claim mutations, explicit AGY_SPAWN_TABS=0 and mock executable runners continue to perform
+        claims and isolated spawning as designed.
+        """
+        t01 = self._create_ticket("01-core.md", "01", "Core Module", "ready-for-agent", "None")
+        tg = self._create_task_graph([
+            ("01", "Core Module", "None", "⏳ ready-for-agent"),
+        ])
+
+        # 0. Implicit test mode with live host agentapi (AGY_SPAWN_TABS unset) suppresses claim
+        status_implicit = implement_spawn_entrypoint(["--frontier", "--root", str(self.temp_dir)])
+        self.assertEqual(status_implicit.exit_code, 0)
+        self.assertEqual(status_implicit.target_tickets, ["01"])
+        self.assertIn("**Status:** ready-for-agent", t01.read_text(encoding="utf-8"))
+        self.assertFalse((self.feature_dir / ".spawn_claim_01").exists())
+
+        # 1. Explicit AGY_SPAWN_TABS=0 preserves claim behavior
+        status_safeguard = implement_spawn_entrypoint(
+            ["--frontier", "--root", str(self.temp_dir)],
+            env={"AGY_SPAWN_TABS": "0"},
+        )
+        self.assertEqual(status_safeguard.exit_code, 0)
+        self.assertEqual(status_safeguard.target_tickets, ["01"])
+        self.assertIn("**Status:** in-progress", t01.read_text(encoding="utf-8"))
+        self.assertTrue((self.feature_dir / ".spawn_claim_01").exists())
+
+        # Reset ticket 01 for mock executable verification
+        (self.feature_dir / ".spawn_claim_01").unlink(missing_ok=True)
+        t01.write_text(
+            "# 01: Core Module\n\n**Status:** ready-for-agent\n**Blocked by:** None\n**Context:** docs/spec.md\n**Seam:** src/01.py\n**Verification:** true\n",
+            encoding="utf-8",
+        )
+        tg.write_text(
+            "# 🧭 Task Graph: Test Feature\n\n### Status Progress Table\n| Ticket | Title | Blockers | Status | Verified Commit |\n| :--- | :--- | :--- | :--- | :--- |\n| [01](issues/01.md) | Core Module | None | ⏳ ready-for-agent | - |\n",
+            encoding="utf-8",
+        )
+
+        mock_script = Path(self.temp_dir) / "mock_agentapi.py"
+        mock_log = Path(self.temp_dir) / "mock_agentapi.log"
+        mock_code = (
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "res = {'response': {'newConversation': {'conversationId': 'conv-mock-iso-01'}}}\n"
+            "sys.stdout.write(json.dumps(res) + '\\n')\n"
+            "sys.exit(0)\n"
+        )
+        mock_script.write_text(mock_code, encoding="utf-8")
+        mock_script.chmod(0o755)
+
+        status_mock = implement_spawn_entrypoint(
+            ["--frontier", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(mock_script)],
+        )
+        self.assertEqual(status_mock.exit_code, 0)
+        self.assertEqual(status_mock.target_tickets, ["01"])
+        self.assertEqual(status_mock.spawned_conversations, {"01": "conv-mock-iso-01"})
+
+
+TestLiveScratchIsolation.__qualname__ = "frontier_flag or test_iso_live_scratch"
 
 
 if __name__ == "__main__":

@@ -4557,25 +4557,39 @@ def implement_spawn_entrypoint(
         # [CLAIM-01] & [ERR-CLAIM-01]: Atomic disk claiming and task graph synchronization
         feature_dir = find_feature_dir(root_path)
         if feature_dir and (feature_dir / "issues").is_dir():
-            claim_res = claim_tickets_atomic(targets=target_tickets, root_dir=root_path)
-            if not claim_res.success:
-                return SpawnExitStatus(1, message=claim_res.diagnostic, model=resolved_model)
+            # [TEST-ISO-02] & [ERR-TEST-ISO-02]: Test-Mode Live Disk Safeguard
+            # When AGY_TEST_MODE=1 is active and execution targets a live host workspace
+            # without a mock executable (is_live_host_agentapi=True, so should_spawn=False)
+            # and AGY_SPAWN_TABS is unset, suppress claim_tickets_atomic under frontier mode
+            # to prevent leaving claimed tickets stuck as in-progress or creating orphan tokens.
+            # Explicit AGY_SPAWN_TABS=0 and mock executable runners continue to perform claims.
+            is_live_test_dry_run = bool(
+                is_frontier
+                and active_env.get("AGY_TEST_MODE") == "1"
+                and is_live_host_agentapi
+                and active_env.get("AGY_SPAWN_TABS") not in ("0", "1")
+            )
 
-            # [EDGE-CONC-01]: Concurrent claim race handling across parallel spawners
-            if claim_res.race_detected and not claim_res.claimed_tickets:
-                msg = claim_res.diagnostic
-                if seam_collision_diag:
-                    msg = f"{seam_collision_diag}\n\n{msg}"
-                return SpawnExitStatus(
-                    0,
-                    message=msg,
-                    target_tickets=[],
-                    spawned_conversations={},
-                    model=resolved_model,
-                )
+            if not is_live_test_dry_run:
+                claim_res = claim_tickets_atomic(targets=target_tickets, root_dir=root_path)
+                if not claim_res.success:
+                    return SpawnExitStatus(1, message=claim_res.diagnostic, model=resolved_model)
 
-            if claim_res.claimed_tickets:
-                target_tickets = claim_res.claimed_tickets
+                # [EDGE-CONC-01]: Concurrent claim race handling across parallel spawners
+                if claim_res.race_detected and not claim_res.claimed_tickets:
+                    msg = claim_res.diagnostic
+                    if seam_collision_diag:
+                        msg = f"{seam_collision_diag}\n\n{msg}"
+                    return SpawnExitStatus(
+                        0,
+                        message=msg,
+                        target_tickets=[],
+                        spawned_conversations={},
+                        model=resolved_model,
+                    )
+
+                if claim_res.claimed_tickets:
+                    target_tickets = claim_res.claimed_tickets
 
             should_spawn = False
             if active_env.get("AGY_SPAWN_TABS") == "0":
