@@ -40,9 +40,10 @@
     - Emits Milestone 1 Notification:
       `> 🚀 **Stage 1 (Builder)**: Subagent `spec-implementer` active in background. Standing by for completion...`
 
-- **Skeptical Reporting Protocol & Zero-Copy On-Disk Stage Handoff Protocol ([ZCOPY-01], [EDGE-ZCOPY-01])**:
-  1. **The Skeptical Reporting Protocol & On-Disk Report Persistence ([ZCOPY-01], [EDGE-ZCOPY-01])**:
+- **Skeptical Reporting Protocol & Zero-Copy On-Disk Stage Handoff Protocol ([ZCOPY-01], [EDGE-ZCOPY-01], [ERR-ZCOPY-01])**:
+  1. **The Skeptical Reporting Protocol & On-Disk Report Persistence ([ZCOPY-01], [EDGE-ZCOPY-01], [ERR-ZCOPY-01])**:
      - The builder subagent (Stage 1) MUST write its full Skeptical Reporting Protocol report (Skepticism Disclaimer, 3-Tier Verification Record, retry iteration count, and modified files) directly to `.scratch/<feature-slug>/stage1-<ticket-id>.md` on disk atomically (`Overwrite: true`), ensuring fresh on-disk state without stale artifact corruption across retry cycles ([EDGE-ZCOPY-01]). Stage 1 notifies the coordinator via `send_message` with the file path ([ZCOPY-01]).
+     - **Rejection of Missing or Empty Stage 1 Report ([ERR-ZCOPY-01])**: Prior to Stage 2 escalation or Adaptive Review Gate routing, the Pipeline Coordinator validates the presence and non-zero byte size of `.scratch/<feature-slug>/stage1-<ticket-id>.md` on disk. If the Stage 1 Builder returns `BUILDER_GREEN` via `send_message` but fails to write the file or writes a zero-byte file, the coordinator detects the anomaly, rejects the missing or empty report (`[ERR-ZCOPY-01]`), halts blind Stage 2 dispatch, and requires Stage 1 artifact persistence or trips the failure circuit breaker.
      - Skepticism Disclaimer template:
      ```markdown
      > [!WARNING] **Skepticism Disclaimer**
@@ -117,7 +118,7 @@
      - In `/implement <ticket-ref>` (Sub-Trigger A2), execution is strictly locked to the assigned ticket.
      - Upon marking the ticket `Status: resolved` after Stage 3 Double-Verification clearance and commit creation, the primary orchestrator renders the completion artifact containing the handoff command for the next unblocked ticket, and immediately concludes its turn (**Recommend-and-Stop**).
      - The orchestrator is **strictly barred from recalculating the DAG frontier or claiming downstream tickets in the same session**.
-     - **Multi-Ticket Orchestration Exclusivity ([TERM-02])**: Autonomous DAG frontier recalculation and multi-ticket worker dispatch is **exclusively reserved for `/implement-spawn` and opt-in native `/swarm`**. Single-ticket execution under `/implement` categorically rejects draining the frontier.
+     - **Multi-Ticket Orchestration Exclusivity ([TERM-02])**: Autonomous DAG frontier recalculation, multi-ticket frontier spawning, and reactive auto-chaining are **exclusively permitted from the Command Center via `/implement-spawn` (and opt-in native `/swarm` multi-frontier composition)**. Single-ticket execution under `/implement` categorically rejects draining the frontier.
 
 #### Sub-Trigger A3: Hierarchical Worker Delegation & Strict Level-2 Depth Limit
 - **Scope & Context**: Sub-delegation by a running `spec-implementer` (Worker Subagent at Level 1 of the orchestration tree) during implementation execution.
