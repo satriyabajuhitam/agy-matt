@@ -4194,6 +4194,99 @@ class TestMissingStage1ReportAndFrontierDrainingRestrictions(unittest.TestCase):
         self.assertNotIn("/implement-spec", rec_content, "error-handling-and-recovery.md must have zero references to /implement-spec")
 
 
+class TestWorkerTabFrontierDrainingRejectionAndFinalDagBoundary(unittest.TestCase):
+    """
+    Test suite for Ticket 14: Enforce Worker-Tab Frontier Draining Rejection
+    and Final DAG Ticket Resolution Boundary ([ERR-TERM-01], [EDGE-TERM-01]).
+    """
+
+    __qualname__ = (
+        "TestWorkerTabFrontierDrainingRejectionAndFinalDagBoundary.worker_tab_rejection or final_dag"
+    )
+
+    def setUp(self) -> None:
+        self.implement_skill = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        self.recovery_ref = (
+            REPO_ROOT / "skills" / "implement" / "references" / "error-handling-and-recovery.md"
+        )
+        self.rationalizations_ref = (
+            REPO_ROOT / "skills" / "implement" / "references" / "rationalizations-and-red-flags.md"
+        )
+
+    def test_err_term_01_worker_tab_rejection_of_frontier_draining(self) -> None:
+        """
+        [ERR-TERM-01] GIVEN a worker session completing `/implement <ticket-ref>` or an operator prompt
+        attempting to drain subsequent DAG tickets inside the worker tab,
+        WHEN the worker evaluates post-resolution actions,
+        THEN the worker strictly refuses to invoke `/implement-spec` or claim downstream frontier tickets in-session,
+        AND the worker outputs its bounded completion confirmation directing the operator back to the Command Center under Recommend-and-Stop.
+        """
+        self.assertTrue(self.implement_skill.is_file(), "skills/implement/SKILL.md must exist")
+        imp_content = self.implement_skill.read_text(encoding="utf-8")
+        self.assertIn("[ERR-TERM-01]", imp_content, "skills/implement/SKILL.md must reference [ERR-TERM-01]")
+
+        step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", imp_content, re.DOTALL)
+        self.assertIsNotNone(step5_match, "skills/implement/SKILL.md must contain Step 5")
+        s5 = step5_match.group(0)
+        self.assertIn("[ERR-TERM-01]", s5, "Step 5 must reference [ERR-TERM-01]")
+        self.assertRegex(
+            s5,
+            r"(?i)(?:refuse[s]?|reject[s]?).*?(?:in-tab\s+frontier\s+draining|claim(?:ing)?\s+downstream\s+frontier\s+tickets|deprecated\s+implement-spec)",
+        )
+        self.assertRegex(
+            s5,
+            r"(?i)(?:Command\s+Center).*?(?:Recommend-and-Stop)",
+        )
+
+        # Rationalizations and red flags verification
+        self.assertTrue(self.rationalizations_ref.is_file(), "rationalizations-and-red-flags.md must exist")
+        rat_content = self.rationalizations_ref.read_text(encoding="utf-8")
+        self.assertIn("[ERR-TERM-01]", rat_content, "rationalizations-and-red-flags.md must reference [ERR-TERM-01]")
+        self.assertRegex(
+            rat_content,
+            r"(?i)(?:refuse[s]?|reject[s]?).*?(?:frontier\s+draining|implement-spec)",
+        )
+
+    def test_edge_term_01_final_dag_ticket_resolution_boundary(self) -> None:
+        """
+        [EDGE-TERM-01] GIVEN a worker session executing the final remaining ticket in `.scratch/<feature-slug>/task-graph.md`
+        such that resolving the ticket brings the DAG to 100% completion,
+        WHEN `./scripts/resolve-ticket.sh <ticket-id> <commit-sha>` marks the final ticket `Status: resolved`,
+        THEN the worker session still terminates strictly under the Single-Ticket Termination Invariant
+        with its 2-line completion confirmation and Command Center return instruction,
+        AND the worker session does NOT autonomously execute `/code-review`, `/security-audit`, `/pr`, or `/implement-spec` from inside the worker tab.
+        """
+        self.assertTrue(self.implement_skill.is_file(), "skills/implement/SKILL.md must exist")
+        imp_content = self.implement_skill.read_text(encoding="utf-8")
+        self.assertIn("[EDGE-TERM-01]", imp_content, "skills/implement/SKILL.md must reference [EDGE-TERM-01]")
+
+        step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", imp_content, re.DOTALL)
+        self.assertIsNotNone(step5_match, "skills/implement/SKILL.md must contain Step 5")
+        s5 = step5_match.group(0)
+        self.assertIn("[EDGE-TERM-01]", s5, "Step 5 must reference [EDGE-TERM-01]")
+        self.assertRegex(
+            s5,
+            r"(?i)(?:final\s+(?:remaining\s+)?ticket|100%\s+DAG)",
+        )
+        self.assertRegex(
+            s5,
+            r"(?i)(?:does\s+not|must\s+not)\s+(?:autonomously\s+)?(?:execute|run).*?(?:/code-review|code-review).*?(?:/security-audit|security-audit).*?(?:/pr|pr)",
+        )
+        self.assertRegex(
+            s5,
+            r"(?i)(?:Single-Ticket\s+Termination\s+Invariant|Recommend-and-Stop)",
+        )
+
+        # Rationalizations and red flags verification
+        self.assertTrue(self.rationalizations_ref.is_file(), "rationalizations-and-red-flags.md must exist")
+        rat_content = self.rationalizations_ref.read_text(encoding="utf-8")
+        self.assertIn("[EDGE-TERM-01]", rat_content, "rationalizations-and-red-flags.md must reference [EDGE-TERM-01]")
+        self.assertRegex(
+            rat_content,
+            r"(?i)(?:final\s+(?:remaining\s+)?ticket|100%\s+DAG)",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
 
