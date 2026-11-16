@@ -1292,8 +1292,17 @@ def main() -> None:
         sys.exit(0)
 
     if getattr(args, "handle_stop", False):
+        payload_data: Dict[str, Any] = {}
+        try:
+            if not sys.stdin.isatty():
+                raw_in = sys.stdin.read()
+                if raw_in:
+                    payload_data = parse_hook_input(raw_in)
+        except Exception:
+            payload_data = {}
         heal_res = handle_stop(
             explicit_root,
+            payload=payload_data,
             current_conversation_id=getattr(args, "current_conversation_id", None),
         )
         print(json.dumps(heal_res, indent=2))
@@ -1301,12 +1310,20 @@ def main() -> None:
 
     stdin_text = ""
     try:
-        if sys.stdin.isatty():
-            stdin_text = json.dumps({"terminationReason": "NO_TOOL_CALL"})
-        else:
-            stdin_text = sys.stdin.read()
+        is_tty = sys.stdin.isatty()
     except Exception:
-        stdin_text = ""
+        is_tty = False
+
+    if is_tty:
+        if explicit_root is None:
+            print("{}")
+            sys.exit(0)
+        stdin_text = json.dumps({"terminationReason": "NO_TOOL_CALL"})
+    else:
+        try:
+            stdin_text = sys.stdin.read()
+        except Exception:
+            stdin_text = ""
 
     result = run_adaptive_gate(explicit_root, stdin_text, ticket_path=explicit_ticket)
     print(format_gate_response(result.get("decision"), result.get("reason")))

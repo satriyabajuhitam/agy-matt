@@ -575,6 +575,22 @@ class TestAdaptiveGateCLI(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(proc.stdout.strip(), "{}")
+            self.assertEqual(list(tmppath.glob(".pending_signal_*.json")), [])
+            self.assertEqual(list(sub_dir.glob(".pending_signal_*.json")), [])
+            self.assertFalse((tmppath / ".scratch").exists())
+            self.assertFalse((sub_dir / ".scratch").exists())
+
+            # Sequential invocation confirms idempotent disarming with zero mutations
+            proc_seq = subprocess.run(
+                [str(cli_path)],
+                input='{"terminationReason": "NO_TOOL_CALL"}',
+                text=True,
+                capture_output=True,
+                cwd=str(sub_dir),
+            )
+            self.assertEqual(proc_seq.returncode, 0)
+            self.assertEqual(proc_seq.stdout.strip(), "{}")
+            self.assertEqual(list(tmppath.glob(".pending_signal_*.json")), [])
 
             # With explicit --root, verification from root runs and fails with continue
             proc_root = subprocess.run(
@@ -1745,6 +1761,290 @@ class TestPluginSelfTargetGuard(unittest.TestCase):
                 plugin_dir.resolve(),
                 "Explicit repo_dir CLI override must be preserved",
             )
+
+
+class TestIdempotentDisarmAndCliAlignment(unittest.TestCase):
+    """
+    Acceptance tests for Ticket 05 / Scenario [EDGE-GATE-IDEMP-01]:
+    - Repeated hook runs without --root carrying empty workspacePaths disarm idempotently with zero mutations.
+    - Repeated hook runs pointing to installed plugin directory disarm idempotently with zero mutations.
+    - Repeated check_unsignaled_ticket_commits returns {"healed": False, "disarmed": True, ...} with zero mutations.
+    - Subdirectory CLI entrypoint with piped stdin without --root returns {} repeatedly with zero mutations.
+    - Manual sys.stdin.isatty() CLI invocation without --root disarms to {} with zero mutations.
+    - Manual sys.stdin.isatty() CLI invocation with --root preserves explicit repository resolution.
+    - CLI --handle-stop without --root disarms to {"healed": False, "disarmed": True, ...} with zero mutations.
+    - CLI --handle-stop with --root preserves explicit repository resolution.
+    """
+
+    def test_edge_gate_idemp_repeated_hook_runs_empty_workspace_paths(self):
+        """[EDGE-GATE-IDEMP-01] Repeated hook invocations with empty workspacePaths return {} with zero mutations."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            payload_str = json.dumps({"terminationReason": "NO_TOOL_CALL", "workspacePaths": []})
+
+            for _ in range(3):
+                res = run_adaptive_gate(None, payload_str)
+                self.assertEqual(res, {}, "Disarmed hook invocation must return empty dict {}")
+                self.assertEqual(list(tmppath.glob(".pending_signal_*.json")), [])
+                self.assertFalse((tmppath / ".scratch").exists())
+
+    def test_edge_gate_idemp_repeated_hook_runs_self_targeted_plugin_dir(self):
+        """[EDGE-GATE-IDEMP-01] Repeated hook invocations for installed plugin dir return {} with zero mutations."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin_dir = Path(tmpdir) / ".gemini" / "config" / "plugins" / "agy-matt"
+            plugin_dir.mkdir(parents=True)
+            payload_str = json.dumps({"terminationReason": "NO_TOOL_CALL", "workspacePaths": [str(plugin_dir)]})
+
+            for _ in range(3):
+                res = run_adaptive_gate(None, payload_str)
+                self.assertEqual(res, {}, "Self-targeted hook invocation must disarm to {}")
+                self.assertEqual(list(plugin_dir.glob(".pending_signal_*.json")), [])
+                self.assertFalse((plugin_dir / ".scratch").exists())
+
+    def test_edge_gate_idemp_repeated_check_unsignaled_ticket_commits_disarm(self):
+        """[EDGE-GATE-IDEMP-01] Repeated check_unsignaled_ticket_commits returns disarmed status with zero mutations."""
+        if check_unsignaled_ticket_commits is None:
+            self.skipTest("check_unsignaled_ticket_commits unavailable")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            plugin_dir = tmppath / ".gemini" / "config" / "plugins" / "agy-matt"
+            plugin_dir.mkdir(parents=True)
+
+            expected = {"healed": False, "disarmed": True, "reason": "No target repository resolved"}
+
+            # Sequential calls without repo_dir and empty workspacePaths
+            for _ in range(3):
+                res = check_unsignaled_ticket_commits(None, {"workspacePaths": []})
+                self.assertEqual(res, expected)
+                self.assertEqual(list(tmppath.glob(".pending_signal_*.json")), [])
+                self.assertFalse((tmppath / ".scratch").exists())
+
+            # Sequential calls with self-targeted plugin directory
+            for _ in range(3):
+                res = check_unsignaled_ticket_commits(None, {"workspacePaths": [str(plugin_dir)]})
+                self.assertEqual(res, expected)
+                self.assertEqual(list(plugin_dir.glob(".pending_signal_*.json")), [])
+                self.assertFalse((plugin_dir / ".scratch").exists())
+
+    def test_edge_gate_idemp_piped_stdin_from_subdirectory_without_root(self):
+        """[EDGE-GATE-IDEMP-01] Piped stdin from git subdirectory without --root disarms to {} repeatedly with zero mutations."""
+        cli_path = REPO_ROOT / "scripts" / "adaptive-gate.sh"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            subprocess.run(["git", "init"], cwd=str(tmppath), capture_output=True, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(tmppath), check=True)
+            subprocess.run(["git", "config", "user.name", "Test Bot"], cwd=str(tmppath), check=True)
+
+            scripts_dir = tmppath / "scripts"
+            scripts_dir.mkdir(parents=True)
+            fail_sh = scripts_dir / "verify-build.sh"
+            fail_sh.write_text("#!/bin/bash\necho 'Fail' >&2\nexit 1\n")
+            fail_sh.chmod(fail_sh.stat().st_mode | stat.S_IEXEC)
+
+            sub_dir = tmppath / "packages" / "submodule"
+            sub_dir.mkdir(parents=True)
+
+            for _ in range(3):
+                proc = subprocess.run(
+                    [str(cli_path)],
+                    input='{"terminationReason": "NO_TOOL_CALL"}',
+                    text=True,
+                    capture_output=True,
+                    cwd=str(sub_dir),
+                )
+                self.assertEqual(proc.returncode, 0)
+                self.assertEqual(proc.stdout.strip(), "{}")
+                self.assertEqual(list(tmppath.glob(".pending_signal_*.json")), [])
+                self.assertEqual(list(sub_dir.glob(".pending_signal_*.json")), [])
+                self.assertFalse((tmppath / ".scratch").exists())
+                self.assertFalse((sub_dir / ".scratch").exists())
+
+    def test_edge_gate_idemp_tty_invocation_without_root_disarms(self):
+        """[EDGE-GATE-IDEMP-01] Manual sys.stdin.isatty() CLI invocation without --root disarms to {} with zero mutations."""
+        import pty
+        gate_script = REPO_ROOT / "scripts" / "internal" / "adaptive_gate.py"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            for _ in range(2):
+                master, slave = pty.openpty()
+                try:
+                    proc = subprocess.run(
+                        [sys.executable, str(gate_script)],
+                        stdin=slave,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        cwd=str(tmppath),
+                        timeout=10,
+                    )
+                finally:
+                    os.close(slave)
+                    os.close(master)
+
+                self.assertEqual(proc.returncode, 0)
+                self.assertEqual(proc.stdout.strip(), "{}")
+                self.assertEqual(list(tmppath.glob(".pending_signal_*.json")), [])
+                self.assertFalse((tmppath / ".scratch").exists())
+
+    def test_edge_gate_idemp_tty_invocation_with_explicit_root_preserves_resolution(self):
+        """[EDGE-GATE-IDEMP-01] sys.stdin.isatty() CLI invocation with --root preserves explicit repository resolution."""
+        import pty
+        gate_script = REPO_ROOT / "scripts" / "internal" / "adaptive_gate.py"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            scripts_dir = tmppath / "scripts"
+            scripts_dir.mkdir(parents=True)
+            fail_sh = scripts_dir / "verify-build.sh"
+            fail_sh.write_text("#!/bin/bash\necho 'Verification from root' >&2\nexit 1\n")
+            fail_sh.chmod(fail_sh.stat().st_mode | stat.S_IEXEC)
+
+            sub_dir = tmppath / "packages" / "sub"
+            sub_dir.mkdir(parents=True)
+
+            master, slave = pty.openpty()
+            try:
+                proc = subprocess.run(
+                    [sys.executable, str(gate_script), "--root", str(tmppath)],
+                    stdin=slave,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    cwd=str(sub_dir),
+                    timeout=10,
+                )
+            finally:
+                os.close(slave)
+                os.close(master)
+
+            self.assertEqual(proc.returncode, 0)
+            data = json.loads(proc.stdout.strip())
+            self.assertEqual(data.get("decision"), "continue")
+            self.assertIn("Verification from root", data.get("reason", ""))
+
+    def test_edge_gate_idemp_handle_stop_without_root_disarms(self):
+        """[EDGE-GATE-IDEMP-01] adaptive_gate.py --handle-stop without --root disarms with zero mutations."""
+        import pty
+        gate_script = REPO_ROOT / "scripts" / "internal" / "adaptive_gate.py"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+
+            # Test 1: with TTY stdin
+            master, slave = pty.openpty()
+            try:
+                proc = subprocess.run(
+                    [sys.executable, str(gate_script), "--handle-stop"],
+                    stdin=slave,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    cwd=str(tmppath),
+                    timeout=10,
+                )
+            finally:
+                os.close(slave)
+                os.close(master)
+
+            self.assertEqual(proc.returncode, 0)
+            data = json.loads(proc.stdout.strip())
+            self.assertFalse(data.get("healed"))
+            self.assertTrue(data.get("disarmed"))
+            self.assertEqual(list(tmppath.glob(".pending_signal_*.json")), [])
+            self.assertFalse((tmppath / ".scratch").exists())
+
+            # Test 2: with piped stdin carrying empty workspacePaths
+            proc_pipe = subprocess.run(
+                [sys.executable, str(gate_script), "--handle-stop"],
+                input='{"terminationReason": "NO_TOOL_CALL", "workspacePaths": []}',
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                cwd=str(tmppath),
+                timeout=10,
+            )
+            self.assertEqual(proc_pipe.returncode, 0)
+            data_pipe = json.loads(proc_pipe.stdout.strip())
+            self.assertFalse(data_pipe.get("healed"))
+            self.assertTrue(data_pipe.get("disarmed"))
+            self.assertEqual(list(tmppath.glob(".pending_signal_*.json")), [])
+            self.assertFalse((tmppath / ".scratch").exists())
+
+    def test_edge_gate_idemp_handle_stop_with_explicit_root_preserves_resolution(self):
+        """[EDGE-GATE-IDEMP-01] adaptive_gate.py --handle-stop --root <path> preserves explicit repository resolution."""
+        gate_script = REPO_ROOT / "scripts" / "internal" / "adaptive_gate.py"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            subprocess.run(["git", "init"], cwd=str(tmppath), capture_output=True, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(tmppath), check=True)
+            subprocess.run(["git", "config", "user.name", "Test Bot"], cwd=str(tmppath), check=True)
+
+            feat_dir = tmppath / ".scratch" / "feature-test"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True)
+            ticket_file = issues_dir / "01-test.md"
+            ticket_file.write_text("# 01: Test Task\n**Status:** in-progress\n")
+
+            (tmppath / "foo.txt").write_text("hello")
+            subprocess.run(["git", "add", "."], cwd=str(tmppath), check=True)
+            subprocess.run(["git", "commit", "-m", "feat(test): task (#01)"], cwd=str(tmppath), check=True)
+
+            sub_dir = tmppath / "packages" / "sub"
+            sub_dir.mkdir(parents=True)
+
+            proc = subprocess.run(
+                [sys.executable, str(gate_script), "--handle-stop", "--root", str(tmppath)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                cwd=str(sub_dir),
+                timeout=10,
+            )
+            self.assertEqual(proc.returncode, 0)
+            data = json.loads(proc.stdout.strip())
+            self.assertEqual(data.get("ticket_id"), "01")
+            self.assertFalse(data.get("disarmed", False))
+
+    def test_edge_gate_idemp_handle_stop_with_piped_workspace_paths_preserves_resolution(self):
+        """[EDGE-GATE-IDEMP-01] adaptive_gate.py --handle-stop with piped workspacePaths preserves repo resolution."""
+        gate_script = REPO_ROOT / "scripts" / "internal" / "adaptive_gate.py"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            subprocess.run(["git", "init"], cwd=str(tmppath), capture_output=True, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(tmppath), check=True)
+            subprocess.run(["git", "config", "user.name", "Test Bot"], cwd=str(tmppath), check=True)
+
+            feat_dir = tmppath / ".scratch" / "feature-piped"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True)
+            ticket_file = issues_dir / "02-test.md"
+            ticket_file.write_text("# 02: Piped Task\n**Status:** in-progress\n")
+
+            (tmppath / "bar.txt").write_text("hello")
+            subprocess.run(["git", "add", "."], cwd=str(tmppath), check=True)
+            subprocess.run(["git", "commit", "-m", "feat(test): task (#02)"], cwd=str(tmppath), check=True)
+
+            sub_dir = tmppath / "packages" / "sub"
+            sub_dir.mkdir(parents=True)
+
+            # Invocation without --root, but with valid workspacePaths in piped stdin
+            proc = subprocess.run(
+                [sys.executable, str(gate_script), "--handle-stop"],
+                input=json.dumps({"workspacePaths": [str(tmppath)]}),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                cwd=str(sub_dir),
+                timeout=10,
+            )
+            self.assertEqual(proc.returncode, 0)
+            data = json.loads(proc.stdout.strip())
+            self.assertEqual(data.get("ticket_id"), "02")
+            self.assertFalse(data.get("disarmed", False))
 
 
 if __name__ == "__main__":
