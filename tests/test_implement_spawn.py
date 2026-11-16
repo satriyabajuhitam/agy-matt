@@ -7012,6 +7012,214 @@ class TestWorkerStallDetection(unittest.TestCase):
         self.assertIn("--timeout", cmd_args)
         self.assertIn("1800", cmd_args)
 
+class TestStallCircuitOrStallTimeout(unittest.TestCase):
+    """
+    Ticket 12: Enforce 3-Alert Stall Circuit Breaker and Detached Watcher --stall-timeout Forwarding.
+    Exercises [ERR-STALL-01] and [EDGE-STALL-01].
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="test_worker_stall_")
+        self.test_dir = Path(self.temp_dir)
+        self.feature_slug = "stall-detection"
+        self.feature_dir = self.test_dir / ".scratch" / self.feature_slug
+        self.feature_dir.mkdir(parents=True, exist_ok=True)
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.task_graph = self.feature_dir / "task-graph.md"
+        self.task_graph.write_text(
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "|---|---|---|---|---|\n"
+            "| [11](issues/11-worker.md) | Stateful Worker Stall | - | 🟡 in-progress | - |\n",
+            encoding="utf-8",
+        )
+        self.ticket_file = self.issues_dir / "11-worker.md"
+        self.ticket_file.write_text(
+            "# 11: Stateful Worker Stall\n\n"
+            "**Status:** in-progress\n"
+            "**Blocked by:** -\n"
+            "**Seam:** scripts/internal/implement_spawn.py#watch_for_signals\n",
+            encoding="utf-8",
+        )
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_err_stall_01_circuit_breaker_trips_after_3_alerts_and_suppresses_duplicate_wakeups(self) -> None:
+        """
+        [ERR-STALL-01]: When a ticket has already triggered 3 [STALL_DETECTED] alerts,
+        subsequent stall intervals trip the 3-alert circuit breaker (max_stall_alerts = 3),
+        suppress further duplicate [STALL_DETECTED] wakeups for that stall episode,
+        and log [STALL_CIRCUIT_BREAKER] in .watcher.log advising manual operator intervention
+        or ./scripts/implement-spawn.sh --unclaim <tid>.
+        """
+        import io
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        # Pre-seed alert_counts as if 3 alerts have already fired for ticket 11
+        alert_counts: dict[str, int] = {"11": 3}
+        log_file = self.feature_dir / ".watcher.log"
+        if log_file.exists():
+            log_file.unlink()
+
+        code, msg = watch_for_signals(
+            root_dir=self.test_dir,
+            feature_dir=self.feature_dir,
+            timeout=0.1,
+            poll_interval=0.01,
+            stall_timeout=0.02,
+            stream=out_stream,
+            stall_alert_counts=alert_counts,
+        )
+
+        # Watcher must NOT wake up with [STALL_DETECTED]; it should reach timeout horizon
+        self.assertEqual(code, 0)
+        self.assertNotIn("[STALL_DETECTED]", msg, "Duplicate [STALL_DETECTED] wakeup must be suppressed")
+        self.assertIn("WATCH_TIMEOUT", msg)
+
+        # .watcher.log must contain [STALL_CIRCUIT_BREAKER]
+        self.assertTrue(log_file.exists(), ".watcher.log must be created")
+        log_content = log_file.read_text(encoding="utf-8")
+        self.assertIn("[STALL_CIRCUIT_BREAKER]", log_content)
+        self.assertIn("11", log_content, "Circuit breaker log must reference ticket ID")
+        self.assertTrue(
+            "unclaim 11" in log_content or "manual operator intervention" in log_content.lower(),
+            "Log must advise manual operator intervention or --unclaim <tid>",
+        )
+
+        # Alert count must remain 3 (not increment unbounded)
+        self.assertEqual(alert_counts.get("11"), 3)
+
+    def test_err_stall_01_circuit_breaker_resets_on_intervening_activity(self) -> None:
+        """
+        [ERR-STALL-01]: After circuit breaker trips, intervening activity on the ticket
+        resets the stall episode (alert count resets to 0), permitting fresh stall alerts later.
+        """
+        import io
+        from unittest.mock import patch
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        alert_counts: dict[str, int] = {"11": 3}
+        fake_times = [1000.0, 1000.0, 1010.0, 1020.0, 1350.0]
+
+        def fake_time() -> float:
+            if fake_times:
+                return fake_times.pop(0)
+            return 1351.0
+
+        def fake_sleep(_sec: float) -> None:
+            # Worker writes execution-state.json to indicate activity
+            exec_state = self.feature_dir / "execution-state.json"
+            if not exec_state.exists():
+                exec_state.write_text(json.dumps({"stage": "builder"}), encoding="utf-8")
+            else:
+                # Place completion signal
+                sig_file = self.feature_dir / ".pending_signal_11.json"
+                sig_file.write_text(json.dumps({"ticketId": "11", "commitSha": "abc1234"}), encoding="utf-8")
+
+        with patch("time.time", side_effect=fake_time), patch("time.sleep", side_effect=fake_sleep):
+            code, msg = watch_for_signals(
+                root_dir=self.test_dir,
+                feature_dir=self.feature_dir,
+                timeout=3600,
+                poll_interval=2.0,
+                stall_timeout=300,
+                stream=out_stream,
+                stall_alert_counts=alert_counts,
+            )
+
+        self.assertEqual(code, 0)
+        self.assertIn("Ticket 11 completed", msg)
+        self.assertEqual(alert_counts.get("11"), 0, "Alert counter must be reset to 0 after activity")
+
+    def test_edge_stall_01_non_positive_stall_timeout_rejected_by_entrypoint(self) -> None:
+        """
+        [EDGE-STALL-01]: Non-positive --stall-timeout values (<= 0) are rejected with
+        exit code 1 and an actionable diagnostic message.
+        """
+        from scripts.internal.implement_spawn import implement_spawn_entrypoint
+
+        # Test --watch with --stall-timeout 0
+        status_zero = implement_spawn_entrypoint(["--watch", "--stall-timeout", "0", "--root", str(self.test_dir)])
+        self.assertEqual(status_zero.code, 1, "Exit code must be 1 for --stall-timeout 0")
+        self.assertIn("stall-timeout", status_zero.message.lower())
+        self.assertTrue(
+            "0" in status_zero.message or "positive" in status_zero.message or "greater" in status_zero.message
+        )
+
+        # Test --watch with --stall-timeout -10
+        status_neg = implement_spawn_entrypoint(["--watch", "--stall-timeout", "-10", "--root", str(self.test_dir)])
+        self.assertEqual(status_neg.code, 1, "Exit code must be 1 for negative --stall-timeout")
+        self.assertIn("stall-timeout", status_neg.message.lower())
+
+        # Test --auto with --stall-timeout 0
+        status_auto = implement_spawn_entrypoint(["--auto", "--stall-timeout", "0", "11", "--root", str(self.test_dir)])
+        self.assertEqual(status_auto.code, 1, "Exit code must be 1 for --auto with --stall-timeout 0")
+        self.assertIn("stall-timeout", status_auto.message.lower())
+
+    def test_edge_stall_01_auto_fork_background_watcher_rejects_non_positive_stall_timeout(self) -> None:
+        """
+        [EDGE-STALL-01]: auto_fork_background_watcher rejects non-positive stall_timeout values.
+        """
+        from scripts.internal.implement_spawn import auto_fork_background_watcher
+
+        res_zero = auto_fork_background_watcher(
+            root_dir=self.test_dir,
+            feature_dir=self.feature_dir,
+            stall_timeout=0,
+        )
+        self.assertFalse(res_zero.success)
+        self.assertIn("stall_timeout", res_zero.diagnostic.lower())
+
+        res_neg = auto_fork_background_watcher(
+            root_dir=self.test_dir,
+            feature_dir=self.feature_dir,
+            stall_timeout=-5,
+        )
+        self.assertFalse(res_neg.success)
+        self.assertIn("stall_timeout", res_neg.diagnostic.lower())
+
+    def test_edge_stall_01_transient_oserror_handled_gracefully(self) -> None:
+        """
+        [EDGE-STALL-01]: Transient OSError during .scratch file checks degrades gracefully
+        without crashing the watcher loop.
+        """
+        import io
+        import os
+        from unittest.mock import patch
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        orig_stat = os.stat
+        call_count = 0
+
+        def buggy_stat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+            nonlocal call_count
+            if "stage1" in str(path) or "execution-state" in str(path):
+                call_count += 1
+                if call_count <= 2:
+                    raise OSError("Transient disk I/O lock")
+            return orig_stat(path, *args, **kwargs)
+
+        with patch("os.stat", side_effect=buggy_stat):
+            code, msg = watch_for_signals(
+                root_dir=self.test_dir,
+                feature_dir=self.feature_dir,
+                timeout=0.08,
+                poll_interval=0.01,
+                stall_timeout=100.0,
+                stream=out_stream,
+            )
+
+        self.assertEqual(code, 0)
+        self.assertIn("WATCH_TIMEOUT", msg)
+
+
+TestStallCircuitOrStallTimeout.__qualname__ = "stall_circuit or stall_timeout"
+
 
 
 

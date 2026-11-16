@@ -3582,6 +3582,8 @@ def watch_for_signals(
     stall_timeout: float = 300.0,
     stall_alert_counts: dict[str, int] | None = None,
     last_activity_times: dict[str, float] | None = None,
+    max_stall_alerts: int = 3,
+    circuit_breaker_tripped: set[str] | None = None,
 ) -> tuple[int, str]:
     """
     [WATCH-01] Filesystem background watcher for worker completion signals.
@@ -3594,6 +3596,13 @@ def watch_for_signals(
     Exits 0 on timeout so the agent can safely check progress without crashing.
     """
     out = stream if stream is not None else sys.stdout
+
+    # [EDGE-STALL-01]: Validate stall_timeout
+    if stall_timeout <= 0:
+        msg = f"🛑 [ERR-CONFIG-FAILED] Invalid stall_timeout value ({stall_timeout}): value must be greater than 0 seconds to avoid infinite stall alert loop."
+        sys.stderr.write(f"{msg}\n")
+        return 1, msg
+
     resolved_feature = feature_dir or find_feature_dir(root_dir)
     if not resolved_feature or not resolved_feature.is_dir():
         msg = f"Error: Feature directory not found under {root_dir}/.scratch"
@@ -3625,6 +3634,9 @@ def watch_for_signals(
     if last_activity_times is None:
         last_activity_times = {}
 
+    if circuit_breaker_tripped is None:
+        circuit_breaker_tripped = set()
+
     known_snapshots: dict[str, dict[str, float]] = {}
 
     out.write(f"Watcher started for feature '{resolved_feature.name}' (timeout: {timeout_disp}s)...\n")
@@ -3646,7 +3658,10 @@ def watch_for_signals(
             out.write(f"{hb_msg}\n")
             out.flush()
 
-        signal_files = sorted(resolved_feature.glob(".pending_signal_*.json"))
+        try:
+            signal_files = sorted(resolved_feature.glob(".pending_signal_*.json"))
+        except OSError:
+            signal_files = []
         corrupt_tids: list[str] = []
         for sf in signal_files:
             try:
@@ -3706,7 +3721,10 @@ def watch_for_signals(
 
         # Check 3: Check if all tickets in issues/ are resolved
         if issues_dir.is_dir():
-            ticket_files = list(issues_dir.glob("*.md"))
+            try:
+                ticket_files = list(issues_dir.glob("*.md"))
+            except OSError:
+                ticket_files = []
             if ticket_files:
                 all_done = True
                 for tf in ticket_files:
@@ -3734,41 +3752,52 @@ def watch_for_signals(
             if tracked_tid not in active_tids:
                 known_snapshots.pop(tracked_tid, None)
                 last_activity_times.pop(tracked_tid, None)
+                stall_alert_counts.pop(tracked_tid, None)
+                circuit_breaker_tripped.discard(tracked_tid)
+                stall_alert_file = resolved_feature / ".watcher_stall_alerts.json"
+                try:
+                    stall_alert_file.write_text(json.dumps(stall_alert_counts, indent=2), encoding="utf-8")
+                except Exception:
+                    pass
 
         for tid in sorted(active_tids):
             ticket_file = in_progress_tickets.get(tid)
             t_mtime: float = 0.0
-            if ticket_file and ticket_file.is_file():
+            if ticket_file:
                 try:
-                    t_mtime = ticket_file.stat().st_mtime
+                    if ticket_file.is_file():
+                        t_mtime = ticket_file.stat().st_mtime
                 except OSError:
                     pass
 
             exec_state_file = resolved_feature / "execution-state.json"
             es_mtime: float = 0.0
-            if exec_state_file.is_file():
-                try:
+            try:
+                if exec_state_file.is_file():
                     es_mtime = exec_state_file.stat().st_mtime
-                except OSError:
-                    pass
+            except OSError:
+                pass
 
             stage1_mtime: float = 0.0
             stage1_file = resolved_feature / f"stage1-{tid}.md"
-            if not stage1_file.is_file() and tid.isdigit():
-                alt_norm = resolved_feature / f"stage1-{int(tid)}.md"
-                if alt_norm.is_file():
-                    stage1_file = alt_norm
-                else:
-                    alt_padded = resolved_feature / f"stage1-{int(tid):02d}.md"
-                    if alt_padded.is_file():
-                        stage1_file = alt_padded
-            if stage1_file.is_file():
-                try:
+            try:
+                if not stage1_file.is_file() and tid.isdigit():
+                    alt_norm = resolved_feature / f"stage1-{int(tid)}.md"
+                    if alt_norm.is_file():
+                        stage1_file = alt_norm
+                    else:
+                        alt_padded = resolved_feature / f"stage1-{int(tid):02d}.md"
+                        if alt_padded.is_file():
+                            stage1_file = alt_padded
+                if stage1_file.is_file():
                     stage1_mtime = stage1_file.stat().st_mtime
-                except OSError:
-                    pass
+            except OSError:
+                pass
 
-            git_mtime = get_git_activity_timestamp(root_dir) or 0.0
+            try:
+                git_mtime = get_git_activity_timestamp(root_dir) or 0.0
+            except OSError:
+                git_mtime = 0.0
 
             curr_snapshot = {
                 "ticket_mtime": t_mtime,
@@ -3813,11 +3842,37 @@ def watch_for_signals(
                 if activity_detected:
                     last_activity_times[tid] = latest_mod_time
                     stall_alert_counts[tid] = 0
+                    circuit_breaker_tripped.discard(tid)
                     known_snapshots[tid] = curr_snapshot
+                    stall_alert_file = resolved_feature / ".watcher_stall_alerts.json"
+                    try:
+                        stall_alert_file.write_text(json.dumps(stall_alert_counts, indent=2), encoding="utf-8")
+                    except Exception:
+                        pass
 
             inactivity_elapsed = now - last_activity_times.get(tid, now)
             if inactivity_elapsed >= stall_timeout:
-                stall_alert_counts[tid] = stall_alert_counts.get(tid, 0) + 1
+                stall_count = stall_alert_counts.get(tid, 0)
+                if stall_count >= max_stall_alerts:
+                    # [ERR-STALL-01]: Trip 3-alert stall circuit breaker and suppress further duplicate wakeups
+                    if tid not in circuit_breaker_tripped:
+                        circuit_breaker_tripped.add(tid)
+                        cb_msg = (
+                            f"[STALL_CIRCUIT_BREAKER] Worker for ticket {tid} has triggered {stall_count} "
+                            f"consecutive stall alerts without activity. Circuit breaker tripped: suppressing further duplicate stall alerts. "
+                            f"Manual operator intervention or './scripts/implement-spawn.sh --unclaim {tid}' required."
+                        )
+                        log_file = resolved_feature / ".watcher.log"
+                        try:
+                            with log_file.open("a", encoding="utf-8") as lf:
+                                lf.write(f"{cb_msg}\n")
+                        except Exception:
+                            pass
+                        out.write(f"{cb_msg}\n")
+                        out.flush()
+                    continue
+
+                stall_alert_counts[tid] = stall_count + 1
                 stall_count = stall_alert_counts[tid]
                 stall_alert_file = resolved_feature / ".watcher_stall_alerts.json"
                 try:
@@ -4043,6 +4098,20 @@ def auto_fork_background_watcher(
 
         # [EDGE-AUTO-LOG-01]: Check log size bounds and rotate if necessary
         rotate_watcher_log(log_file, max_bytes=log_max_bytes)
+
+        # [EDGE-STALL-01]: Validate stall_timeout parameter
+        if stall_timeout is not None and stall_timeout <= 0:
+            return AutoForkResult(
+                success=False,
+                pid=None,
+                diagnostic=(
+                    f"🛑 [ERR-CONFIG-FAILED] Invalid stall_timeout value ({stall_timeout}): "
+                    "value must be greater than 0 seconds to avoid infinite stall alert loop."
+                ),
+                fallback_command=fallback_cmd,
+                log_file=log_file,
+                pid_file=pid_file,
+            )
 
         safe_timeout = int(timeout) if timeout and timeout > 0 else 3600
         safe_stall_timeout = int(stall_timeout) if stall_timeout and stall_timeout > 0 else 300
@@ -4320,6 +4389,14 @@ def implement_spawn_entrypoint(
         resolved_model = resolve_worker_model(raw_model_arg)
     except ValueError as exc:
         return SpawnExitStatus(1, message=f"🛑 [ERR-CONFIG-FAILED] Invalid model configuration: {exc}")
+
+    # [EDGE-STALL-01]: Validate stall_timeout CLI argument
+    raw_stall_timeout = getattr(args, "stall_timeout", None)
+    if raw_stall_timeout is not None and raw_stall_timeout <= 0:
+        return SpawnExitStatus(
+            1,
+            message=f"🛑 [ERR-CONFIG-FAILED] Invalid --stall-timeout value ({raw_stall_timeout}): value must be greater than 0 seconds to avoid infinite stall alert loop.",
+        )
 
     # [REAC-SPAWN-01]: Handle inbound reactive completion signal if provided
     if getattr(args, "signal", None):
