@@ -97,7 +97,24 @@ main() {
         fi
     done
 
-    FORWARD_ARGS=("$@")
+    IS_RECONCILE=false
+    for arg in "$@"; do
+        if [[ "$arg" == "--reconcile" ]]; then
+            IS_RECONCILE=true
+            break
+        fi
+    done
+
+    FORWARD_ARGS=()
+    for arg in "$@"; do
+        if [[ "$IS_RECONCILE" == "true" && "$arg" != -* ]]; then
+            if [[ -d "$arg" || "$arg" == *".scratch"* || "$arg" == *"issues"* || "$arg" == *"/"* ]]; then
+                FORWARD_ARGS+=(--tracker-dir "$arg")
+                continue
+            fi
+        fi
+        FORWARD_ARGS+=("$arg")
+    done
     HAS_ROOT=false
     for arg in "$@"; do
         if [[ "$arg" == "--root" || "$arg" == --root=* ]]; then

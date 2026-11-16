@@ -9370,6 +9370,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     is_batch_or_reconcile = args.reconcile or getattr(args, "batch_mode", False)
     if is_batch_or_reconcile:
         cmd_name = "--batch" if getattr(args, "batch_mode", False) else "--reconcile"
+        if args.ticket_id:
+            tid_str = str(args.ticket_id).strip()
+            tid_path = Path(tid_str)
+            if tid_path.is_dir() or ".scratch" in tid_str or "/" in tid_str or "\\" in tid_str:
+                if not tracker_arg:
+                    tracker_arg = str(tid_path)
+                args.ticket_id = None
         if not args.ticket_id:
             if args.reconcile and not getattr(args, "batch_mode", False):
                 # [GATE-01] Autonomous commit and disk state reconciliation:

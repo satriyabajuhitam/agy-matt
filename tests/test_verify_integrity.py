@@ -4015,6 +4015,56 @@ class TestNativeSwarmCompositionIntegrityValidator(unittest.TestCase):
                 file_path.write_text(orig_text, encoding="utf-8")
 
 
+class TestWorkspaceIsolationValidator(unittest.TestCase):
+    """
+    Validates [TEST-ISO-02] and [ERR-TEST-ISO-02]:
+    Ensures unit tests never invoke mutating entrypoints against live REPO_ROOT.
+    """
+
+    def setUp(self) -> None:
+        self.validator = ManifestValidator()
+
+    def test_workspace_isolation_live_repo_passes(self) -> None:
+        """[TEST-ISO-02] Live repo tests directory must pass workspace isolation with 0 violations."""
+        scanned, errors = self.validator.validate_test_workspace_isolation(REPO_ROOT)
+        self.assertGreater(scanned, 0)
+        self.assertEqual(errors, [], f"Live tests must not violate workspace isolation: {[e.message for e in errors]}")
+
+    def test_workspace_isolation_flags_mutating_frontier_call(self) -> None:
+        """[ERR-TEST-ISO-02] Flags test invoking implement_spawn_entrypoint with --frontier and live REPO_ROOT."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            tests_dir = tmp_root / "tests"
+            tests_dir.mkdir(parents=True, exist_ok=True)
+            bad_test = tests_dir / "test_leak.py"
+            bad_test.write_text(
+                'status = implement_spawn_entrypoint(["--frontier", "--root", str(REPO_ROOT)])\n',
+                encoding="utf-8",
+            )
+            scanned, errors = self.validator.validate_test_workspace_isolation(tmp_root)
+            self.assertEqual(scanned, 1)
+            self.assertEqual(len(errors), 1)
+            self.assertEqual(errors[0].category, "TEST_WORKSPACE_ISOLATION_VIOLATION")
+            self.assertIn("Mutating implement_spawn_entrypoint invoked with live REPO_ROOT", errors[0].message)
+
+    def test_workspace_isolation_flags_mutating_claim_call(self) -> None:
+        """[ERR-TEST-ISO-02] Flags test invoking claim_tickets_atomic with live REPO_ROOT."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            tests_dir = tmp_root / "tests"
+            tests_dir.mkdir(parents=True, exist_ok=True)
+            bad_test = tests_dir / "test_leak_claim.py"
+            bad_test.write_text(
+                'res = claim_tickets_atomic(["01"], root_dir=REPO_ROOT)\n',
+                encoding="utf-8",
+            )
+            scanned, errors = self.validator.validate_test_workspace_isolation(tmp_root)
+            self.assertEqual(scanned, 1)
+            self.assertEqual(len(errors), 1)
+            self.assertEqual(errors[0].category, "TEST_WORKSPACE_ISOLATION_VIOLATION")
+            self.assertIn("Mutating ticket claim/resolve function invoked with live REPO_ROOT", errors[0].message)
+
+
 if __name__ == "__main__":
     filtered_args = []
     for arg in sys.argv:

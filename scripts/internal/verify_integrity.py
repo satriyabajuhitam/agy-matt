@@ -13385,6 +13385,62 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return scanned, errors
 
+    def validate_test_workspace_isolation(
+        self, root_dir: Path | str = REPO_ROOT
+    ) -> tuple[int, list[ValidationError]]:
+        """
+        [TEST-ISO-02] [ERR-TEST-ISO-02] Validates test suite workspace isolation:
+        Ensures that unit tests in tests/ never invoke mutating entrypoints
+        (implement_spawn_entrypoint with frontier/ticket targets, claim_tickets_atomic, resolve_ticket_atomic)
+        with live workspace REPO_ROOT directly as target root directory, which would
+        cause unisolated tests to mutate live tickets or drop .spawn_claim_* tokens.
+        """
+        errors: list[ValidationError] = []
+        root = Path(root_dir)
+        tests_dir = root / "tests"
+        if not tests_dir.is_dir():
+            return 0, []
+
+        mutating_call_patterns: tuple[tuple[re.Pattern[str], str], ...] = (
+            (
+                re.compile(r"implement_spawn_entrypoint\(\s*\[[^\]]*(?:--frontier|[0-9]{1,3})[^\]]*str\(REPO_ROOT\)"),
+                "Mutating implement_spawn_entrypoint invoked with live REPO_ROOT: tests must use isolated temp directory fixtures ([TEST-ISO-02])",
+            ),
+            (
+                re.compile(r"(?:claim_tickets_atomic|resolve_ticket_atomic)\([^)]*root_dir\s*=\s*(?:REPO_ROOT|str\(REPO_ROOT\))"),
+                "Mutating ticket claim/resolve function invoked with live REPO_ROOT: tests must use isolated temp directory fixtures ([TEST-ISO-02])",
+            ),
+        )
+
+        scanned = 0
+        for test_file in sorted(tests_dir.glob("*.py")):
+            if test_file.name == "test_verify_integrity.py":
+                continue
+            scanned += 1
+            try:
+                content = test_file.read_text(encoding="utf-8")
+            except Exception as exc:
+                errors.append(
+                    ValidationError(
+                        test_file,
+                        "FILE_READ_ERROR",
+                        f"Could not read test file '{test_file.name}': {exc}",
+                    )
+                )
+                continue
+
+            for pattern, err_msg in mutating_call_patterns:
+                if pattern.search(content):
+                    errors.append(
+                        ValidationError(
+                            test_file,
+                            "TEST_WORKSPACE_ISOLATION_VIOLATION",
+                            err_msg,
+                        )
+                    )
+
+        return scanned, errors
+
 
 SKIPPED_SCHEMES: tuple[str, ...] = (
     "http://",
@@ -14120,6 +14176,12 @@ def run_integrity_check(
     all_errors.extend(swarm_comp_errors)
     if verbose or not swarm_comp_errors:
         reporter.report_success("native swarm lazy verifier activation & scaling ratio invariants", swarm_comp_scanned)
+
+    # 3zt. Test workspace isolation & mutating entrypoint safety ([TEST-ISO-02], [ERR-TEST-ISO-02])
+    test_iso_scanned, test_iso_errors = manifest_validator.validate_test_workspace_isolation(root_dir)
+    all_errors.extend(test_iso_errors)
+    if verbose or not test_iso_errors:
+        reporter.report_success("test workspace isolation & mutating entrypoint safety ([TEST-ISO-02])", test_iso_scanned)
 
     if check_collisions:
         collision_pairs, collision_errors = manifest_validator.check_skill_collisions(skills_dir)
