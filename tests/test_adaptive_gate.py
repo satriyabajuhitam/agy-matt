@@ -1560,6 +1560,193 @@ class TestNoProjectGateBypass(unittest.TestCase):
             self.assertEqual(target, tmppath, "Explicit repo_dir must resolve to target path")
 
 
+class TestPluginSelfTargetGuard(unittest.TestCase):
+    """
+    Acceptance tests for Ticket 03:
+    - [GATE-SELF-01]: Defense-in-depth Plugin Self-Target Guard disarms on global and workspace plugin install paths.
+    - [GATE-DEV-01]: Active source repository development, real project workspaces, and explicit --root CLI invocations execute Tier 1-4 normally.
+    """
+
+    def setUp(self):
+        if resolve_target_repo is None or run_adaptive_gate is None:
+            self.fail("resolve_target_repo or run_adaptive_gate could not be imported")
+
+    def test_gate_self_global_plugin_physical_dir_disarms(self):
+        """[GATE-SELF-01] Target in ~/.gemini/config/plugins/agy-matt disarms to None and {}."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin_dir = Path(tmpdir) / ".gemini" / "config" / "plugins" / "agy-matt"
+            plugin_dir.mkdir(parents=True)
+            payload = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(plugin_dir)],
+            }
+            target = resolve_target_repo(None, payload)
+            self.assertIsNone(target, "Global installed plugin directory must resolve to None")
+
+            res = run_adaptive_gate(None, json.dumps(payload))
+            self.assertEqual(res, {}, "Global installed plugin directory must disarm to {}")
+
+    def test_gate_self_project_plugin_physical_dir_disarms(self):
+        """[GATE-SELF-01] Target in <project>/.agents/plugins/agy-matt disarms to None and {}."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin_dir = Path(tmpdir) / "consumer-repo" / ".agents" / "plugins" / "agy-matt"
+            plugin_dir.mkdir(parents=True)
+            payload = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(plugin_dir)],
+            }
+            target = resolve_target_repo(None, payload)
+            self.assertIsNone(target, "Project-level installed plugin directory must resolve to None")
+
+            res = run_adaptive_gate(None, json.dumps(payload))
+            self.assertEqual(res, {}, "Project-level installed plugin directory must disarm to {}")
+
+    def test_gate_self_symlink_inside_plugin_root_pointing_to_source_checkout_disarms(self):
+        """[GATE-SELF-01] Symlink inside plugin install root pointing to external source checkout disarms."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_checkout = Path(tmpdir) / "source-checkout"
+            source_checkout.mkdir()
+            plugin_parent = Path(tmpdir) / ".gemini" / "config" / "plugins"
+            plugin_parent.mkdir(parents=True)
+            plugin_symlink = plugin_parent / "agy-matt"
+            plugin_symlink.symlink_to(source_checkout)
+
+            payload = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(plugin_symlink)],
+            }
+            target = resolve_target_repo(None, payload)
+            self.assertIsNone(
+                target,
+                "Symlink whose normalized path is inside plugin install root must resolve to None",
+            )
+
+            res = run_adaptive_gate(None, json.dumps(payload))
+            self.assertEqual(
+                res,
+                {},
+                "Symlink whose normalized path is inside plugin install root must disarm to {}",
+            )
+
+    def test_gate_self_external_symlink_pointing_to_plugin_root_disarms(self):
+        """[GATE-SELF-01] External symlink pointing into plugin install root disarms."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            real_plugin = Path(tmpdir) / ".gemini" / "config" / "plugins" / "agy-matt"
+            real_plugin.mkdir(parents=True)
+            external_symlink = Path(tmpdir) / "external-link"
+            external_symlink.symlink_to(real_plugin)
+
+            payload = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(external_symlink)],
+            }
+            target = resolve_target_repo(None, payload)
+            self.assertIsNone(
+                target,
+                "External symlink resolving to plugin install root must resolve to None",
+            )
+
+            res = run_adaptive_gate(None, json.dumps(payload))
+            self.assertEqual(
+                res,
+                {},
+                "External symlink resolving to plugin install root must disarm to {}",
+            )
+
+    def test_gate_self_repo_root_inside_plugin_dir_disarms(self):
+        """[GATE-SELF-01] Matching REPO_ROOT when REPO_ROOT resides in plugin install root disarms."""
+        from scripts.internal import adaptive_gate as ag_mod
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin_root = Path(tmpdir) / ".agents" / "plugins" / "agy-matt"
+            plugin_root.mkdir(parents=True)
+            external_symlink = Path(tmpdir) / "worktree-symlink"
+            external_symlink.symlink_to(plugin_root)
+
+            original_repo_root = ag_mod.REPO_ROOT
+            try:
+                ag_mod.REPO_ROOT = plugin_root.resolve()
+                payload = {
+                    "terminationReason": "NO_TOOL_CALL",
+                    "workspacePaths": [str(external_symlink)],
+                }
+                target = resolve_target_repo(None, payload)
+                self.assertIsNone(
+                    target,
+                    "Target matching REPO_ROOT when REPO_ROOT is in plugin root must resolve to None",
+                )
+
+                res = run_adaptive_gate(None, json.dumps(payload))
+                self.assertEqual(
+                    res,
+                    {},
+                    "Target matching REPO_ROOT when REPO_ROOT is in plugin root must disarm to {}",
+                )
+            finally:
+                ag_mod.REPO_ROOT = original_repo_root
+
+    def test_gate_self_check_unsignaled_ticket_commits_disarms(self):
+        """[GATE-SELF-01] check_unsignaled_ticket_commits disarms cleanly when target is plugin directory."""
+        if check_unsignaled_ticket_commits is None:
+            self.skipTest("check_unsignaled_ticket_commits is unavailable")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin_dir = Path(tmpdir) / ".gemini" / "config" / "plugins" / "agy-matt"
+            plugin_dir.mkdir(parents=True)
+            payload = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(plugin_dir)],
+            }
+            res = check_unsignaled_ticket_commits(None, payload)
+            self.assertEqual(
+                res,
+                {"healed": False, "disarmed": True, "reason": "No target repository resolved"},
+            )
+
+    def test_gate_dev_active_source_checkout_outside_plugin_root_preserved(self):
+        """[GATE-DEV-01] Active agy-matt source repository outside plugin roots is preserved and not disarmed."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dev_root = Path(tmpdir) / "agy-matt-source"
+            dev_root.mkdir()
+            payload = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(dev_root)],
+            }
+            target = resolve_target_repo(None, payload)
+            self.assertEqual(target, dev_root.resolve(), "Active dev source checkout must not resolve to None")
+
+    def test_gate_dev_consumer_project_workspace_preserved(self):
+        """[GATE-DEV-01] Consumer project workspace with plugin inside .agents/plugins is preserved."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            project_dir = Path(tmpdir) / "consumer-app"
+            plugin_dir = project_dir / ".agents" / "plugins" / "agy-matt"
+            plugin_dir.mkdir(parents=True)
+
+            payload = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(project_dir)],
+            }
+            target = resolve_target_repo(None, payload)
+            self.assertEqual(
+                target,
+                project_dir.resolve(),
+                "Consumer project root must resolve to project path, not None",
+            )
+
+    def test_gate_dev_explicit_root_cli_preserved(self):
+        """[GATE-DEV-01] Explicit repo_dir (--root) override is preserved even if in plugin root."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin_dir = Path(tmpdir) / ".gemini" / "config" / "plugins" / "agy-matt"
+            plugin_dir.mkdir(parents=True)
+
+            target = resolve_target_repo(plugin_dir, {})
+            self.assertEqual(
+                target,
+                plugin_dir.resolve(),
+                "Explicit repo_dir CLI override must be preserved",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
 

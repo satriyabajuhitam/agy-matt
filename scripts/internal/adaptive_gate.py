@@ -153,6 +153,25 @@ def should_bypass(payload: Dict[str, Any]) -> bool:
     return reason != "NO_TOOL_CALL"
 
 
+def is_installed_plugin_dir(path: Path) -> bool:
+    """
+    Check if path points to an installed plugin directory:
+    - Contiguous path segments ('.gemini', 'config', 'plugins') with at least one subsequent segment, or
+    - Contiguous path segments ('.agents', 'plugins') with at least one subsequent segment.
+    """
+    parts = path.parts
+    n = len(parts)
+    # Check */.gemini/config/plugins/*
+    for i in range(n - 3):
+        if parts[i] == ".gemini" and parts[i + 1] == "config" and parts[i + 2] == "plugins":
+            return True
+    # Check */.agents/plugins/*
+    for i in range(n - 2):
+        if parts[i] == ".agents" and parts[i + 1] == "plugins":
+            return True
+    return False
+
+
 def resolve_target_repo(repo_dir: Optional[Union[Path, str]], payload: Dict[str, Any]) -> Optional[Path]:
     """
     Resolve the authoritative target repository directory.
@@ -161,6 +180,12 @@ def resolve_target_repo(repo_dir: Optional[Union[Path, str]], payload: Dict[str,
     2. workspacePaths[0] from Antigravity hook stdin payload (must be non-empty string pointing to valid accessible dir).
     When repo_dir is None, missing/empty/invalid/inaccessible workspacePaths returns None immediately
     without falling back to git rev-parse or Path.cwd() (No-Project Gate Bypass [GATE-NOPROJ-01]).
+
+    Defense-in-depth Plugin Self-Target Guard (Ticket 03 / [GATE-SELF-01]):
+    When repo_dir is None, if either the lexically normalized path or its .resolve()d target
+    points to an installed plugin directory (under */.gemini/config/plugins/* or */.agents/plugins/*
+    matched by contiguous path segments, or matching REPO_ROOT when REPO_ROOT resides in a plugin install root),
+    return None immediately to disarm without running verification against the plugin bundle.
     """
     if repo_dir is not None:
         return Path(repo_dir).resolve()
@@ -190,6 +215,13 @@ def resolve_target_repo(repo_dir: Optional[Union[Path, str]], payload: Dict[str,
             return None
         if not os.access(resolved, os.R_OK | os.X_OK):
             return None
+
+        # Plugin Self-Target Guard [GATE-SELF-01]
+        if is_installed_plugin_dir(candidate) or is_installed_plugin_dir(resolved):
+            return None
+        if is_installed_plugin_dir(REPO_ROOT) and (candidate == REPO_ROOT or resolved == REPO_ROOT):
+            return None
+
         return resolved
     except (OSError, ValueError, TypeError):
         return None
