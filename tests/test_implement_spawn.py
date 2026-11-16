@@ -7422,6 +7422,60 @@ class TestLiveScratchIsolation(unittest.TestCase):
 TestLiveScratchIsolation.__qualname__ = "frontier_flag or test_iso_live_scratch"
 
 
+class TestRetroNativeWatchAndStaleSignalCleanup(unittest.TestCase):
+    """Regression coverage for --native-watch and stale resolved signal/claim cleanup."""
+
+    def setUp(self) -> None:
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="test_retro_watch_"))
+        self.feature_dir = self.temp_dir / ".scratch" / "retro-watch-feat"
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        (self.feature_dir / "session.json").write_text(
+            json.dumps({"feature": "retro-watch-feat", "activePhase": "implementation", "reviewedCommits": []}),
+            encoding="utf-8",
+        )
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_native_watch_flag_present_in_parser(self) -> None:
+        from scripts.internal.implement_spawn import build_parser
+
+        parser = build_parser(self.temp_dir)
+        native_action = next((a for a in parser._actions if "--native-watch" in a.option_strings), None)
+        self.assertIsNotNone(native_action)
+
+    def test_watch_for_signals_ignores_stale_resolved_signal_and_purges_claim(self) -> None:
+        import io
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        (self.issues_dir / "01-done.md").write_text(
+            "# 01: Done\n\n**Status:** resolved\n**Blocked by:** None\n",
+            encoding="utf-8",
+        )
+        (self.issues_dir / "02-pending.md").write_text(
+            "# 02: Pending\n\n**Status:** in-progress\n**Blocked by:** None\n",
+            encoding="utf-8",
+        )
+        stale_sig = self.feature_dir / ".pending_signal_01.json"
+        stale_sig.write_text(json.dumps({"ticketId": "01", "commitSha": "abc1234"}), encoding="utf-8")
+        stale_claim = self.feature_dir / ".spawn_claim_01"
+        stale_claim.write_text("claimed\n", encoding="utf-8")
+
+        out_stream = io.StringIO()
+        code, msg = watch_for_signals(
+            root_dir=self.temp_dir,
+            feature_dir=self.feature_dir,
+            timeout=0.1,
+            poll_interval=0.02,
+            stream=out_stream,
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("WATCH_TIMEOUT", msg)
+        self.assertFalse(stale_sig.exists())
+        self.assertFalse(stale_claim.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
 

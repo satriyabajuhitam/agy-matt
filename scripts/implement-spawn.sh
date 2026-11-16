@@ -57,6 +57,7 @@ Options:
   --unclaim, --reset <ticket> Release ticket claim (reset to ready-for-agent)
   --auto                      Enable autonomous reactive auto-chaining to spawn the next unblocked ticket upon completion signal
   --watch                     Run filesystem background watcher to detect worker completion signals and wake Command Center
+  --native-watch              Spawn tabs then immediately run watch loop in-process for native Antigravity backgrounding (default stall-timeout: 900s)
   --timeout <sec>             Watcher timeout in seconds (default: 3600)
   --signal <msg>              Handle inbound reactive completion signal (e.g. 'DONE:16 commit=...')
   --model <name>              LLM model for worker tabs (default: inherit or AGY_WORKER_MODEL)

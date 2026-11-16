@@ -1122,6 +1122,13 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - **Living Spec**: [`.scratch/global-github-install-safety/spec.md`](./.scratch/global-github-install-safety/spec.md)
 - **Task Graph**: [`.scratch/global-github-install-safety/task-graph.md`](./.scratch/global-github-install-safety/task-graph.md) (7/7 Tickets Resolved — 100% DAG Milestone Reached! 🎉)
 - **Feature Branch**: `feat/global-github-install-safety`
+- **Evaluation & Retro Status**:
+  - Phase 5: Two-Axis Code Review ✅ PASS (`55ff722`)
+  - Phase 6: Semantic Security Audit ✅ PASS (`0` Critical, `0` High; `1` Medium advisory, `2` Low advisory)
+  - Phase 8: Retrospective ✅ Completed (approved candidates C1–C4 implemented & verified):
+    - **C1 & C2**: Added `--native-watch` (in-process watch with 900s default stall timeout for native Antigravity backgrounding) in `scripts/internal/implement_spawn.py`, `scripts/implement-spawn.sh`, and `skills/implement-spawn/SKILL.md`.
+    - **C3**: Added `scripts/internal/adaptive_gate.py` and `tests/test_dual_scope_github.py` to the `mypy --strict` gate in `scripts/verify-plugin-integrity.sh`.
+    - **C4**: Auto-purged stale `.spawn_claim_<tid>` tokens on ticket resolution in `scripts/internal/resolve_ticket.py` and ignored/unlinked stale `.pending_signal_<tid>.json` & `.spawn_claim_<tid>` artifacts for already-resolved tickets in `watch_for_signals()`.
 
 ### Implementation Progress (7 / 7 Tickets Resolved — 100% DAG Milestone Reached! 🎉)
 - [x] [**`01-no-project-gate-bypass-and-empty-workspacepaths-guard.md`**](./.scratch/global-github-install-safety/issues/01-no-project-gate-bypass-and-empty-workspacepaths-guard.md) *(Resolved in `a379aab`)*: No-Project Gate Bypass and Empty workspacePaths Guard (`[HOOK-BYPASS-01]`, `[ERR-HOOK-01]`).
