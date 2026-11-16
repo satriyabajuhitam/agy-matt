@@ -20,6 +20,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.internal.verify_integrity import (
+    CANONICAL_REPO_PREFIX,
     FrontmatterParseError,
     FrontmatterValidator,
     PERMITTED_MANIFEST_KEYS,
@@ -4063,6 +4064,202 @@ class TestWorkspaceIsolationValidator(unittest.TestCase):
             self.assertEqual(len(errors), 1)
             self.assertEqual(errors[0].category, "TEST_WORKSPACE_ISOLATION_VIOLATION")
             self.assertIn("Mutating ticket claim/resolve function invoked with live REPO_ROOT", errors[0].message)
+
+
+class TestEphemeralGitignoredLinkExemption(unittest.TestCase):
+    """
+    Validates Ephemeral Gitignored Link Exemption across all markdown files:
+    - [LINK-EPHEM-01]: Fresh clone without .scratch, .worktrees, or .agents passes validation.
+    - [LINK-EPHEM-02]: Strict existence and anchor validation preserved for tracked assets.
+    - [ERR-LINK-TRAVERSAL-01]: Root escape traversal, nested subdir rejection, sibling URI rejection, unreadable files.
+    - [EDGE-LINK-IDEMP-01]: Idempotent validation during partial .scratch cleanup and template preservation.
+    """
+
+    def setUp(self) -> None:
+        if LinkIntegrityValidator is None:
+            self.fail("LinkIntegrityValidator could not be imported (RED phase)")
+        self.validator = LinkIntegrityValidator()
+
+    def test_link_ephem_01_fresh_clone_missing_ephemeral_dirs_exempted(self) -> None:
+        """[LINK-EPHEM-01] Ephemeral gitignored targets (.scratch, .worktrees, .agents) are exempted on fresh clone."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_root = Path(tmpdir).resolve()
+
+            # Ensure ephemeral directories do NOT exist on disk
+            self.assertFalse((repo_root / ".scratch").exists())
+            self.assertFalse((repo_root / ".worktrees").exists())
+            self.assertFalse((repo_root / ".agents").exists())
+
+            # Root markdown file with diverse relative, workspace URI, and canonical prefix links
+            project_state = repo_root / "PROJECT_STATE.md"
+            project_state.write_text(
+                "# Project State\n\n"
+                "- Spec: [Spec 1](./.scratch/foo/spec.md)\n"
+                "- Task Graph: [Graph](.scratch/bar/task-graph.md)\n"
+                "- Agent doc: [Agent](.agents/plugins/agy-matt/README.md)\n"
+                f"- Workspace URI: [Local file](file://{repo_root}/.scratch/foo/spec.md)\n"
+                "- Root placeholder URI: [Placeholder file](file://<root_dir>/.scratch/foo/spec.md)\n"
+                f"- Canonical URI: [Fallback file](file://{CANONICAL_REPO_PREFIX}/.scratch/foo/spec.md)\n",
+                encoding="utf-8",
+            )
+
+            # Subdirectory tracked markdown file with parent relative links
+            skills_dir = repo_root / "skills" / "my-skill"
+            skills_dir.mkdir(parents=True)
+            skill_md = skills_dir / "SKILL.md"
+            skill_md.write_text(
+                "# My Skill\n\n"
+                "- Worktree ref: [Worktree](../../.worktrees/wt-1/README.md)\n"
+                "- Scratch ref: [Scratch](../../.scratch/foo/spec.md)\n",
+                encoding="utf-8",
+            )
+
+            scanned, link_count, errors = self.validator.validate_all(repo_root)
+            self.assertEqual(
+                errors,
+                [],
+                f"Expected 0 errors for ephemeral gitignored links, got: {[e.message for e in errors]}",
+            )
+            self.assertEqual(scanned, 2)
+            self.assertGreaterEqual(link_count, 8)
+
+    def test_link_ephem_02_tracked_repository_assets_strict_validation(self) -> None:
+        """[LINK-EPHEM-02] Strict existence and anchor validation preserved for tracked repository assets."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_root = Path(tmpdir).resolve()
+
+            # Valid tracked file with headings and lines
+            tracked = repo_root / "tracked.md"
+            tracked.write_text("# Tracked Heading\nLine 2\nLine 3\n", encoding="utf-8")
+
+            # Document with missing tracked assets and broken anchors
+            doc = repo_root / "PROJECT_STATE.md"
+            doc.write_text(
+                "# Project State\n\n"
+                "- [Skills](skills/missing/SKILL.md)\n"
+                "- [Agents](agents/missing.md)\n"
+                "- [Docs](docs/missing.md)\n"
+                "- [Scripts](scripts/missing.sh)\n"
+                "- [Rules](rules/missing.md)\n"
+                "- [Templates](templates/missing.html)\n"
+                "- [Schemas](schemas/missing.json)\n"
+                "- [Bad Anchor](tracked.md#nonexistent-heading)\n"
+                "- [Bad Line](tracked.md#L9999)\n",
+                encoding="utf-8",
+            )
+
+            scanned, link_count, errors = self.validator.validate_all(repo_root)
+            self.assertEqual(scanned, 2)
+
+            broken_links = [e for e in errors if e.category == "BROKEN_INTERNAL_LINK"]
+            broken_anchors = [e for e in errors if e.category == "BROKEN_ANCHOR"]
+            broken_line_anchors = [e for e in errors if e.category == "BROKEN_LINE_ANCHOR"]
+
+            self.assertEqual(len(broken_links), 7, f"Expected 7 broken tracked asset links, got {len(broken_links)}")
+            self.assertEqual(len(broken_anchors), 1, f"Expected 1 broken anchor, got {len(broken_anchors)}")
+            self.assertEqual(len(broken_line_anchors), 1, f"Expected 1 broken line anchor, got {len(broken_line_anchors)}")
+
+            missing_targets = {e.message for e in broken_links}
+            self.assertTrue(any("skills/missing/SKILL.md" in m for m in missing_targets))
+            self.assertTrue(any("agents/missing.md" in m for m in missing_targets))
+            self.assertTrue(any("docs/missing.md" in m for m in missing_targets))
+            self.assertTrue(any("scripts/missing.sh" in m for m in missing_targets))
+            self.assertTrue(any("rules/missing.md" in m for m in missing_targets))
+            self.assertTrue(any("templates/missing.html" in m for m in missing_targets))
+            self.assertTrue(any("schemas/missing.json" in m for m in missing_targets))
+            self.assertIn("nonexistent-heading", broken_anchors[0].message)
+            self.assertIn("L9999", broken_line_anchors[0].message)
+
+    def test_err_link_traversal_01_root_escape_and_subdirectory_rejection(self) -> None:
+        """[ERR-LINK-TRAVERSAL-01] Traversal escape, nested subdir .scratch, sibling URI, and unreadable files rejected."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_root = Path(tmpdir).resolve()
+
+            doc = repo_root / "README.md"
+            doc.write_text(
+                "# Security Test\n\n"
+                "- Traversal 1: [Escape 1](../../.scratch/outside.md)\n"
+                "- Traversal 2: [Escape 2](../../.scratch/../../etc/passwd)\n"
+                "- Traversal 3: [Escape 3](file:///tmp/.scratch/outside.md)\n"
+                "- Traversal 4: [Escape 4](file://<root_dir>/.scratch/../../etc/passwd)\n"
+                "- Subdir scratch: [Nested docs](docs/.scratch/missing.md)\n"
+                "- Subdir agents: [Nested skills](skills/my-skill/.agents/missing.md)\n"
+                "- Sibling URI: [Sibling](file:///srv/agy-workspaces/booster/agy-matt-evil/.scratch/x.md)\n",
+                encoding="utf-8",
+            )
+
+            link_count, errors = self.validator.validate_file(doc, repo_root)
+            self.assertEqual(link_count, 7)
+            self.assertEqual(
+                len(errors),
+                7,
+                f"Expected 7 BROKEN_INTERNAL_LINK errors for invalid traversals, got {len(errors)}: {[e.message for e in errors]}",
+            )
+            for err in errors:
+                self.assertEqual(err.category, "BROKEN_INTERNAL_LINK")
+
+            # Test unreadable markdown file error handling
+            unreadable = repo_root / "unreadable.md"
+            unreadable.write_text("# Private\n", encoding="utf-8")
+            unreadable.chmod(0o000)
+            try:
+                count, read_errors = self.validator.validate_file(unreadable, repo_root)
+                self.assertEqual(count, 0)
+                self.assertEqual(len(read_errors), 1)
+                self.assertEqual(read_errors[0].category, "FILE_READ_ERROR")
+                self.assertIn("Could not read markdown file", read_errors[0].message)
+            finally:
+                unreadable.chmod(0o644)
+
+    def test_edge_link_idemp_01_idempotent_cleanup_and_template_placeholders(self) -> None:
+        """[EDGE-LINK-IDEMP-01] Partial .scratch exists while historical targets deleted; template placeholders preserved."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_root = Path(tmpdir).resolve()
+
+            # Active feature exists in .scratch
+            active_scratch = repo_root / ".scratch" / "active-feature"
+            active_scratch.mkdir(parents=True)
+            (active_scratch / "spec.md").write_text("# Active Spec\n", encoding="utf-8")
+
+            # Historical feature in .scratch was deleted (does not exist)
+            self.assertFalse((repo_root / ".scratch" / "archived-feature" / "spec.md").exists())
+
+            # PROJECT_STATE.md references both active and historical targets
+            project_state = repo_root / "PROJECT_STATE.md"
+            project_state.write_text(
+                "# Progress\n\n"
+                "- [Active Spec](./.scratch/active-feature/spec.md)\n"
+                "- [Historical Spec](./.scratch/archived-feature/spec.md)\n",
+                encoding="utf-8",
+            )
+
+            # Template files with placeholder syntax
+            templates_dir = repo_root / "templates"
+            templates_dir.mkdir(parents=True)
+            (templates_dir / "ticket-template.md").write_text(
+                "# Ticket Template\n\n"
+                "- Context: [.scratch/<feature-slug>/spec.md](.scratch/<feature-slug>/spec.md)\n"
+                "- Issues: [Issue 1](./issues/01-core.md)\n",
+                encoding="utf-8",
+            )
+
+            skills_res_dir = repo_root / "skills" / "implement" / "resources"
+            skills_res_dir.mkdir(parents=True)
+            (skills_res_dir / "resource-template.md").write_text(
+                "# Resource\n\n"
+                "- [Ticket](issues/<slug>.md)\n",
+                encoding="utf-8",
+            )
+
+            # Validate multiple times to verify idempotency across cleanups
+            for iteration in range(2):
+                scanned, link_count, errors = self.validator.validate_all(repo_root)
+                self.assertEqual(
+                    errors,
+                    [],
+                    f"Iteration {iteration}: Expected 0 errors, got: {[e.message for e in errors]}",
+                )
+                self.assertEqual(scanned, 3)
 
 
 if __name__ == "__main__":

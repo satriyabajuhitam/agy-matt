@@ -13452,6 +13452,8 @@ SKIPPED_SCHEMES: tuple[str, ...] = (
 
 # Canonical workspace path used as fallback alias for documentation cross-references
 CANONICAL_REPO_PREFIX: str = "/srv/agy-workspaces/booster/agy-matt"
+# Top-level ephemeral gitignored directories universally exempted from missing file errors
+EPHEMERAL_GITIGNORED_DIRS: tuple[str, ...] = (".scratch", ".worktrees", ".agents")
 LINK_PATTERN: re.Pattern = re.compile(
     r"[@!]?\[([^\]]*)\]\((<[^>]+>|[^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\)"
 )
@@ -13654,29 +13656,69 @@ class LinkIntegrityValidator:
                     url_part, fragment = raw_target, ""
 
                 # Resolve target file path
+                resolved_root_path = root_dir.resolve()
+                resolved_root_str = resolved_root_path.as_posix().rstrip("/")
+                canonical_prefix_str = CANONICAL_REPO_PREFIX.rstrip("/")
+
+                is_workspace_target = False
+
                 if url_part.startswith("file://"):
                     raw_path = unquote(url_part[7:])
-                    resolved_root = root_dir.resolve().as_posix()
-                    if raw_path.startswith(resolved_root):
-                        rel = raw_path[len(resolved_root):].lstrip("/")
-                        target_path = (root_dir / rel).resolve()
-                    elif raw_path.startswith(CANONICAL_REPO_PREFIX):
+                    if raw_path == resolved_root_str or raw_path.startswith(resolved_root_str + "/"):
+                        is_workspace_target = True
+                        rel = raw_path[len(resolved_root_str):].lstrip("/")
+                        target_path = (resolved_root_path / rel).resolve()
+                    elif raw_path == "<root_dir>" or raw_path.startswith("<root_dir>/"):
+                        is_workspace_target = True
+                        rel = raw_path[len("<root_dir>"):].lstrip("/")
+                        target_path = (resolved_root_path / rel).resolve()
+                    elif raw_path == canonical_prefix_str or raw_path.startswith(canonical_prefix_str + "/"):
                         # Dynamic fallback for cross-environment portability
-                        rel = raw_path[len(CANONICAL_REPO_PREFIX):].lstrip("/")
-                        target_path = (root_dir / rel).resolve()
+                        is_workspace_target = True
+                        rel = raw_path[len(canonical_prefix_str):].lstrip("/")
+                        target_path = (resolved_root_path / rel).resolve()
                     else:
                         p = Path(raw_path)
                         if not p.is_absolute():
-                            target_path = (root_dir / raw_path).resolve()
+                            is_workspace_target = True
+                            target_path = (resolved_root_path / raw_path).resolve()
                         else:
                             target_path = p.resolve()
                 elif url_part == "":
+                    is_workspace_target = True
                     target_path = file_path.resolve()
                 else:
+                    is_workspace_target = True
                     target_path = (file_path.parent / unquote(url_part)).resolve()
+
+                # Verify target is strictly confined within root_dir
+                try:
+                    rel_to_root = target_path.relative_to(resolved_root_path)
+                    is_confined = True
+                except ValueError:
+                    is_confined = False
+
+                # Traversal escape check: workspace targets must never resolve outside root_dir
+                if is_workspace_target and not is_confined:
+                    errors.append(
+                        ValidationError(
+                            file_path,
+                            "BROKEN_INTERNAL_LINK",
+                            f"Target file does not exist: '{raw_target}' (resolved to '{target_path}')",
+                            line=line_no,
+                        )
+                    )
+                    continue
 
                 # 1. Assert file exists
                 if not target_path.exists():
+                    # Ephemeral Gitignored Link Exemption:
+                    # Missing targets strictly confined within root_dir whose top-level
+                    # relative segment is in EPHEMERAL_GITIGNORED_DIRS are universally exempted.
+                    if is_confined and rel_to_root.parts and rel_to_root.parts[0] in EPHEMERAL_GITIGNORED_DIRS:
+                        continue
+
+                    # Template placeholder exemptions
                     if (
                         file_path.name.endswith("-template.md") or "templates" in file_path.parts or "resources" in file_path.parts
                     ) and (
