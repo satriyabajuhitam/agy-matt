@@ -3867,6 +3867,46 @@ class TestTicketTemplatesAndMustNotTouchIntegrity(unittest.TestCase):
         self.assertEqual(violations, [])
         self.assertEqual(diagnostic, "")
 
+    def test_must_not_touch_err_01_no_false_positive_on_suffix_or_sibling_hierarchy(self) -> None:
+        """
+        [ERR-OWN-01] Relative modified paths sharing a suffix with longer prohibited sibling paths
+        (e.g. utils.py vs other/dir/utils.py, bar/foo.py vs other/bar/foo.py) must NOT falsely match,
+        while directory-level prohibitions still block files inside the prohibited directory.
+        """
+        is_valid, violations, diagnostic = self.validator.check_boundary_ownership_violations(
+            modified_files=["utils.py", "bar/foo.py", "other/bar/foo.py"],
+            must_not_touch="other/dir/utils.py, other/bar/foo.py",
+        )
+        self.assertFalse(is_valid, "Exact match 'other/bar/foo.py' must still be flagged")
+        self.assertEqual(violations, ["other/bar/foo.py"])
+        self.assertNotIn("utils.py", violations)
+        self.assertNotIn("bar/foo.py", violations)
+        self.assertIn("BOUNDARY_OWNERSHIP_VIOLATION", diagnostic)
+
+        # Pure non-overlapping suffix matches must pass cleanly
+        is_valid_clean, violations_clean, diag_clean = self.validator.check_boundary_ownership_violations(
+            modified_files=["utils.py", "bar/foo.py", "src/other/bar/foo.py"],
+            must_not_touch="other/dir/utils.py, other/bar/foo.py",
+        )
+        self.assertTrue(is_valid_clean, f"Expected no violations for distinct hierarchies, got: {violations_clean}")
+        self.assertEqual(violations_clean, [])
+        self.assertEqual(diag_clean, "")
+
+        # Reverse direction: prohibited is shorter ('bar/foo.py'), modified is deeper ('other/bar/foo.py')
+        is_valid_rev, violations_rev, _ = self.validator.check_boundary_ownership_violations(
+            modified_files=["other/bar/foo.py"],
+            must_not_touch="bar/foo.py",
+        )
+        self.assertTrue(is_valid_rev, f"Deeper path must not match unrelated shorter relative path, got: {violations_rev}")
+
+        # Directory-level prohibition must still block files inside the prohibited directory, without prefix collisions
+        is_valid_dir, violations_dir, _ = self.validator.check_boundary_ownership_violations(
+            modified_files=["other/dir/nested/helper.py", "other/dir_v2/helper.py"],
+            must_not_touch="other/dir/",
+        )
+        self.assertFalse(is_valid_dir)
+        self.assertEqual(violations_dir, ["other/dir/nested/helper.py"])
+
 
 class TestNativeSwarmCompositionIntegrityValidator(unittest.TestCase):
     """

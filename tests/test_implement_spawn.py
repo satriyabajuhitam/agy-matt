@@ -7376,6 +7376,48 @@ class TestLiveScratchIsolation(unittest.TestCase):
         self.assertEqual(status_mock.target_tickets, ["01"])
         self.assertEqual(status_mock.spawned_conversations, {"01": "conv-mock-iso-01"})
 
+    def test_spawn_conversation_tab_normalizes_base_cmd_across_executable_variants(self) -> None:
+        """
+        Verifies spawn_conversation_tab normalizes executable across list, shell string, and single binary
+        and appends new-conversation, --title, optional --model, and prompt uniformly.
+        """
+        self._create_ticket("01-core.md", "01", "Core Module", "ready-for-agent", "None")
+        self._create_task_graph([
+            ("01", "Core Module", "None", "⏳ ready-for-agent"),
+        ])
+        mock_script = Path(self.temp_dir) / "mock_argv.py"
+        mock_log = Path(self.temp_dir) / "mock_argv.log"
+        mock_script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            f"with open({str(mock_log)!r}, 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(sys.argv) + '\\n')\n"
+            "res = {'response': {'newConversation': {'conversationId': 'conv-norm-01'}}}\n"
+            "sys.stdout.write(json.dumps(res) + '\\n')\n",
+            encoding="utf-8",
+        )
+        mock_script.chmod(0o755)
+
+        variants: list[tuple[Sequence[str] | str, str, list[str]]] = [
+            ([sys.executable, str(mock_script)], "pro", [str(mock_script), "new-conversation", "--title=Tiket-01: Core Module", "--model=pro", "/implement 01"]),
+            (f"{sys.executable} {mock_script}", "inherit", [str(mock_script), "new-conversation", "--title=Tiket-01: Core Module", "/implement 01"]),
+            (str(mock_script), "flash", [str(mock_script), "new-conversation", "--title=Tiket-01: Core Module", "--model=flash", "/implement 01"]),
+        ]
+        for idx, (exec_arg, model_arg, expected_argv) in enumerate(variants):
+            mock_log.unlink(missing_ok=True)
+            res = spawn_conversation_tab(
+                "01",
+                prompt="/implement 01",
+                title="Tiket-01: Core Module",
+                model=model_arg,
+                feature_dir=self.feature_dir,
+                root_dir=self.temp_dir,
+                executable=exec_arg,
+            )
+            self.assertTrue(res.success, f"Variant {idx} failed: {res.diagnostic}")
+            recorded_argv = json.loads(mock_log.read_text(encoding="utf-8").strip())
+            self.assertEqual(recorded_argv, expected_argv)
+
 
 TestLiveScratchIsolation.__qualname__ = "frontier_flag or test_iso_live_scratch"
 

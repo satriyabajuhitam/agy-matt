@@ -49,7 +49,12 @@ def _safe_read_text(self, *args, **kwargs):
         _in_patch = False
 
 
-Path.read_text = _safe_read_text
+def setUpModule() -> None:
+    Path.read_text = _safe_read_text  # type: ignore[method-assign]
+
+
+def tearDownModule() -> None:
+    Path.read_text = _orig_read_text  # type: ignore[method-assign]
 
 
 class TestSingleTicketMicroSwarmOrchestration(unittest.TestCase):

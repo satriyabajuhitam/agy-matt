@@ -24,7 +24,7 @@ import sys
 import time
 import uuid
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Sequence, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -13093,13 +13093,18 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         if not filtered_prohibited:
             return True, [], ""
 
-        prohibited_set: set[str] = set()
+        prohibited_paths: list[PurePosixPath] = []
+        seen_prohibited: set[str] = set()
         for p in filtered_prohibited:
-            norm = p.replace("\\", "/").strip().lstrip("./")
-            if norm:
-                prohibited_set.add(norm)
+            norm = p.replace("\\", "/").strip().lstrip("./").rstrip("/")
+            if not norm or norm == ".":
+                continue
+            posix_p = PurePosixPath(norm)
+            norm_str = posix_p.as_posix()
+            if norm_str not in seen_prohibited:
+                seen_prohibited.add(norm_str)
+                prohibited_paths.append(posix_p)
 
-        # Parse modified files
         mod_paths: list[str] = []
         if isinstance(modified_files, str):
             for line in modified_files.splitlines():
@@ -13120,11 +13125,15 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         violations: list[str] = []
         for mod in mod_paths:
-            norm_mod = mod.replace("\\", "/").lstrip("./")
-            for prob in prohibited_set:
-                if norm_mod == prob or norm_mod.endswith("/" + prob) or prob.endswith("/" + norm_mod):
-                    if norm_mod not in violations:
-                        violations.append(norm_mod)
+            norm_mod = mod.replace("\\", "/").strip().lstrip("./").rstrip("/")
+            if not norm_mod or norm_mod == ".":
+                continue
+            mod_posix = PurePosixPath(norm_mod)
+            mod_norm_str = mod_posix.as_posix()
+            for prob_posix in prohibited_paths:
+                if mod_posix == prob_posix or mod_posix.is_relative_to(prob_posix):
+                    if mod_norm_str not in violations:
+                        violations.append(mod_norm_str)
                     break
 
         if not violations:

@@ -2191,27 +2191,13 @@ def spawn_conversation_tab(
     model_flags: list[str] = [f"--model={resolved_model}"] if resolved_model != "inherit" else []
 
     if isinstance(active_exec, (list, tuple)):
-        cmd: list[str] = list(active_exec) + [
-            "new-conversation",
-            f"--title={title_val}",
-        ] + model_flags + [
-            prompt_val,
-        ]
+        base_cmd: list[str] = [str(part) for part in active_exec]
     elif isinstance(active_exec, str) and " " in active_exec:
-        cmd = shlex.split(active_exec) + [
-            "new-conversation",
-            f"--title={title_val}",
-        ] + model_flags + [
-            prompt_val,
-        ]
+        base_cmd = shlex.split(active_exec)
     else:
-        cmd = [
-            str(active_exec),
-            "new-conversation",
-            f"--title={title_val}",
-        ] + model_flags + [
-            prompt_val,
-        ]
+        base_cmd = [str(active_exec)]
+
+    cmd: list[str] = base_cmd + ["new-conversation", f"--title={title_val}"] + model_flags + [prompt_val]
 
     try:
         # [SPAWN-03]: Enforce One-Way Tab Spawning Contract (ADR 0049) before dispatching agentapi
@@ -3474,7 +3460,6 @@ def get_git_activity_timestamp(root_dir: Path) -> float | None:
     latest_mtime: float = 0.0
 
     if git_dir.exists():
-        # 1. Check HEAD commit timestamp
         try:
             res = subprocess.run(
                 ["git", "log", "-1", "--format=%ct"],
@@ -3489,7 +3474,6 @@ def get_git_activity_timestamp(root_dir: Path) -> float | None:
         except (subprocess.SubprocessError, OSError):
             pass
 
-        # 2. Check working tree modifications via git status --porcelain
         try:
             res_status = subprocess.run(
                 ["git", "status", "--porcelain"],
@@ -3747,7 +3731,6 @@ def watch_for_signals(
         in_progress_tickets = _scan_in_progress_tickets(task_graph_file, issues_dir)
         active_tids = set(in_progress_tickets.keys())
 
-        # Clean up stale snapshots for tickets no longer in progress
         for tracked_tid in list(known_snapshots.keys()):
             if tracked_tid not in active_tids:
                 known_snapshots.pop(tracked_tid, None)
