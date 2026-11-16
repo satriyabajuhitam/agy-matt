@@ -6728,6 +6728,292 @@ sys.exit(0)
         self.assertEqual(exit_st.model, "inherit")
 
 
+class TestWorkerStallDetection(unittest.TestCase):
+    """
+    Ticket 11: Stateful Worker Stall Detection and Activity Timestamp Refresh.
+    Validates [STALL-01] and [STALL-02].
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="test_worker_stall_")
+        self.test_dir = Path(self.temp_dir)
+        self.feature_slug = "stall-detection"
+        self.feature_dir = self.test_dir / ".scratch" / self.feature_slug
+        self.feature_dir.mkdir(parents=True, exist_ok=True)
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.task_graph = self.feature_dir / "task-graph.md"
+        self.task_graph.write_text(
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "|---|---|---|---|---|\n"
+            "| [11](issues/11-worker.md) | Stateful Worker Stall | - | 🟡 in-progress | - |\n",
+            encoding="utf-8",
+        )
+        self.ticket_file = self.issues_dir / "11-worker.md"
+        self.ticket_file.write_text(
+            "# 11: Stateful Worker Stall\n\n"
+            "**Status:** in-progress\n"
+            "**Blocked by:** -\n"
+            "**Seam:** scripts/internal/implement_spawn.py#watch_for_signals\n",
+            encoding="utf-8",
+        )
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_stall_01_parser_defaults_and_signature(self) -> None:
+        """
+        [STALL-01]: Validates build_parser exposes --stall-timeout (default: 300)
+        and watch_for_signals exposes stall_timeout parameter defaulting to 300.
+        """
+        import inspect
+        from scripts.internal.implement_spawn import build_parser, watch_for_signals
+
+        parser = build_parser(self.test_dir)
+        stall_action = next(a for a in parser._actions if "--stall-timeout" in a.option_strings)
+        self.assertEqual(stall_action.default, 300)
+        self.assertEqual(stall_action.type, int)
+
+        sig = inspect.signature(watch_for_signals)
+        self.assertIn("stall_timeout", sig.parameters)
+        self.assertIn(sig.parameters["stall_timeout"].default, (300, 300.0))
+
+    def test_stall_01_stalled_worker_triggers_diagnostic_and_wakes_cc(self) -> None:
+        """
+        [STALL-01]: When an in-progress ticket has no activity for >= stall_timeout seconds,
+        watch_for_signals emits [STALL_DETECTED] diagnostic identifying ticket ID, inactivity seconds,
+        recommended recovery action (--unclaim or tab inspection), increments stall alert counter,
+        and exits 0 to wake Command Center.
+        """
+        import io
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        alert_counts: dict[str, int] = {}
+        code, msg = watch_for_signals(
+            root_dir=self.test_dir,
+            feature_dir=self.feature_dir,
+            timeout=2.0,
+            poll_interval=0.01,
+            stall_timeout=0.05,
+            stream=out_stream,
+            stall_alert_counts=alert_counts,
+        )
+
+        self.assertEqual(code, 0, "Watcher must exit 0 on stall detection to wake Command Center")
+        self.assertIn("[STALL_DETECTED]", msg)
+        self.assertIn("11", msg, "Diagnostic must identify stalled ticket ID")
+        self.assertTrue(
+            "unclaim" in msg.lower() or "tab" in msg.lower(),
+            "Diagnostic must recommend recovery action (--unclaim or tab inspection)",
+        )
+        self.assertEqual(alert_counts.get("11"), 1, "Stall alert counter for ticket 11 must be incremented to 1")
+        self.assertIn("[STALL_DETECTED]", out_stream.getvalue())
+
+    def test_stall_01_simulated_300s_inactivity_threshold(self) -> None:
+        """
+        [STALL-01]: Validates simulated 300s elapsed threshold using mocked time.time()
+        triggering [STALL_DETECTED] with 300s elapsed and incrementing alert counter.
+        """
+        import io
+        from unittest.mock import patch
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        alert_counts: dict[str, int] = {}
+        fake_times = [1000.0, 1000.0, 1300.0, 1301.0]
+
+        def fake_time() -> float:
+            if fake_times:
+                return fake_times.pop(0)
+            return 1302.0
+
+        with patch("time.time", side_effect=fake_time):
+            code, msg = watch_for_signals(
+                root_dir=self.test_dir,
+                feature_dir=self.feature_dir,
+                timeout=3600,
+                poll_interval=2.0,
+                stall_timeout=300,
+                stream=out_stream,
+                stall_alert_counts=alert_counts,
+            )
+
+        self.assertEqual(code, 0)
+        self.assertIn("[STALL_DETECTED]", msg)
+        self.assertIn("11", msg)
+        self.assertIn("300s", msg)
+        self.assertEqual(alert_counts.get("11"), 1)
+
+    def test_stall_02_activity_refresh_via_execution_state(self) -> None:
+        """
+        [STALL-02]: When worker actively updates execution-state.json within stall_timeout,
+        activity timestamp refreshes and zero false-positive [STALL_DETECTED] alerts are emitted.
+        """
+        import io
+        from unittest.mock import patch
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        alert_counts: dict[str, int] = {}
+        # Timeline:
+        # t=1000: start
+        # t=1200: worker touches execution-state.json (activity!) -> refresh to 1200
+        # t=1350: completion token placed (total 350s since start > 300, but only 150s since activity)
+        fake_times = [1000.0, 1000.0, 1200.0, 1350.0]
+
+        def fake_time() -> float:
+            if fake_times:
+                return fake_times.pop(0)
+            return 1351.0
+
+        def fake_sleep(_sec: float) -> None:
+            # First sleep at 1000: update execution-state.json
+            exec_state = self.feature_dir / "execution-state.json"
+            if not exec_state.exists():
+                exec_state.write_text(json.dumps({"stage": "builder"}), encoding="utf-8")
+            else:
+                # Second sleep at 1200: place completion token
+                sig_file = self.feature_dir / ".pending_signal_11.json"
+                sig_file.write_text(json.dumps({"ticketId": "11", "commitSha": "deadbeef"}), encoding="utf-8")
+
+        with patch("time.time", side_effect=fake_time), patch("time.sleep", side_effect=fake_sleep):
+            code, msg = watch_for_signals(
+                root_dir=self.test_dir,
+                feature_dir=self.feature_dir,
+                timeout=3600,
+                poll_interval=2.0,
+                stall_timeout=300,
+                stream=out_stream,
+                stall_alert_counts=alert_counts,
+            )
+
+        self.assertEqual(code, 0)
+        self.assertIn("Ticket 11 completed", msg)
+        self.assertNotIn("[STALL_DETECTED]", msg)
+        self.assertEqual(alert_counts.get("11", 0), 0)
+
+    def test_stall_02_activity_refresh_via_stage1_report(self) -> None:
+        """
+        [STALL-02]: When worker writes stage1-11.md within stall_timeout,
+        activity timestamp refreshes and zero false-positive [STALL_DETECTED] alerts are emitted.
+        """
+        import io
+        from unittest.mock import patch
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        out_stream = io.StringIO()
+        alert_counts: dict[str, int] = {}
+        fake_times = [1000.0, 1000.0, 1250.0, 1400.0]
+
+        def fake_time() -> float:
+            if fake_times:
+                return fake_times.pop(0)
+            return 1401.0
+
+        def fake_sleep(_sec: float) -> None:
+            stage1_report = self.feature_dir / "stage1-11.md"
+            if not stage1_report.exists():
+                stage1_report.write_text("# Stage 1 Report for 11\nstatus: green\n", encoding="utf-8")
+            else:
+                sig_file = self.feature_dir / ".pending_signal_11.json"
+                sig_file.write_text(json.dumps({"ticketId": "11", "commitSha": "cafe123"}), encoding="utf-8")
+
+        with patch("time.time", side_effect=fake_time), patch("time.sleep", side_effect=fake_sleep):
+            code, msg = watch_for_signals(
+                root_dir=self.test_dir,
+                feature_dir=self.feature_dir,
+                timeout=3600,
+                poll_interval=2.0,
+                stall_timeout=300,
+                stream=out_stream,
+                stall_alert_counts=alert_counts,
+            )
+
+        self.assertEqual(code, 0)
+        self.assertIn("Ticket 11 completed", msg)
+        self.assertNotIn("[STALL_DETECTED]", msg)
+        self.assertEqual(alert_counts.get("11", 0), 0)
+
+    def test_stall_02_activity_refresh_via_git_working_tree(self) -> None:
+        """
+        [STALL-02]: When worker modifies tracked files in git working tree within stall_timeout,
+        activity timestamp refreshes and zero false-positive [STALL_DETECTED] alerts are emitted.
+        """
+        import io
+        from unittest.mock import patch
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        # Initialize real git repo in temp_dir
+        subprocess.run(["git", "init"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=self.temp_dir, capture_output=True, check=True)
+        src_file = self.test_dir / "seam_worker.py"
+        src_file.write_text("# initial production seam\n", encoding="utf-8")
+        subprocess.run(["git", "add", "seam_worker.py"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=self.temp_dir, capture_output=True, check=True)
+
+        out_stream = io.StringIO()
+        alert_counts: dict[str, int] = {}
+        fake_times = [1000.0, 1000.0, 1200.0, 1350.0]
+
+        def fake_time() -> float:
+            if fake_times:
+                return fake_times.pop(0)
+            return 1351.0
+
+        def fake_sleep(_sec: float) -> None:
+            if src_file.read_text(encoding="utf-8") == "# initial production seam\n":
+                # Worker modifies source file
+                src_file.write_text("# worker modified production seam\n", encoding="utf-8")
+            else:
+                sig_file = self.feature_dir / ".pending_signal_11.json"
+                sig_file.write_text(json.dumps({"ticketId": "11", "commitSha": "f00ba42"}), encoding="utf-8")
+
+        with patch("time.time", side_effect=fake_time), patch("time.sleep", side_effect=fake_sleep):
+            code, msg = watch_for_signals(
+                root_dir=self.test_dir,
+                feature_dir=self.feature_dir,
+                timeout=3600,
+                poll_interval=2.0,
+                stall_timeout=300,
+                stream=out_stream,
+                stall_alert_counts=alert_counts,
+            )
+
+        self.assertEqual(code, 0)
+        self.assertIn("Ticket 11 completed", msg)
+        self.assertNotIn("[STALL_DETECTED]", msg)
+        self.assertEqual(alert_counts.get("11", 0), 0)
+
+    def test_auto_fork_background_watcher_accepts_and_forwards_stall_timeout(self) -> None:
+        """
+        Validates auto_fork_background_watcher accepts stall_timeout and forwards
+        --stall-timeout to the spawned watcher process when different from 300.
+        """
+        from scripts.internal.implement_spawn import auto_fork_background_watcher
+
+        # Call with custom stall_timeout
+        res = auto_fork_background_watcher(
+            root_dir=self.test_dir,
+            feature_dir=self.feature_dir,
+            timeout=1800,
+            stall_timeout=450,
+        )
+        self.assertTrue(res.success)
+        self.assertIsNotNone(res.pid)
+        # Check command spawned in proc
+        from scripts.internal.implement_spawn import _ACTIVE_DETACHED_PROCS
+        proc = _ACTIVE_DETACHED_PROCS[-1]
+        cmd_args = proc.args if isinstance(proc.args, list) else []
+        self.assertIn("--stall-timeout", cmd_args)
+        self.assertIn("450", cmd_args)
+        self.assertIn("--timeout", cmd_args)
+        self.assertIn("1800", cmd_args)
+
+
+
 
 if __name__ == "__main__":
     unittest.main()
