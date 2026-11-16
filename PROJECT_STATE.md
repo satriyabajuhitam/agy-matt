@@ -1115,6 +1115,24 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - [x] [**`14-worker-tab-frontier-draining-rejection-and-final-ticket-boundary.md`**](./.scratch/swarm-main-flow-optimization/issues/14-worker-tab-frontier-draining-rejection-and-final-ticket-boundary.md) *(Resolved in `38601da`)*: Enforce Worker-Tab Frontier Draining Rejection and Final DAG Ticket Resolution Boundary (`[ERR-TERM-01]`, `[EDGE-TERM-01]`).
 - [x] [**`15-prevent-test-suite-mutating-live-scratch-frontier.md`**](./.scratch/swarm-main-flow-optimization/issues/15-prevent-test-suite-mutating-live-scratch-frontier.md) *(Resolved in `d9c5bab`)*: Prevent Test Suite from Mutating Live .scratch Frontier and Claim State (`[TEST-ISO-02]`, `[ERR-TEST-ISO-02]`).
 
+---
+
+## Track 60: Spec Delta: Global GitHub Install Safety, No-Project Gate Bypass, and Fresh-Clone Integrity (In Progress)
+
+- **Living Spec**: [`.scratch/global-github-install-safety/spec.md`](./.scratch/global-github-install-safety/spec.md)
+- **Task Graph**: [`.scratch/global-github-install-safety/task-graph.md`](./.scratch/global-github-install-safety/task-graph.md) (7/7 Tickets Resolved — 100% DAG Milestone Reached! 🎉)
+- **Feature Branch**: `feat/global-github-install-safety`
+
+### Implementation Progress (7 / 7 Tickets Resolved — 100% DAG Milestone Reached! 🎉)
+- [x] [**`01-no-project-gate-bypass-and-empty-workspacepaths-guard.md`**](./.scratch/global-github-install-safety/issues/01-no-project-gate-bypass-and-empty-workspacepaths-guard.md) *(Resolved in `a379aab`)*: No-Project Gate Bypass and Empty workspacePaths Guard (`[HOOK-BYPASS-01]`, `[ERR-HOOK-01]`).
+- [x] [**`02-universal-ephemeral-gitignored-link-exemption.md`**](./.scratch/global-github-install-safety/issues/02-universal-ephemeral-gitignored-link-exemption.md) *(Resolved in `8144811`)*: Universal Ephemeral Gitignored Link Exemption in LinkIntegrityValidator (`[LINK-EXEMPT-01]`, `[EDGE-LINK-01]`).
+- [x] [**`03-plugin-self-target-guard-and-dev-workspace-preservation.md`**](./.scratch/global-github-install-safety/issues/03-plugin-self-target-guard-and-dev-workspace-preservation.md) *(Resolved in `e165091`)*: Plugin Self-Target Guard and Active Dev Workspace Preservation (`[GUARD-TARGET-01]`, `[EDGE-DEV-01]`).
+- [x] [**`04-link-traversal-rejection-and-cleanup-idempotency.md`**](./.scratch/global-github-install-safety/issues/04-link-traversal-rejection-and-cleanup-idempotency.md) *(Resolved in `1893376`)*: Link Traversal Rejection and Partial Cleanup Idempotency (`[ERR-LINK-TRAVERSAL-01]`, `[CLEANUP-IDEMP-01]`).
+- [x] [**`05-idempotent-disarm-and-cli-alignment.md`**](./.scratch/global-github-install-safety/issues/05-idempotent-disarm-and-cli-alignment.md) *(Resolved in `53ebf5e`)*: Idempotent Disarm, CLI Subdirectory Alignment, and --handle-stop Guard (`[HOOK-STOP-01]`, `[CLI-ALIGN-01]`).
+- [x] [**`06-dual-scope-global-clone-and-project-gating.md`**](./.scratch/global-github-install-safety/issues/06-dual-scope-global-clone-and-project-gating.md) *(Resolved in `e9571b9`)*: Dual-Scope Global Clone Integrity and Project Gating Verification (`[TEST-GLOBAL-CLONE-01]`, `[ERR-GLOBAL-FAIL-01]`).
+- [x] [**`07-dual-scope-boundary-and-symlink-coexistence.md`**](./.scratch/global-github-install-safety/issues/07-dual-scope-boundary-and-symlink-coexistence.md) *(Resolved in `8d756a7`)*: Dual-Scope Boundary Failures and Symlinked Global Coexistence (`[ERR-DUAL-01]`, `[EDGE-DUAL-01]`).
+
+
 
 
 
