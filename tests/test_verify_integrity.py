@@ -4262,6 +4262,126 @@ class TestEphemeralGitignoredLinkExemption(unittest.TestCase):
                 self.assertEqual(scanned, 3)
 
 
+class TestLinkTraversalAndCleanupIdempotency(unittest.TestCase):
+    """
+    [ERR-LINK-TRAVERSAL-01] & [EDGE-LINK-IDEMP-01]:
+    Harden LinkIntegrityValidator against path-traversal escapes, nested subdirectory
+    .scratch/.agents references, sibling-prefix file:// URIs, and permission-revoked markdown files,
+    while guaranteeing idempotent exemption during partial .scratch/ cleanup and preserving
+    existing template placeholder exemptions.
+    """
+
+    def setUp(self) -> None:
+        if LinkIntegrityValidator is None:
+            self.fail("LinkIntegrityValidator could not be imported (RED phase)")
+        self.validator = LinkIntegrityValidator()
+
+    def test_err_link_traversal_01_root_escape_and_subdirectory_rejection(self) -> None:
+        """[ERR-LINK-TRAVERSAL-01] Traversal escapes, nested subdir .scratch, sibling URIs, and unreadable files rejected."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir).resolve()
+            repo_root = tmp_path / "repo"
+            repo_root.mkdir()
+
+            # Ensure an out-of-root .scratch file actually exists on disk to verify
+            # that out-of-root targets fail even when the file exists
+            outside_scratch = tmp_path / ".scratch"
+            outside_scratch.mkdir()
+            outside_file = outside_scratch / "outside.md"
+            outside_file.write_text("# Outside\n", encoding="utf-8")
+
+            doc = repo_root / "README.md"
+            doc.write_text(
+                "# Security Test\n\n"
+                f"- Traversal 1: [Escape 1](../../.scratch/outside.md)\n"
+                "- Traversal 2: [Escape 2](../../.scratch/../../etc/passwd)\n"
+                f"- Traversal 3: [Escape 3](file://{outside_file})\n"
+                "- Traversal 4: [Escape 4](file://<root_dir>/.scratch/../../etc/passwd)\n"
+                "- Subdir scratch: [Nested docs](docs/.scratch/missing.md)\n"
+                "- Subdir agents: [Nested skills](skills/my-skill/.agents/missing.md)\n"
+                "- Sibling URI: [Sibling](file:///srv/agy-workspaces/booster/agy-matt-evil/.scratch/x.md)\n",
+                encoding="utf-8",
+            )
+
+            link_count, errors = self.validator.validate_file(doc, repo_root)
+            self.assertEqual(link_count, 7)
+            self.assertEqual(
+                len(errors),
+                7,
+                f"Expected 7 BROKEN_INTERNAL_LINK errors for invalid traversals, got {len(errors)}: {[e.message for e in errors]}",
+            )
+            for err in errors:
+                self.assertEqual(err.category, "BROKEN_INTERNAL_LINK")
+                self.assertEqual(err.error_code, "BROKEN_INTERNAL_LINK")
+
+            # Test unreadable markdown file error handling with chmod 000
+            unreadable = repo_root / "unreadable.md"
+            unreadable.write_text("# Private\n", encoding="utf-8")
+            unreadable.chmod(0o000)
+            try:
+                count, read_errors = self.validator.validate_file(unreadable, repo_root)
+                self.assertEqual(count, 0)
+                self.assertEqual(len(read_errors), 1)
+                self.assertEqual(read_errors[0].category, "FILE_READ_ERROR")
+                self.assertEqual(read_errors[0].error_code, "FILE_READ_ERROR")
+                self.assertEqual(read_errors[0].line, 0)
+                self.assertEqual(read_errors[0].line_number, 0)
+                self.assertIn("Could not read markdown file", read_errors[0].message)
+            finally:
+                unreadable.chmod(0o644)
+
+    def test_edge_link_idemp_01_idempotent_cleanup_and_template_placeholders(self) -> None:
+        """[EDGE-LINK-IDEMP-01] Partial .scratch exists while historical targets deleted; template placeholders preserved across iterations."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_root = Path(tmpdir).resolve()
+
+            # Active feature exists in .scratch
+            active_scratch = repo_root / ".scratch" / "active-feature"
+            active_scratch.mkdir(parents=True)
+            (active_scratch / "spec.md").write_text("# Active Spec\n", encoding="utf-8")
+
+            # Historical feature in .scratch was deleted (does not exist)
+            self.assertFalse((repo_root / ".scratch" / "archived-feature" / "spec.md").exists())
+
+            # PROJECT_STATE.md references both active and historical targets
+            project_state = repo_root / "PROJECT_STATE.md"
+            project_state.write_text(
+                "# Progress\n\n"
+                "- [Active Spec](./.scratch/active-feature/spec.md)\n"
+                "- [Historical Spec](./.scratch/archived-feature/spec.md)\n",
+                encoding="utf-8",
+            )
+
+            # Template files with placeholder syntax in templates/ and skills/*/resources/
+            templates_dir = repo_root / "templates"
+            templates_dir.mkdir(parents=True)
+            (templates_dir / "ticket-template.md").write_text(
+                "# Ticket Template\n\n"
+                "- Context: [.scratch/<feature-slug>/spec.md](.scratch/<feature-slug>/spec.md)\n"
+                "- Issues: [Issue 1](./issues/01-core.md)\n",
+                encoding="utf-8",
+            )
+
+            skills_res_dir = repo_root / "skills" / "implement" / "resources"
+            skills_res_dir.mkdir(parents=True)
+            (skills_res_dir / "resource-template.md").write_text(
+                "# Resource\n\n"
+                "- [Ticket](issues/<slug>.md)\n"
+                "- [Relative Scratch](./.scratch/<slug>/spec.md)\n",
+                encoding="utf-8",
+            )
+
+            # Validate multiple times to verify idempotency across cleanups
+            for iteration in range(3):
+                scanned, link_count, errors = self.validator.validate_all(repo_root)
+                self.assertEqual(
+                    errors,
+                    [],
+                    f"Iteration {iteration}: Expected 0 errors, got: {[e.message for e in errors]}",
+                )
+                self.assertEqual(scanned, 3)
+
+
 if __name__ == "__main__":
     filtered_args = []
     for arg in sys.argv:

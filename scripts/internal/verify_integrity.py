@@ -114,6 +114,29 @@ class ValidationError:
     message: str
     line: int | None = None
 
+    def __init__(
+        self,
+        file_path: Path,
+        category: str = "",
+        message: str = "",
+        line: int | None = None,
+        *,
+        error_code: str | None = None,
+        line_number: int | None = None,
+    ) -> None:
+        self.file_path = file_path
+        self.category = error_code if error_code is not None else category
+        self.message = message
+        self.line = line_number if line_number is not None else line
+
+    @property
+    def error_code(self) -> str:
+        return self.category
+
+    @property
+    def line_number(self) -> int | None:
+        return self.line
+
     def format(self, repo_root: Path | None = None) -> str:
         display_path = self.file_path
         if repo_root:
@@ -13619,8 +13642,24 @@ class LinkIntegrityValidator:
         errors: list[ValidationError] = []
         try:
             content = file_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return 0, [
+                ValidationError(
+                    file_path=file_path,
+                    category="FILE_READ_ERROR",
+                    message=f"Could not read markdown file: {exc}",
+                    line=0,
+                )
+            ]
         except Exception as exc:
-            return 0, [ValidationError(file_path, "FILE_READ_ERROR", f"Could not read markdown file: {exc}")]
+            return 0, [
+                ValidationError(
+                    file_path=file_path,
+                    category="FILE_READ_ERROR",
+                    message=f"Could not read markdown file: {exc}",
+                    line=0,
+                )
+            ]
 
         lines = content.splitlines()
         in_fence = False
@@ -13661,6 +13700,7 @@ class LinkIntegrityValidator:
                 canonical_prefix_str = CANONICAL_REPO_PREFIX.rstrip("/")
 
                 is_workspace_target = False
+                is_sibling_prefix = False
 
                 if url_part.startswith("file://"):
                     raw_path = unquote(url_part[7:])
@@ -13678,6 +13718,12 @@ class LinkIntegrityValidator:
                         rel = raw_path[len(canonical_prefix_str):].lstrip("/")
                         target_path = (resolved_root_path / rel).resolve()
                     else:
+                        # Detect sibling-prefix: starts with prefix without slash boundary
+                        if (
+                            (raw_path.startswith(resolved_root_str) and not (raw_path == resolved_root_str or raw_path.startswith(resolved_root_str + "/")))
+                            or (raw_path.startswith(canonical_prefix_str) and not (raw_path == canonical_prefix_str or raw_path.startswith(canonical_prefix_str + "/")))
+                        ):
+                            is_sibling_prefix = True
                         p = Path(raw_path)
                         if not p.is_absolute():
                             is_workspace_target = True
@@ -13698,8 +13744,11 @@ class LinkIntegrityValidator:
                 except ValueError:
                     is_confined = False
 
-                # Traversal escape check: workspace targets must never resolve outside root_dir
-                if is_workspace_target and not is_confined:
+                # Traversal escape and sibling URI rejection:
+                # 1. Sibling-prefix URIs are strictly rejected
+                # 2. Workspace targets (relative links, file://<root_dir>, canonical prefix) must never resolve outside root_dir
+                # 3. Ephemeral gitignored references outside root_dir must never be accepted
+                if is_sibling_prefix or (is_workspace_target and not is_confined) or (not is_confined and any(part in EPHEMERAL_GITIGNORED_DIRS for part in target_path.parts)):
                     errors.append(
                         ValidationError(
                             file_path,
@@ -13725,6 +13774,7 @@ class LinkIntegrityValidator:
                         url_part.startswith("./issues/")
                         or url_part.startswith("issues/")
                         or url_part.startswith(".scratch/")
+                        or url_part.startswith("./.scratch/")
                         or "<slug>" in url_part
                         or "<feature-slug>" in url_part
                     ):
