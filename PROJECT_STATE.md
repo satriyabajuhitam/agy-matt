@@ -1083,16 +1083,20 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 
 ---
 
-## Track 59: Spec Delta — Decommissioning implement-spec & Native Swarm Main Flow Optimizations (In Progress 🟡)
+## Track 59: Spec Delta — Decommissioning implement-spec & Native Swarm Main Flow Optimizations (Completed 🎉)
 
 - **Living Spec**: [`.scratch/swarm-main-flow-optimization/spec.md`](./.scratch/swarm-main-flow-optimization/spec.md)
-- **Task Graph**: [`.scratch/swarm-main-flow-optimization/task-graph.md`](./.scratch/swarm-main-flow-optimization/task-graph.md) (In Progress 🟡)
+- **Task Graph**: [`.scratch/swarm-main-flow-optimization/task-graph.md`](./.scratch/swarm-main-flow-optimization/task-graph.md) (Completed ✅ — 15/15 Tickets Resolved)
 - **Feature Branch**: `feat/swarm-main-flow-optimization`
 - **Evaluation Status**:
   - Phase 5: Two-Axis Code Review ✅ PASS (`843daf3`)
   - Phase 6: Semantic Security Audit ✅ PASS (0 Critical, 0 High; 2 Medium advisory, 2 Low advisory)
   - Phase 7: Pull Request & Sync ✅ Published ([PR #57](https://github.com/satriyabajuhitam/agy-matt/pull/57))
-  - Phase 8: Retrospective ⬜ Pending
+  - Phase 8: Retrospective ✅ Completed ([session-retro.md](file:///home/agyuser/.gemini/antigravity/brain/50290bf6-0a5c-4615-8b00-1c494aa84f58/session-retro.md) / `2fa4ac3`)
+    - Approved candidate improvements C1, C2, and C3 implemented & verified:
+      - **C1**: Added `validate_test_workspace_isolation` in `scripts/internal/verify_integrity.py` (`[TEST-ISO-02]`, `[ERR-TEST-ISO-02]`) to statically ban mutating entrypoints with live `REPO_ROOT` across test suites.
+      - **C2**: Codified Command Center and subagent first-attempt `BypassSandbox: true` mandate on Linux hosts in `rules/gemini-behavior-guardrails.md` (`[SANDBOX-RULE-01]`).
+      - **C3**: Added CLI argument symmetry in `scripts/resolve-ticket.sh` and `scripts/internal/resolve_ticket.py` allowing `--reconcile <dir>` to automatically map directory paths to `--tracker-dir`.
 
 ### Implementation Progress (15 / 15 Tickets Resolved — 100% DAG Milestone Reached! 🎉)
 - [x] [**`01-prune-implement-spec-and-restore-25-skill-suite.md`**](./.scratch/swarm-main-flow-optimization/issues/01-prune-implement-spec-and-restore-25-skill-suite.md) *(Resolved in `5ff0acb`)*: Decommission implement-spec Skill, Sub-Trigger A1, and Restore Canonical 25-Skill Suite (`[PRUNE-01]`, `[RESTORE-01]`).
