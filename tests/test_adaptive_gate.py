@@ -1411,11 +1411,11 @@ class TestNoProjectGateBypass(unittest.TestCase):
     - [ERR-GATE-BOUNDARY-01]: Malformed JSON stdin, invalid workspacePaths schema, and non-existent/inaccessible target path handling.
     """
 
-    def setUp(self):
+    def setUp(self) -> None:
         if resolve_target_repo is None or run_adaptive_gate is None:
             self.fail("resolve_target_repo or run_adaptive_gate could not be imported")
 
-    def test_gate_noproj_omitted_workspace_paths_disarms(self):
+    def test_gate_noproj_omitted_workspace_paths_disarms(self) -> None:
         """[GATE-NOPROJ-01] Omitted workspacePaths returns None and disarms to {}."""
         payload = {"terminationReason": "NO_TOOL_CALL"}
         target = resolve_target_repo(None, payload)
@@ -1424,7 +1424,7 @@ class TestNoProjectGateBypass(unittest.TestCase):
         res = run_adaptive_gate(None, json.dumps(payload))
         self.assertEqual(res, {}, "run_adaptive_gate must disarm to {} when workspacePaths is omitted")
 
-    def test_gate_noproj_empty_workspace_paths_disarms(self):
+    def test_gate_noproj_empty_workspace_paths_disarms(self) -> None:
         """[GATE-NOPROJ-01] Empty workspacePaths [] returns None and disarms to {}."""
         payload = {"terminationReason": "NO_TOOL_CALL", "workspacePaths": []}
         target = resolve_target_repo(None, payload)
@@ -1433,7 +1433,7 @@ class TestNoProjectGateBypass(unittest.TestCase):
         res = run_adaptive_gate(None, json.dumps(payload))
         self.assertEqual(res, {}, "run_adaptive_gate must disarm to {} when workspacePaths is empty list")
 
-    def test_gate_noproj_blank_or_whitespace_workspace_paths_disarms(self):
+    def test_gate_noproj_blank_or_whitespace_workspace_paths_disarms(self) -> None:
         """[GATE-NOPROJ-01] Blank or whitespace workspacePaths returns None and disarms to {}."""
         for blank_path in ["", "   ", "\t\n  "]:
             payload = {"terminationReason": "NO_TOOL_CALL", "workspacePaths": [blank_path]}
@@ -1443,7 +1443,7 @@ class TestNoProjectGateBypass(unittest.TestCase):
             res = run_adaptive_gate(None, json.dumps(payload))
             self.assertEqual(res, {}, f"run_adaptive_gate must disarm to {{}} for blank path {blank_path!r}")
 
-    def test_err_boundary_non_list_workspace_paths_schema(self):
+    def test_err_boundary_non_list_workspace_paths_schema(self) -> None:
         """[ERR-GATE-BOUNDARY-01] Non-list workspacePaths schema fails safe to None and {}."""
         non_list_values = [
             "/tmp/foo",
@@ -1461,7 +1461,7 @@ class TestNoProjectGateBypass(unittest.TestCase):
             res = run_adaptive_gate(None, json.dumps(payload))
             self.assertEqual(res, {}, f"run_adaptive_gate must disarm to {{}} for non-list schema {val!r}")
 
-    def test_err_boundary_non_string_elements_no_coercion(self):
+    def test_err_boundary_non_string_elements_no_coercion(self) -> None:
         """[ERR-GATE-BOUNDARY-01] Non-string elements in workspacePaths must not be coerced via str()."""
         non_string_elements = [
             [None],
@@ -1479,7 +1479,7 @@ class TestNoProjectGateBypass(unittest.TestCase):
             res = run_adaptive_gate(None, json.dumps(payload))
             self.assertEqual(res, {}, f"Non-string element {elem_list!r} must disarm to {{}}")
 
-    def test_err_boundary_malformed_json_fails_safe(self):
+    def test_err_boundary_malformed_json_fails_safe(self) -> None:
         """[ERR-GATE-BOUNDARY-01] Malformed JSON fails safe without raising unhandled exceptions."""
         malformed_inputs = [
             "",
@@ -1494,7 +1494,7 @@ class TestNoProjectGateBypass(unittest.TestCase):
             res = run_adaptive_gate(None, bad_input)
             self.assertEqual(res, {}, f"Malformed input {bad_input!r} must fail safe to {{}}")
 
-    def test_err_boundary_non_existent_target_path(self):
+    def test_err_boundary_non_existent_target_path(self) -> None:
         """[ERR-GATE-BOUNDARY-01] Non-existent target directory fails safe to None and {}."""
         payload = {
             "terminationReason": "NO_TOOL_CALL",
@@ -1506,7 +1506,7 @@ class TestNoProjectGateBypass(unittest.TestCase):
         res = run_adaptive_gate(None, json.dumps(payload))
         self.assertEqual(res, {}, "Non-existent path must disarm to {}")
 
-    def test_err_boundary_regular_file_target(self):
+    def test_err_boundary_regular_file_target(self) -> None:
         """[ERR-GATE-BOUNDARY-01] Target pointing to regular file fails safe to None and {}."""
         with tempfile.TemporaryDirectory() as tmpdir:
             file_path = Path(tmpdir) / "regular_file.txt"
@@ -1522,7 +1522,7 @@ class TestNoProjectGateBypass(unittest.TestCase):
             res = run_adaptive_gate(None, json.dumps(payload))
             self.assertEqual(res, {}, "Regular file target must disarm to {}")
 
-    def test_err_boundary_dangling_symlink_target(self):
+    def test_err_boundary_dangling_symlink_target(self) -> None:
         """[ERR-GATE-BOUNDARY-01] Target pointing to dangling symlink fails safe to None and {}."""
         with tempfile.TemporaryDirectory() as tmpdir:
             dangling = Path(tmpdir) / "dangling_link"
@@ -1538,7 +1538,7 @@ class TestNoProjectGateBypass(unittest.TestCase):
             res = run_adaptive_gate(None, json.dumps(payload))
             self.assertEqual(res, {}, "Dangling symlink target must disarm to {}")
 
-    def test_err_boundary_permission_revoked_directory(self):
+    def test_err_boundary_permission_revoked_directory(self) -> None:
         """[ERR-GATE-BOUNDARY-01] Target pointing to permission-revoked (chmod 000) dir fails safe."""
         with tempfile.TemporaryDirectory() as tmpdir:
             unreadable = Path(tmpdir) / "unreadable_dir"
@@ -1557,7 +1557,7 @@ class TestNoProjectGateBypass(unittest.TestCase):
             finally:
                 os.chmod(unreadable, 0o755)
 
-    def test_valid_project_workspace_preserved(self):
+    def test_valid_project_workspace_preserved(self) -> None:
         """Active project workspace in workspacePaths resolves to directory without disarming."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir).resolve()
@@ -1568,7 +1568,7 @@ class TestNoProjectGateBypass(unittest.TestCase):
             target = resolve_target_repo(None, payload)
             self.assertEqual(target, tmppath, "Valid workspace directory must resolve to target path")
 
-    def test_explicit_root_cli_preserved(self):
+    def test_explicit_root_cli_preserved(self) -> None:
         """Explicit repo_dir (--root) argument is preserved regardless of payload."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir).resolve()
@@ -1583,11 +1583,11 @@ class TestPluginSelfTargetGuard(unittest.TestCase):
     - [GATE-DEV-01]: Active source repository development, real project workspaces, and explicit --root CLI invocations execute Tier 1-4 normally.
     """
 
-    def setUp(self):
+    def setUp(self) -> None:
         if resolve_target_repo is None or run_adaptive_gate is None:
             self.fail("resolve_target_repo or run_adaptive_gate could not be imported")
 
-    def test_gate_self_global_plugin_physical_dir_disarms(self):
+    def test_gate_self_global_plugin_physical_dir_disarms(self) -> None:
         """[GATE-SELF-01] Target in ~/.gemini/config/plugins/agy-matt disarms to None and {}."""
         with tempfile.TemporaryDirectory() as tmpdir:
             plugin_dir = Path(tmpdir) / ".gemini" / "config" / "plugins" / "agy-matt"
@@ -1602,7 +1602,7 @@ class TestPluginSelfTargetGuard(unittest.TestCase):
             res = run_adaptive_gate(None, json.dumps(payload))
             self.assertEqual(res, {}, "Global installed plugin directory must disarm to {}")
 
-    def test_gate_self_project_plugin_physical_dir_disarms(self):
+    def test_gate_self_project_plugin_physical_dir_disarms(self) -> None:
         """[GATE-SELF-01] Target in <project>/.agents/plugins/agy-matt disarms to None and {}."""
         with tempfile.TemporaryDirectory() as tmpdir:
             plugin_dir = Path(tmpdir) / "consumer-repo" / ".agents" / "plugins" / "agy-matt"
@@ -1617,7 +1617,7 @@ class TestPluginSelfTargetGuard(unittest.TestCase):
             res = run_adaptive_gate(None, json.dumps(payload))
             self.assertEqual(res, {}, "Project-level installed plugin directory must disarm to {}")
 
-    def test_gate_self_symlink_inside_plugin_root_pointing_to_source_checkout_disarms(self):
+    def test_gate_self_symlink_inside_plugin_root_pointing_to_source_checkout_disarms(self) -> None:
         """[GATE-SELF-01] Symlink inside plugin install root pointing to external source checkout disarms."""
         with tempfile.TemporaryDirectory() as tmpdir:
             source_checkout = Path(tmpdir) / "source-checkout"
@@ -1644,7 +1644,7 @@ class TestPluginSelfTargetGuard(unittest.TestCase):
                 "Symlink whose normalized path is inside plugin install root must disarm to {}",
             )
 
-    def test_gate_self_external_symlink_pointing_to_plugin_root_disarms(self):
+    def test_gate_self_external_symlink_pointing_to_plugin_root_disarms(self) -> None:
         """[GATE-SELF-01] External symlink pointing into plugin install root disarms."""
         with tempfile.TemporaryDirectory() as tmpdir:
             real_plugin = Path(tmpdir) / ".gemini" / "config" / "plugins" / "agy-matt"
@@ -1669,7 +1669,7 @@ class TestPluginSelfTargetGuard(unittest.TestCase):
                 "External symlink resolving to plugin install root must disarm to {}",
             )
 
-    def test_gate_self_repo_root_inside_plugin_dir_disarms(self):
+    def test_gate_self_repo_root_inside_plugin_dir_disarms(self) -> None:
         """[GATE-SELF-01] Matching REPO_ROOT when REPO_ROOT resides in plugin install root disarms."""
         from scripts.internal import adaptive_gate as ag_mod
 
@@ -1701,7 +1701,7 @@ class TestPluginSelfTargetGuard(unittest.TestCase):
             finally:
                 ag_mod.REPO_ROOT = original_repo_root
 
-    def test_gate_self_check_unsignaled_ticket_commits_disarms(self):
+    def test_gate_self_check_unsignaled_ticket_commits_disarms(self) -> None:
         """[GATE-SELF-01] check_unsignaled_ticket_commits disarms cleanly when target is plugin directory."""
         if check_unsignaled_ticket_commits is None:
             self.skipTest("check_unsignaled_ticket_commits is unavailable")
@@ -1719,7 +1719,7 @@ class TestPluginSelfTargetGuard(unittest.TestCase):
                 {"healed": False, "disarmed": True, "reason": "No target repository resolved"},
             )
 
-    def test_gate_dev_active_source_checkout_outside_plugin_root_preserved(self):
+    def test_gate_dev_active_source_checkout_outside_plugin_root_preserved(self) -> None:
         """[GATE-DEV-01] Active agy-matt source repository outside plugin roots is preserved and not disarmed."""
         with tempfile.TemporaryDirectory() as tmpdir:
             dev_root = Path(tmpdir) / "agy-matt-source"
@@ -1731,7 +1731,7 @@ class TestPluginSelfTargetGuard(unittest.TestCase):
             target = resolve_target_repo(None, payload)
             self.assertEqual(target, dev_root.resolve(), "Active dev source checkout must not resolve to None")
 
-    def test_gate_dev_consumer_project_workspace_preserved(self):
+    def test_gate_dev_consumer_project_workspace_preserved(self) -> None:
         """[GATE-DEV-01] Consumer project workspace with plugin inside .agents/plugins is preserved."""
         with tempfile.TemporaryDirectory() as tmpdir:
             project_dir = Path(tmpdir) / "consumer-app"
@@ -1749,7 +1749,7 @@ class TestPluginSelfTargetGuard(unittest.TestCase):
                 "Consumer project root must resolve to project path, not None",
             )
 
-    def test_gate_dev_explicit_root_cli_preserved(self):
+    def test_gate_dev_explicit_root_cli_preserved(self) -> None:
         """[GATE-DEV-01] Explicit repo_dir (--root) override is preserved even if in plugin root."""
         with tempfile.TemporaryDirectory() as tmpdir:
             plugin_dir = Path(tmpdir) / ".gemini" / "config" / "plugins" / "agy-matt"
@@ -1776,7 +1776,7 @@ class TestIdempotentDisarmAndCliAlignment(unittest.TestCase):
     - CLI --handle-stop with --root preserves explicit repository resolution.
     """
 
-    def test_edge_gate_idemp_repeated_hook_runs_empty_workspace_paths(self):
+    def test_edge_gate_idemp_repeated_hook_runs_empty_workspace_paths(self) -> None:
         """[EDGE-GATE-IDEMP-01] Repeated hook invocations with empty workspacePaths return {} with zero mutations."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -1788,7 +1788,7 @@ class TestIdempotentDisarmAndCliAlignment(unittest.TestCase):
                 self.assertEqual(list(tmppath.glob(".pending_signal_*.json")), [])
                 self.assertFalse((tmppath / ".scratch").exists())
 
-    def test_edge_gate_idemp_repeated_hook_runs_self_targeted_plugin_dir(self):
+    def test_edge_gate_idemp_repeated_hook_runs_self_targeted_plugin_dir(self) -> None:
         """[EDGE-GATE-IDEMP-01] Repeated hook invocations for installed plugin dir return {} with zero mutations."""
         with tempfile.TemporaryDirectory() as tmpdir:
             plugin_dir = Path(tmpdir) / ".gemini" / "config" / "plugins" / "agy-matt"
@@ -1801,7 +1801,7 @@ class TestIdempotentDisarmAndCliAlignment(unittest.TestCase):
                 self.assertEqual(list(plugin_dir.glob(".pending_signal_*.json")), [])
                 self.assertFalse((plugin_dir / ".scratch").exists())
 
-    def test_edge_gate_idemp_repeated_check_unsignaled_ticket_commits_disarm(self):
+    def test_edge_gate_idemp_repeated_check_unsignaled_ticket_commits_disarm(self) -> None:
         """[EDGE-GATE-IDEMP-01] Repeated check_unsignaled_ticket_commits returns disarmed status with zero mutations."""
         if check_unsignaled_ticket_commits is None:
             self.skipTest("check_unsignaled_ticket_commits unavailable")
@@ -1827,7 +1827,7 @@ class TestIdempotentDisarmAndCliAlignment(unittest.TestCase):
                 self.assertEqual(list(plugin_dir.glob(".pending_signal_*.json")), [])
                 self.assertFalse((plugin_dir / ".scratch").exists())
 
-    def test_edge_gate_idemp_piped_stdin_from_subdirectory_without_root(self):
+    def test_edge_gate_idemp_piped_stdin_from_subdirectory_without_root(self) -> None:
         """[EDGE-GATE-IDEMP-01] Piped stdin from git subdirectory without --root disarms to {} repeatedly with zero mutations."""
         cli_path = REPO_ROOT / "scripts" / "adaptive-gate.sh"
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1860,7 +1860,7 @@ class TestIdempotentDisarmAndCliAlignment(unittest.TestCase):
                 self.assertFalse((tmppath / ".scratch").exists())
                 self.assertFalse((sub_dir / ".scratch").exists())
 
-    def test_edge_gate_idemp_tty_invocation_without_root_disarms(self):
+    def test_edge_gate_idemp_tty_invocation_without_root_disarms(self) -> None:
         """[EDGE-GATE-IDEMP-01] Manual sys.stdin.isatty() CLI invocation without --root disarms to {} with zero mutations."""
         import pty
         gate_script = REPO_ROOT / "scripts" / "internal" / "adaptive_gate.py"
@@ -1888,7 +1888,7 @@ class TestIdempotentDisarmAndCliAlignment(unittest.TestCase):
                 self.assertEqual(list(tmppath.glob(".pending_signal_*.json")), [])
                 self.assertFalse((tmppath / ".scratch").exists())
 
-    def test_edge_gate_idemp_tty_invocation_with_explicit_root_preserves_resolution(self):
+    def test_edge_gate_idemp_tty_invocation_with_explicit_root_preserves_resolution(self) -> None:
         """[EDGE-GATE-IDEMP-01] sys.stdin.isatty() CLI invocation with --root preserves explicit repository resolution."""
         import pty
         gate_script = REPO_ROOT / "scripts" / "internal" / "adaptive_gate.py"
@@ -1924,7 +1924,7 @@ class TestIdempotentDisarmAndCliAlignment(unittest.TestCase):
             self.assertEqual(data.get("decision"), "continue")
             self.assertIn("Verification from root", data.get("reason", ""))
 
-    def test_edge_gate_idemp_handle_stop_without_root_disarms(self):
+    def test_edge_gate_idemp_handle_stop_without_root_disarms(self) -> None:
         """[EDGE-GATE-IDEMP-01] adaptive_gate.py --handle-stop without --root disarms with zero mutations."""
         import pty
         gate_script = REPO_ROOT / "scripts" / "internal" / "adaptive_gate.py"
@@ -1972,7 +1972,7 @@ class TestIdempotentDisarmAndCliAlignment(unittest.TestCase):
             self.assertEqual(list(tmppath.glob(".pending_signal_*.json")), [])
             self.assertFalse((tmppath / ".scratch").exists())
 
-    def test_edge_gate_idemp_handle_stop_with_explicit_root_preserves_resolution(self):
+    def test_edge_gate_idemp_handle_stop_with_explicit_root_preserves_resolution(self) -> None:
         """[EDGE-GATE-IDEMP-01] adaptive_gate.py --handle-stop --root <path> preserves explicit repository resolution."""
         gate_script = REPO_ROOT / "scripts" / "internal" / "adaptive_gate.py"
 
@@ -2008,7 +2008,7 @@ class TestIdempotentDisarmAndCliAlignment(unittest.TestCase):
             self.assertEqual(data.get("ticket_id"), "01")
             self.assertFalse(data.get("disarmed", False))
 
-    def test_edge_gate_idemp_handle_stop_with_piped_workspace_paths_preserves_resolution(self):
+    def test_edge_gate_idemp_handle_stop_with_piped_workspace_paths_preserves_resolution(self) -> None:
         """[EDGE-GATE-IDEMP-01] adaptive_gate.py --handle-stop with piped workspacePaths preserves repo resolution."""
         gate_script = REPO_ROOT / "scripts" / "internal" / "adaptive_gate.py"
 

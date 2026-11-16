@@ -161,11 +161,9 @@ def is_installed_plugin_dir(path: Path) -> bool:
     """
     parts = path.parts
     n = len(parts)
-    # Check */.gemini/config/plugins/*
     for i in range(n - 3):
         if parts[i] == ".gemini" and parts[i + 1] == "config" and parts[i + 2] == "plugins":
             return True
-    # Check */.agents/plugins/*
     for i in range(n - 2):
         if parts[i] == ".agents" and parts[i + 1] == "plugins":
             return True

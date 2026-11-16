@@ -13558,6 +13558,11 @@ def load_task_graph_template(
 
 
 
+def _matches_path_prefix(raw_path: str, prefix: str) -> bool:
+    """Return True if raw_path equals prefix or resides directly beneath it on a slash boundary."""
+    return raw_path == prefix or raw_path.startswith(prefix + "/")
+
+
 class LinkIntegrityValidator:
     """
     Validates offline internal Markdown links and anchors across the plugin.
@@ -13704,15 +13709,15 @@ class LinkIntegrityValidator:
 
                 if url_part.startswith("file://"):
                     raw_path = unquote(url_part[7:])
-                    if raw_path == resolved_root_str or raw_path.startswith(resolved_root_str + "/"):
+                    if _matches_path_prefix(raw_path, resolved_root_str):
                         is_workspace_target = True
                         rel = raw_path[len(resolved_root_str):].lstrip("/")
                         target_path = (resolved_root_path / rel).resolve()
-                    elif raw_path == "<root_dir>" or raw_path.startswith("<root_dir>/"):
+                    elif _matches_path_prefix(raw_path, "<root_dir>"):
                         is_workspace_target = True
                         rel = raw_path[len("<root_dir>"):].lstrip("/")
                         target_path = (resolved_root_path / rel).resolve()
-                    elif raw_path == canonical_prefix_str or raw_path.startswith(canonical_prefix_str + "/"):
+                    elif _matches_path_prefix(raw_path, canonical_prefix_str):
                         # Dynamic fallback for cross-environment portability
                         is_workspace_target = True
                         rel = raw_path[len(canonical_prefix_str):].lstrip("/")
@@ -13720,8 +13725,8 @@ class LinkIntegrityValidator:
                     else:
                         # Detect sibling-prefix: starts with prefix without slash boundary
                         if (
-                            (raw_path.startswith(resolved_root_str) and not (raw_path == resolved_root_str or raw_path.startswith(resolved_root_str + "/")))
-                            or (raw_path.startswith(canonical_prefix_str) and not (raw_path == canonical_prefix_str or raw_path.startswith(canonical_prefix_str + "/")))
+                            (raw_path.startswith(resolved_root_str) and not _matches_path_prefix(raw_path, resolved_root_str))
+                            or (raw_path.startswith(canonical_prefix_str) and not _matches_path_prefix(raw_path, canonical_prefix_str))
                         ):
                             is_sibling_prefix = True
                         p = Path(raw_path)
@@ -13737,7 +13742,6 @@ class LinkIntegrityValidator:
                     is_workspace_target = True
                     target_path = (file_path.parent / unquote(url_part)).resolve()
 
-                # Verify target is strictly confined within root_dir
                 try:
                     rel_to_root = target_path.relative_to(resolved_root_path)
                     is_confined = True
