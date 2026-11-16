@@ -24,6 +24,7 @@ try:
         load_constraints,
         parse_constraints,
         parse_hook_input,
+        resolve_target_repo,
         resolve_verification_runner,
         run_adaptive_gate,
         should_bypass,
@@ -36,6 +37,7 @@ except ImportError:
     load_constraints = None
     parse_constraints = None
     parse_hook_input = None
+    resolve_target_repo = None
     resolve_verification_runner = None
 try:
     from scripts.internal.execution_state import (
@@ -563,6 +565,7 @@ class TestAdaptiveGateCLI(unittest.TestCase):
             sub_dir = tmppath / "packages" / "submodule"
             sub_dir.mkdir(parents=True)
 
+            # Without --root or workspacePaths, piped stdin must disarm to {}
             proc = subprocess.run(
                 [str(cli_path)],
                 input='{"terminationReason": "NO_TOOL_CALL"}',
@@ -571,7 +574,18 @@ class TestAdaptiveGateCLI(unittest.TestCase):
                 cwd=str(sub_dir),
             )
             self.assertEqual(proc.returncode, 0)
-            data = json.loads(proc.stdout.strip())
+            self.assertEqual(proc.stdout.strip(), "{}")
+
+            # With explicit --root, verification from root runs and fails with continue
+            proc_root = subprocess.run(
+                [str(cli_path), "--root", str(tmppath)],
+                input='{"terminationReason": "NO_TOOL_CALL"}',
+                text=True,
+                capture_output=True,
+                cwd=str(sub_dir),
+            )
+            self.assertEqual(proc_root.returncode, 0)
+            data = json.loads(proc_root.stdout.strip())
             self.assertEqual(data.get("decision"), "continue")
             self.assertIn("Verification from root", data.get("reason", ""))
 
@@ -1371,6 +1385,179 @@ class TestCommandCenterSpawnDisarm(BaseStopGateTestCase):
         stdin_input = json.dumps({"terminationReason": "NO_TOOL_CALL"})
         res = run_adaptive_gate(self.test_root, stdin_input)
         self.assertEqual(res, {}, "Stop gate must disarm and return {} when .spawn_disarm exists")
+
+
+
+class TestNoProjectGateBypass(unittest.TestCase):
+    """
+    Acceptance tests for Ticket 01:
+    - [GATE-NOPROJ-01]: No-Project Gate Bypass and Empty workspacePaths Guard.
+    - [ERR-GATE-BOUNDARY-01]: Malformed JSON stdin, invalid workspacePaths schema, and non-existent/inaccessible target path handling.
+    """
+
+    def setUp(self):
+        if resolve_target_repo is None or run_adaptive_gate is None:
+            self.fail("resolve_target_repo or run_adaptive_gate could not be imported")
+
+    def test_gate_noproj_omitted_workspace_paths_disarms(self):
+        """[GATE-NOPROJ-01] Omitted workspacePaths returns None and disarms to {}."""
+        payload = {"terminationReason": "NO_TOOL_CALL"}
+        target = resolve_target_repo(None, payload)
+        self.assertIsNone(target, "resolve_target_repo must return None when workspacePaths is omitted")
+
+        res = run_adaptive_gate(None, json.dumps(payload))
+        self.assertEqual(res, {}, "run_adaptive_gate must disarm to {} when workspacePaths is omitted")
+
+    def test_gate_noproj_empty_workspace_paths_disarms(self):
+        """[GATE-NOPROJ-01] Empty workspacePaths [] returns None and disarms to {}."""
+        payload = {"terminationReason": "NO_TOOL_CALL", "workspacePaths": []}
+        target = resolve_target_repo(None, payload)
+        self.assertIsNone(target, "resolve_target_repo must return None when workspacePaths is empty list")
+
+        res = run_adaptive_gate(None, json.dumps(payload))
+        self.assertEqual(res, {}, "run_adaptive_gate must disarm to {} when workspacePaths is empty list")
+
+    def test_gate_noproj_blank_or_whitespace_workspace_paths_disarms(self):
+        """[GATE-NOPROJ-01] Blank or whitespace workspacePaths returns None and disarms to {}."""
+        for blank_path in ["", "   ", "\t\n  "]:
+            payload = {"terminationReason": "NO_TOOL_CALL", "workspacePaths": [blank_path]}
+            target = resolve_target_repo(None, payload)
+            self.assertIsNone(target, f"resolve_target_repo must return None for blank path {blank_path!r}")
+
+            res = run_adaptive_gate(None, json.dumps(payload))
+            self.assertEqual(res, {}, f"run_adaptive_gate must disarm to {{}} for blank path {blank_path!r}")
+
+    def test_err_boundary_non_list_workspace_paths_schema(self):
+        """[ERR-GATE-BOUNDARY-01] Non-list workspacePaths schema fails safe to None and {}."""
+        non_list_values = [
+            "/tmp/foo",
+            123,
+            None,
+            {},
+            True,
+            3.14,
+        ]
+        for val in non_list_values:
+            payload = {"terminationReason": "NO_TOOL_CALL", "workspacePaths": val}
+            target = resolve_target_repo(None, payload)
+            self.assertIsNone(target, f"resolve_target_repo must return None for non-list schema {val!r}")
+
+            res = run_adaptive_gate(None, json.dumps(payload))
+            self.assertEqual(res, {}, f"run_adaptive_gate must disarm to {{}} for non-list schema {val!r}")
+
+    def test_err_boundary_non_string_elements_no_coercion(self):
+        """[ERR-GATE-BOUNDARY-01] Non-string elements in workspacePaths must not be coerced via str()."""
+        non_string_elements = [
+            [None],
+            [123],
+            [{}],
+            [[]],
+            [True],
+            [False],
+        ]
+        for elem_list in non_string_elements:
+            payload = {"terminationReason": "NO_TOOL_CALL", "workspacePaths": elem_list}
+            target = resolve_target_repo(None, payload)
+            self.assertIsNone(target, f"Non-string element {elem_list!r} must not be coerced via str()")
+
+            res = run_adaptive_gate(None, json.dumps(payload))
+            self.assertEqual(res, {}, f"Non-string element {elem_list!r} must disarm to {{}}")
+
+    def test_err_boundary_malformed_json_fails_safe(self):
+        """[ERR-GATE-BOUNDARY-01] Malformed JSON fails safe without raising unhandled exceptions."""
+        malformed_inputs = [
+            "",
+            "   ",
+            "{",
+            "not a json",
+            "null",
+            "123",
+            '{"terminationReason":',
+        ]
+        for bad_input in malformed_inputs:
+            res = run_adaptive_gate(None, bad_input)
+            self.assertEqual(res, {}, f"Malformed input {bad_input!r} must fail safe to {{}}")
+
+    def test_err_boundary_non_existent_target_path(self):
+        """[ERR-GATE-BOUNDARY-01] Non-existent target directory fails safe to None and {}."""
+        payload = {
+            "terminationReason": "NO_TOOL_CALL",
+            "workspacePaths": ["/path/does/not/exist/ever/agy_matt_test_12345"],
+        }
+        target = resolve_target_repo(None, payload)
+        self.assertIsNone(target, "Non-existent path must resolve to None")
+
+        res = run_adaptive_gate(None, json.dumps(payload))
+        self.assertEqual(res, {}, "Non-existent path must disarm to {}")
+
+    def test_err_boundary_regular_file_target(self):
+        """[ERR-GATE-BOUNDARY-01] Target pointing to regular file fails safe to None and {}."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            file_path = Path(tmpdir) / "regular_file.txt"
+            file_path.write_text("hello world\n", encoding="utf-8")
+
+            payload = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(file_path)],
+            }
+            target = resolve_target_repo(None, payload)
+            self.assertIsNone(target, "Regular file target must resolve to None")
+
+            res = run_adaptive_gate(None, json.dumps(payload))
+            self.assertEqual(res, {}, "Regular file target must disarm to {}")
+
+    def test_err_boundary_dangling_symlink_target(self):
+        """[ERR-GATE-BOUNDARY-01] Target pointing to dangling symlink fails safe to None and {}."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dangling = Path(tmpdir) / "dangling_link"
+            dangling.symlink_to(Path(tmpdir) / "does_not_exist")
+
+            payload = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(dangling)],
+            }
+            target = resolve_target_repo(None, payload)
+            self.assertIsNone(target, "Dangling symlink target must resolve to None")
+
+            res = run_adaptive_gate(None, json.dumps(payload))
+            self.assertEqual(res, {}, "Dangling symlink target must disarm to {}")
+
+    def test_err_boundary_permission_revoked_directory(self):
+        """[ERR-GATE-BOUNDARY-01] Target pointing to permission-revoked (chmod 000) dir fails safe."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            unreadable = Path(tmpdir) / "unreadable_dir"
+            unreadable.mkdir()
+            try:
+                os.chmod(unreadable, 0)
+                payload = {
+                    "terminationReason": "NO_TOOL_CALL",
+                    "workspacePaths": [str(unreadable)],
+                }
+                target = resolve_target_repo(None, payload)
+                self.assertIsNone(target, "Permission-revoked directory must resolve to None")
+
+                res = run_adaptive_gate(None, json.dumps(payload))
+                self.assertEqual(res, {}, "Permission-revoked directory must disarm to {}")
+            finally:
+                os.chmod(unreadable, 0o755)
+
+    def test_valid_project_workspace_preserved(self):
+        """Active project workspace in workspacePaths resolves to directory without disarming."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir).resolve()
+            payload = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(tmppath)],
+            }
+            target = resolve_target_repo(None, payload)
+            self.assertEqual(target, tmppath, "Valid workspace directory must resolve to target path")
+
+    def test_explicit_root_cli_preserved(self):
+        """Explicit repo_dir (--root) argument is preserved regardless of payload."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir).resolve()
+            target = resolve_target_repo(tmppath, {})
+            self.assertEqual(target, tmppath, "Explicit repo_dir must resolve to target path")
 
 
 if __name__ == "__main__":

@@ -153,37 +153,46 @@ def should_bypass(payload: Dict[str, Any]) -> bool:
     return reason != "NO_TOOL_CALL"
 
 
-def resolve_target_repo(repo_dir: Optional[Union[Path, str]], payload: Dict[str, Any]) -> Path:
+def resolve_target_repo(repo_dir: Optional[Union[Path, str]], payload: Dict[str, Any]) -> Optional[Path]:
     """
     Resolve the authoritative target repository directory.
-    Priority order (ADR 0011):
+    Priority order (ADR 0052):
     1. Explicitly provided repo_dir (e.g. from CLI --root argument).
-    2. workspacePaths[0] from Antigravity hook stdin payload.
-    3. git rev-parse --show-toplevel heuristic (e.g. CLI invoked from subdirectory).
-    4. Current working directory fallback.
+    2. workspacePaths[0] from Antigravity hook stdin payload (must be non-empty string pointing to valid accessible dir).
+    When repo_dir is None, missing/empty/invalid/inaccessible workspacePaths returns None immediately
+    without falling back to git rev-parse or Path.cwd() (No-Project Gate Bypass [GATE-NOPROJ-01]).
     """
     if repo_dir is not None:
         return Path(repo_dir).resolve()
 
-    workspace_paths = payload.get("workspacePaths", [])
-    if isinstance(workspace_paths, list) and workspace_paths:
-        first_path = str(workspace_paths[0]).strip()
-        if first_path:
-            return Path(first_path).resolve()
+    workspace_paths = payload.get("workspacePaths")
+    if not isinstance(workspace_paths, list) or not workspace_paths:
+        return None
+
+    first_entry = workspace_paths[0]
+    if not isinstance(first_entry, str):
+        return None
+
+    cleaned_path = first_entry.strip()
+    if not cleaned_path:
+        return None
 
     try:
-        proc = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
-            return Path(proc.stdout.strip()).resolve()
-    except Exception:
-        pass
-
-    return Path.cwd().resolve()
+        expanded = os.path.expanduser(cleaned_path)
+        abs_path = os.path.abspath(expanded)
+        candidate = Path(abs_path)
+        if not candidate.is_dir():
+            return None
+        if not os.access(candidate, os.R_OK | os.X_OK):
+            return None
+        resolved = candidate.resolve()
+        if not resolved.is_dir():
+            return None
+        if not os.access(resolved, os.R_OK | os.X_OK):
+            return None
+        return resolved
+    except (OSError, ValueError, TypeError):
+        return None
 
 
 def parse_markdown_table_rows(lines: List[str]) -> List[Dict[str, str]]:
@@ -784,6 +793,8 @@ def check_unsignaled_ticket_commits(
        - dag_complete: true if all tickets are resolved (Last-Ticket Full Wakeup Invariant)
     """
     target_dir = resolve_target_repo(Path(repo_dir).resolve() if repo_dir else None, payload or {})
+    if target_dir is None:
+        return {"healed": False, "disarmed": True, "reason": "No target repository resolved"}
 
     try:
         proc = subprocess.run(
@@ -1130,6 +1141,8 @@ def run_adaptive_gate(
         return {}
 
     target_dir = resolve_target_repo(repo_dir, payload)
+    if target_dir is None:
+        return {}
 
     # [DISARM-01] Active execution state disarms Stop quality gate during intermediate worker stages & Command Center standby
     scratch_dir = target_dir / ".scratch"
