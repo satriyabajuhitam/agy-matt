@@ -4072,7 +4072,7 @@ def implement_spawn_entrypoint(
             args.signal,
             root_dir=root_path,
             auto=bool(getattr(args, "auto", False)),
-            model=getattr(args, "model", None),
+            model=resolved_model,
             executable=executable,
         )
         return SpawnExitStatus(

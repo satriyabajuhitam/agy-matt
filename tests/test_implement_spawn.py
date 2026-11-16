@@ -1256,7 +1256,7 @@ class TestAtomicTicketClaiming(unittest.TestCase):
         # Tuple unpacking: success, diagnostic
         success, diag = res
         self.assertTrue(success)
-        self.assertIn("01", diag)
+        self.assertIn("01", str(diag))
         self.assertEqual(res.claimed_tickets, ["01"])
 
 
@@ -1467,7 +1467,7 @@ class TestAtomicTicketUnclaim(unittest.TestCase):
         # Unpack as tuple
         success, diag = res
         self.assertTrue(success)
-        self.assertIn("01", diag)
+        self.assertIn("01", str(diag))
 
 
 class TestStarterPromptAndModelConfig(unittest.TestCase):
@@ -4639,7 +4639,7 @@ class TestCommitShaNormalization(unittest.TestCase):
         - Empty and '-' sentinel -> preserved
         - Git ref resolution in repository
         """
-        from scripts.internal.resolve_ticket import normalize_commit_sha
+        from scripts.internal.verify_integrity import normalize_commit_sha
 
         # 1. 40-character hex SHA
         full_sha = "1f8452dba350638f5e685369c81aab94b79abd51"
@@ -6525,6 +6525,207 @@ class TestImplementSpawnIntegrationReactiveAutoAdvance(unittest.TestCase):
         # 6. Verify DAG frontier refresh: Ticket 01 resolution unblocked Ticket 02; Ticket 02 was spawned
         self.assertEqual(status.target_tickets, ["02"])
         self.assertIn("02", status.spawned_conversations)
+
+
+class TestWorkerModelValidationAndInheritanceTicket04(unittest.TestCase):
+    """
+    Ticket 04: Validate Worker Model Arguments and Omit --model CLI Flag When Inheriting Coordinator Model.
+    Validates [ERR-MODEL-01] and [EDGE-MODEL-01].
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.mkdtemp(prefix="implement_spawn_ticket04_")
+        self.feature_dir = Path(self.temp_dir) / ".scratch" / "test-feature"
+        self.issues_dir = self.feature_dir / "issues"
+        self.issues_dir.mkdir(parents=True, exist_ok=True)
+        self.mock_script = Path(self.temp_dir) / "mock_agentapi.py"
+        self.log_file = Path(self.temp_dir) / "mock_agentapi.log"
+
+        self.mock_script.write_text(
+            f"""#!/usr/bin/env python3
+import json
+import sys
+
+log_file = {repr(str(self.log_file))}
+with open(log_file, "a", encoding="utf-8") as f:
+    f.write(json.dumps(sys.argv) + "\\n")
+
+res = {{"response": {{"newConversation": {{"prompt": sys.argv[-1] if len(sys.argv) > 1 else "", "conversationId": "ticket04-conv-id-12345"}}}}}}
+sys.stdout.write(json.dumps(res) + "\\n")
+sys.exit(0)
+""",
+            encoding="utf-8",
+        )
+        self.mock_script.chmod(0o755)
+
+        # Initialize mock git repository in temp_dir for git rev-parse HEAD and ticket signals
+        subprocess.run(["git", "init"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=self.temp_dir, capture_output=True, check=True)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _create_ticket(
+        self,
+        filename: str,
+        ticket_id: str,
+        title: str,
+        status: str = "ready-for-agent",
+        blockers: str = "None",
+        seam: str = "scripts/seam.py",
+    ) -> Path:
+        t_path = self.issues_dir / filename
+        content = (
+            f"# {ticket_id}: {title}\n\n"
+            f"**Status:** {status}\n"
+            f"**Blocked by:** {blockers}\n"
+            f"**Seam:** {seam}\n\n"
+            f"Implementation details for {ticket_id}.\n"
+        )
+        t_path.write_text(content, encoding="utf-8")
+        return t_path
+
+    def test_err_model_01_validation_rejects_empty_or_whitespace_strings(self) -> None:
+        """
+        [ERR-MODEL-01]: validate_worker_model raises ValueError when passed empty string,
+        whitespace-only strings, or None.
+        """
+        invalid_inputs: list[str | None] = ["", "   ", "\t", "\n", " \t \r\n ", None]
+        for val in invalid_inputs:
+            with self.subTest(invalid_model=val):
+                with self.assertRaises(ValueError) as ctx:
+                    validate_worker_model(val)
+                self.assertIn("empty string", str(ctx.exception).lower())
+
+        # Valid non-empty strings pass and are stripped
+        self.assertEqual(validate_worker_model("pro"), "pro")
+        self.assertEqual(validate_worker_model("  flash  "), "flash")
+        self.assertEqual(validate_worker_model("inherit"), "inherit")
+
+    def test_err_model_01_entrypoint_rejects_empty_or_whitespace_model_flag_without_spawning(self) -> None:
+        """
+        [ERR-MODEL-01]: implement_spawn_entrypoint returns exit code 1 with diagnostic
+        🛑 [ERR-CONFIG-FAILED] Invalid model configuration when passed --model "" or --model "   ",
+        and absolutely no worker tab is spawned.
+        """
+        self._create_ticket("01-task.md", "01", "Task One")
+
+        for flag_val in ["", "   ", "\t"]:
+            with self.subTest(flag_val=repr(flag_val)):
+                status = implement_spawn_entrypoint(
+                    ["01", "--model", flag_val, "--root", str(self.temp_dir)],
+                    executable=[sys.executable, str(self.mock_script)],
+                )
+                self.assertEqual(status.exit_code, 1)
+                self.assertIn("🛑 [ERR-CONFIG-FAILED] Invalid model configuration", status.message)
+                self.assertFalse(self.log_file.exists(), "No mock agentapi process should have been executed")
+                self.assertEqual(len(status.spawned_conversations), 0)
+
+    def test_err_model_01_spawn_conversation_tab_direct_rejects_empty_model(self) -> None:
+        """
+        [ERR-MODEL-01]: Direct invocation of spawn_conversation_tab with empty or whitespace model
+        raises ValueError, preventing dispatch with malformed --model= flag.
+        """
+        self._create_ticket("01-task.md", "01", "Task One")
+        for val in ["", "   "]:
+            with self.subTest(model=repr(val)):
+                with self.assertRaises(ValueError):
+                    spawn_conversation_tab(
+                        "01",
+                        model=val,
+                        root_dir=self.temp_dir,
+                        executable=[sys.executable, str(self.mock_script)],
+                    )
+                self.assertFalse(self.log_file.exists(), "No tab should be spawned when model argument is invalid")
+
+    def test_edge_model_01_spawn_conversation_tab_omits_model_flag_when_inherit(self) -> None:
+        """
+        [EDGE-MODEL-01]: When model is 'inherit' (default or explicit),
+        spawn_conversation_tab omits --model flag from agentapi command vector,
+        and records 'inherit' in SpawnTabResult.model.
+        """
+        self._create_ticket("01-task.md", "01", "Task One")
+
+        # Case A: Default model (omitted) -> defaults to 'inherit'
+        res_default = spawn_conversation_tab(
+            "01",
+            root_dir=self.temp_dir,
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertTrue(res_default.success)
+        self.assertEqual(res_default.model, "inherit")
+
+        log_lines = self.log_file.read_text(encoding="utf-8").strip().splitlines()
+        cmd_default = json.loads(log_lines[-1])
+        model_flags = [arg for arg in cmd_default if arg.startswith("--model")]
+        self.assertEqual(model_flags, [], "Must omit --model CLI argument when inheriting model")
+
+        # Case B: Explicit model="inherit"
+        res_explicit = spawn_conversation_tab(
+            "01",
+            model="inherit",
+            root_dir=self.temp_dir,
+            executable=[sys.executable, str(self.mock_script)],
+        )
+        self.assertTrue(res_explicit.success)
+        self.assertEqual(res_explicit.model, "inherit")
+
+        log_lines = self.log_file.read_text(encoding="utf-8").strip().splitlines()
+        cmd_explicit = json.loads(log_lines[-1])
+        model_flags = [arg for arg in cmd_explicit if arg.startswith("--model")]
+        self.assertEqual(model_flags, [], "Must omit --model CLI argument when explicit model is inherit")
+
+    def test_edge_model_01_reactive_auto_spawn_omits_model_flag_and_records_inherit_in_exit_status(self) -> None:
+        """
+        [EDGE-MODEL-01]: In --auto reactive spawning upon completion signal,
+        omits --model CLI argument from agentapi call when inheriting coordinator model,
+        and records 'inherit' in SpawnExitStatus.model.
+        """
+        # Create ticket 16 (resolved) and ticket 17 (blocked by 16)
+        self._create_ticket("16-task.md", "16", "Task 16", status="ready-for-agent")
+        self._create_ticket("17-task.md", "17", "Task 17", status="ready-for-agent", blockers="16")
+
+        task_graph = self.feature_dir / "task-graph.md"
+        task_graph.write_text(
+            "# Task Graph\n\n"
+            "```mermaid\ngraph TD\n16 --> 17\n```\n\n"
+            "- [ ] `16-task.md` (ready-for-agent)\n"
+            "- [ ] `17-task.md` (ready-for-agent)\n",
+            encoding="utf-8",
+        )
+
+        dummy_file = Path(self.temp_dir) / "dummy.txt"
+        dummy_file.write_text("ticket 16 slice", encoding="utf-8")
+        subprocess.run(["git", "add", "dummy.txt"], cwd=self.temp_dir, capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "feat(test): ticket 16 commit"], cwd=self.temp_dir, capture_output=True, check=True)
+        commit_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.temp_dir, capture_output=True, text=True, check=True).stdout.strip()
+
+        # Invoke implement_spawn_entrypoint with --signal and --auto (default model: inherit)
+        status = implement_spawn_entrypoint(
+            ["--signal", f"DONE:16 commit={commit_sha}", "--auto", "--root", str(self.temp_dir)],
+            executable=[sys.executable, str(self.mock_script)],
+        )
+
+        self.assertEqual(status.exit_code, 0)
+        self.assertEqual(status.model, "inherit")
+        self.assertEqual(status.target_tickets, ["17"])
+
+        log_lines = self.log_file.read_text(encoding="utf-8").strip().splitlines()
+        self.assertGreater(len(log_lines), 0)
+        cmd_auto = json.loads(log_lines[-1])
+        model_flags = [arg for arg in cmd_auto if arg.startswith("--model")]
+        self.assertEqual(model_flags, [], "Reactive tab spawn must omit --model flag when inheriting model")
+
+    def test_edge_model_01_status_dataclass_defaults(self) -> None:
+        """
+        [EDGE-MODEL-01]: SpawnTabResult and SpawnExitStatus default model attribute to 'inherit'.
+        """
+        tab_res = SpawnTabResult(True, "01")
+        self.assertEqual(tab_res.model, "inherit")
+
+        exit_st = SpawnExitStatus(0)
+        self.assertEqual(exit_st.model, "inherit")
 
 
 
