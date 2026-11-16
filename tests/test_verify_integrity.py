@@ -3673,6 +3673,201 @@ class TestSandboxGuardrailIntegrityValidator(unittest.TestCase):
             )
 
 
+class TestTicketTemplatesAndMustNotTouchIntegrity(unittest.TestCase):
+    """
+    Test suite for Ticket 10: Enforce Must Not Touch Template Validation and Single-Ticket Frontier Default.
+    Verifies scenarios [ERR-OWN-01] and [EDGE-OWN-01].
+    """
+    __qualname__ = "TestTicketTemplatesAndMustNotTouchIntegrity [ticket_templates or must_not_touch]"
+
+    def setUp(self) -> None:
+        self.validator = ManifestValidator()
+        self.resources_dir = REPO_ROOT / "skills" / "to-tickets" / "resources"
+
+    def test_validate_ticket_templates_real_repo(self) -> None:
+        """Validates that real repo ticket templates contain all required metadata keys including Must Not Touch."""
+        count, errors = self.validator.validate_ticket_templates(self.resources_dir)
+        self.assertEqual(count, 2, "Must scan exactly 2 ticket templates")
+        self.assertEqual(errors, [], f"Expected 0 errors on real repo ticket templates, got: {[e.format(REPO_ROOT) for e in errors]}")
+
+    def test_validate_ticket_templates_missing_must_not_touch(self) -> None:
+        """ManifestValidator flags omission of **Must Not Touch:** key from ticket templates."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            template_without_mnt = (
+                "# Ticket\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** None\n"
+                "**Context:** spec.md#L1-L10\n"
+                "**Seam:** seam.py#symbol\n"
+                "**Verification:** test.py\n"
+                "**Guardrails:** none\n"
+            )
+            (tmp_path / "ticket-template-local.md").write_text(template_without_mnt, encoding="utf-8")
+            (tmp_path / "ticket-template-github.md").write_text(template_without_mnt, encoding="utf-8")
+            count, errors = self.validator.validate_ticket_templates(tmp_path)
+            self.assertEqual(count, 2)
+            self.assertTrue(
+                any(e.category == "TEMPLATE_MISSING_METADATA" and "Must Not Touch" in e.message for e in errors),
+                f"Expected TEMPLATE_MISSING_METADATA error mentioning Must Not Touch, got: {[e.message for e in errors]}",
+            )
+
+    def test_validate_ticket_templates_unbolded_must_not_touch(self) -> None:
+        """ManifestValidator flags unbolded Must Not Touch: key in ticket templates."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            template_unbolded = (
+                "# Ticket\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** None\n"
+                "**Context:** spec.md#L1-L10\n"
+                "**Seam:** seam.py#symbol\n"
+                "Must Not Touch: sibling.py\n"
+                "**Verification:** test.py\n"
+                "**Guardrails:** none\n"
+            )
+            (tmp_path / "ticket-template-local.md").write_text(template_unbolded, encoding="utf-8")
+            (tmp_path / "ticket-template-github.md").write_text(template_unbolded, encoding="utf-8")
+            count, errors = self.validator.validate_ticket_templates(tmp_path)
+            self.assertEqual(count, 2)
+            self.assertTrue(
+                any(e.category == "TEMPLATE_MISSING_METADATA" and "unbolded" in e.message and "Must Not Touch" in e.message for e in errors),
+                f"Expected unbolded metadata error for Must Not Touch, got: {[e.message for e in errors]}",
+            )
+
+    def test_validate_ticket_templates_misplaced_colon_must_not_touch(self) -> None:
+        """ManifestValidator flags misplaced colon in **Must Not Touch**: metadata key."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            template_misplaced = (
+                "# Ticket\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** None\n"
+                "**Context:** spec.md#L1-L10\n"
+                "**Seam:** seam.py#symbol\n"
+                "**Must Not Touch**: sibling.py\n"
+                "**Verification:** test.py\n"
+                "**Guardrails:** none\n"
+            )
+            (tmp_path / "ticket-template-local.md").write_text(template_misplaced, encoding="utf-8")
+            (tmp_path / "ticket-template-github.md").write_text(template_misplaced, encoding="utf-8")
+            count, errors = self.validator.validate_ticket_templates(tmp_path)
+            self.assertEqual(count, 2)
+            self.assertTrue(
+                any(e.category == "TEMPLATE_MISSING_METADATA" and "misplaced colon" in e.message and "Must Not Touch" in e.message for e in errors),
+                f"Expected misplaced colon error for Must Not Touch, got: {[e.message for e in errors]}",
+            )
+
+    def test_must_not_touch_edge_01_single_frontier_default_none(self) -> None:
+        """
+        [EDGE-OWN-01] Sole unblocked ticket on DAG frontier without Must Not Touch defaults to
+        'None (sole active frontier ticket — restrict edits strictly to declared Seam and its corresponding test file)'
+        and pre-flight ingestion clears without requiring non-existent sibling file paths.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ticket_path = Path(tmpdir) / "01-ticket.md"
+            ticket_path.write_text(
+                "# 01: Single Frontier Ticket\n\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** None\n"
+                "**Context:** spec.md#L1-L10\n"
+                "**Seam:** scripts/seam.py#symbol\n"
+                "**Verification:** python3 -m unittest test_seam.py\n"
+                "**Guardrails:** zero any\n",
+                encoding="utf-8",
+            )
+            meta = self.validator.extract_ticket_metadata(ticket_path)
+            self.assertIn("Must Not Touch", meta)
+            self.assertEqual(
+                meta["Must Not Touch"],
+                "None (sole active frontier ticket — restrict edits strictly to declared Seam and its corresponding test file)",
+            )
+
+    def test_must_not_touch_err_01_boundary_violation_diagnostic_and_revert(self) -> None:
+        """
+        [ERR-OWN-01] Background worker modifying Must Not Touch sibling frontier files is rejected
+        with a boundary ownership violation diagnostic, and the modification is reverted.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = Path(tmpdir)
+            # Initialize dummy git repo to test physical file revert
+            subprocess.run(["git", "init"], cwd=str(repo_dir), check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo_dir), check=True)
+            subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(repo_dir), check=True)
+
+            seam_file = repo_dir / "owned_seam.py"
+            sibling_file = repo_dir / "sibling_frontier.py"
+            test_file = repo_dir / "test_owned_seam.py"
+
+            seam_file.write_text("def owned_symbol(): pass\n", encoding="utf-8")
+            sibling_file.write_text("def sibling_symbol(): pass\n", encoding="utf-8")
+            test_file.write_text("def test_owned(): pass\n", encoding="utf-8")
+
+            subprocess.run(["git", "add", "."], cwd=str(repo_dir), check=True)
+            subprocess.run(["git", "commit", "-m", "initial commit"], cwd=str(repo_dir), check=True, capture_output=True)
+
+            # Worker modifies both owned seam and prohibited sibling file
+            seam_file.write_text("def owned_symbol(): return True\n", encoding="utf-8")
+            sibling_file.write_text("def sibling_symbol(): return 'UNAUTHORIZED MODIFICATION'\n", encoding="utf-8")
+
+            porcelain_status = subprocess.run(
+                ["git", "status", "--porcelain"], cwd=str(repo_dir), check=True, capture_output=True, text=True
+            ).stdout
+
+            # Boundary ownership validation without revert
+            is_valid, violations, diagnostic = self.validator.check_boundary_ownership_violations(
+                modified_files=porcelain_status,
+                must_not_touch="sibling_frontier.py",
+                revert=False,
+                repo_root=repo_dir,
+            )
+            self.assertFalse(is_valid, "Must detect boundary ownership violation on sibling file modification")
+            self.assertIn("sibling_frontier.py", violations)
+            self.assertIn("BOUNDARY_OWNERSHIP_VIOLATION", diagnostic)
+            self.assertIn("[ERR-OWN-01]", diagnostic)
+            self.assertIn("sibling_frontier.py", diagnostic)
+
+            # Revert is False: file is still modified
+            self.assertIn("UNAUTHORIZED", sibling_file.read_text(encoding="utf-8"))
+
+            # Boundary ownership validation with revert=True
+            is_valid, violations, diagnostic = self.validator.check_boundary_ownership_violations(
+                modified_files=porcelain_status,
+                must_not_touch="sibling_frontier.py",
+                revert=True,
+                repo_root=repo_dir,
+            )
+            self.assertFalse(is_valid)
+            # Revert is True: unauthorized modification to sibling file was reverted back to initial commit!
+            self.assertEqual(sibling_file.read_text(encoding="utf-8"), "def sibling_symbol(): pass\n")
+            # Owned seam modification remains intact
+            self.assertEqual(seam_file.read_text(encoding="utf-8"), "def owned_symbol(): return True\n")
+
+    def test_must_not_touch_err_01_no_violation_when_modifying_only_owned_seam(self) -> None:
+        """[ERR-OWN-01] No boundary violation when worker modifies only owned seam and corresponding test."""
+        modified_files = ["owned_seam.py", "tests/test_owned_seam.py"]
+        must_not_touch = "scripts/sibling_worker.py, rules/other_seam.md"
+        is_valid, violations, diagnostic = self.validator.check_boundary_ownership_violations(
+            modified_files=modified_files,
+            must_not_touch=must_not_touch,
+        )
+        self.assertTrue(is_valid, "Should be valid when no files in Must Not Touch are modified")
+        self.assertEqual(violations, [])
+        self.assertEqual(diagnostic, "")
+
+    def test_must_not_touch_edge_01_no_violation_on_single_ticket_frontier(self) -> None:
+        """[EDGE-OWN-01] When Must Not Touch is None, arbitrary owned edits do not trigger boundary violation."""
+        modified_files = ["scripts/seam.py", "tests/test_seam.py"]
+        must_not_touch = "None (sole active frontier ticket — restrict edits strictly to declared Seam and its corresponding test file)"
+        is_valid, violations, diagnostic = self.validator.check_boundary_ownership_violations(
+            modified_files=modified_files,
+            must_not_touch=must_not_touch,
+        )
+        self.assertTrue(is_valid)
+        self.assertEqual(violations, [])
+        self.assertEqual(diagnostic, "")
+
+
 if __name__ == "__main__":
     filtered_args = []
     for arg in sys.argv:

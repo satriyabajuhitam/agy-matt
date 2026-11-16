@@ -1279,15 +1279,19 @@ class ManifestValidator:
     REQUIRED_TICKET_METADATA_KEYS: tuple[str, ...] = (
         "**Context:**",
         "**Seam:**",
+        "**Must Not Touch:**",
         "**Verification:**",
         "**Guardrails:**",
+    )
+    DEFAULT_MUST_NOT_TOUCH: str = (
+        "None (sole active frontier ticket — restrict edits strictly to declared Seam and its corresponding test file)"
     )
 
     def validate_ticket_templates(self, resources_dir: Path) -> tuple[int, list[ValidationError]]:
         """
         Validates ticket templates (ticket-template-local.md and ticket-template-github.md).
         Ensures each file exists, is non-empty, contains first-class execution contract
-        metadata keys (**Context:**, **Seam:**, **Verification:**, **Guardrails:**),
+        metadata keys (**Context:**, **Seam:**, **Must Not Touch:**, **Verification:**, **Guardrails:**),
         and confirms legacy '## Ready-to-Run Starter Prompt' sections and embedded '/implement'
         code blocks are strictly absent.
         """
@@ -3735,6 +3739,8 @@ class ManifestValidator:
         canonical_map = {
             "context": "Context",
             "seam": "Seam",
+            "must not touch": "Must Not Touch",
+            "must_not_touch": "Must Not Touch",
             "verification": "Verification",
             "guardrails": "Guardrails",
             "status": "Status",
@@ -3805,10 +3811,12 @@ class ManifestValidator:
 
     def extract_ticket_metadata(self, ticket_path: Path) -> dict[str, str]:
         """
-        [ING-02] Extracts first-class execution metadata key-values directly from a ticket file:
-        Context, Seam, Verification, Guardrails, Status, Blocked by, and Title.
+        [ING-02][EDGE-OWN-01] Extracts first-class execution metadata key-values directly from a ticket file:
+        Context, Seam, Must Not Touch, Verification, Guardrails, Status, Blocked by, and Title.
         Normalizes CRLF, strips HTML comments, supports continuation bullet lines,
-        and canonicalizes key casing. Raises ValueError if required execution keys are missing.
+        and canonicalizes key casing. If Must Not Touch is absent or empty, defaults to
+        single-ticket frontier default ([EDGE-OWN-01]). Raises ValueError if required
+        execution keys (Context, Seam, Verification, Guardrails) are missing.
         """
         if not ticket_path.is_file():
             raise FileNotFoundError(f"Ticket file does not exist: {ticket_path}")
@@ -3820,6 +3828,10 @@ class ManifestValidator:
                 raise ValueError(
                     f"Ticket '{ticket_path.name}' is missing required metadata key: '**{req_key}:**'"
                 )
+
+        # [EDGE-OWN-01]: Single-ticket frontier with empty/absent sibling set defaults Must Not Touch to none
+        if "Must Not Touch" not in meta or not meta["Must Not Touch"].strip():
+            meta["Must Not Touch"] = self.DEFAULT_MUST_NOT_TOUCH
 
         return meta
 
@@ -13046,6 +13058,148 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             reasons.append("Disallowed chained command execution ('&&', '||', ';'): commands executed under BypassSandbox: true must be focused and atomic")
 
         return len(reasons) == 0, reasons
+
+    def check_boundary_ownership_violations(
+        self,
+        modified_files: Sequence[str | Path] | str,
+        must_not_touch: Sequence[str | Path] | str,
+        revert: bool = False,
+        repo_root: Path | str | None = None,
+    ) -> tuple[bool, list[str], str]:
+        """
+        [ERR-OWN-01] Checks modified files against Must Not Touch sibling frontier file boundaries:
+        - Parses modified files from Sequence of paths or git status --porcelain / git diff --name-only string.
+        - Parses prohibited paths from Sequence or comma/newline separated string.
+        - If Must Not Touch indicates None (single frontier), no violations are reported ([EDGE-OWN-01]).
+        - If any file listed under Must Not Touch was modified, returns (False, violations, diagnostic).
+        - If revert=True and repo_root is provided, automatically reverts the unauthorized modifications
+          (via git checkout / git restore or file restoration) before slice commit creation.
+        """
+        raw_prohibited: list[str] = []
+        if isinstance(must_not_touch, (list, tuple, set)):
+            raw_prohibited = [str(p).strip() for p in must_not_touch if str(p).strip()]
+        else:
+            raw_str = str(must_not_touch).strip()
+            raw_prohibited = [f.strip() for f in re.split(r"[\n,]+", raw_str) if f.strip()]
+
+        # Filter out items that indicate 'None' (e.g. single-ticket frontier default [EDGE-OWN-01])
+        filtered_prohibited: list[str] = []
+        for item in raw_prohibited:
+            cleaned = item.strip().strip("\"'")
+            if cleaned.lower().startswith("none"):
+                continue
+            filtered_prohibited.append(cleaned)
+
+        if not filtered_prohibited:
+            return True, [], ""
+
+        prohibited_set: set[str] = set()
+        for p in filtered_prohibited:
+            norm = p.replace("\\", "/").strip().lstrip("./")
+            if norm:
+                prohibited_set.add(norm)
+
+        # Parse modified files
+        mod_paths: list[str] = []
+        if isinstance(modified_files, str):
+            for line in modified_files.splitlines():
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                # Match git status --porcelain format (e.g., ' M path/to/file', '?? path/to/file')
+                porcelain_match = re.match(r"^[ MADRCU?!]{1,2}\s+(.*)$", stripped)
+                if porcelain_match:
+                    path_part = porcelain_match.group(1).strip()
+                    if "->" in path_part:
+                        path_part = path_part.split("->")[-1].strip()
+                    mod_paths.append(path_part.strip("\"'"))
+                else:
+                    mod_paths.append(stripped.strip("\"'"))
+        else:
+            mod_paths = [str(p).strip().strip("\"'") for p in modified_files if str(p).strip()]
+
+        violations: list[str] = []
+        for mod in mod_paths:
+            norm_mod = mod.replace("\\", "/").lstrip("./")
+            for prob in prohibited_set:
+                if norm_mod == prob or norm_mod.endswith("/" + prob) or prob.endswith("/" + norm_mod):
+                    if norm_mod not in violations:
+                        violations.append(norm_mod)
+                    break
+
+        if not violations:
+            return True, [], ""
+
+        diagnostic = (
+            f"BOUNDARY_OWNERSHIP_VIOLATION ([ERR-OWN-01]): Unauthorized modifications detected in "
+            f"Must Not Touch sibling frontier file(s): {', '.join(violations)}. Worker exceeded architectural boundary."
+        )
+
+        if revert and repo_root is not None:
+            root = Path(repo_root)
+            for v in violations:
+                try:
+                    res = subprocess.run(
+                        ["git", "checkout", "HEAD", "--", v],
+                        cwd=str(root),
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    if res.returncode != 0:
+                        subprocess.run(
+                            ["git", "restore", "--staged", "--worktree", v],
+                            cwd=str(root),
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                        )
+                except Exception:
+                    pass
+
+        return False, violations, diagnostic
+
+    def validate_double_verification_boundary(
+        self,
+        ticket_or_meta: dict[str, str] | Path | str,
+        modified_files: Sequence[str | Path] | str | None = None,
+        repo_root: Path | str | None = None,
+        revert: bool = False,
+    ) -> tuple[bool, list[str], str]:
+        """
+        [ERR-OWN-01] Validates boundary ownership at the Double-Verification Gate:
+        Extracts Must Not Touch from ticket metadata, determines modified files
+        (inspecting git status --porcelain in repo_root if not explicitly provided),
+        and asserts zero modifications to sibling frontier files.
+        """
+        if isinstance(ticket_or_meta, (str, Path)):
+            p = Path(ticket_or_meta)
+            meta = self.extract_ticket_metadata(p)
+        else:
+            meta = ticket_or_meta
+
+        must_not_touch = meta.get("Must Not Touch", self.DEFAULT_MUST_NOT_TOUCH)
+
+        if modified_files is None and repo_root is not None:
+            root = Path(repo_root)
+            try:
+                proc = subprocess.run(
+                    ["git", "status", "--porcelain"],
+                    cwd=str(root),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                modified_files = proc.stdout
+            except Exception:
+                modified_files = ""
+
+        return self.check_boundary_ownership_violations(
+            modified_files=modified_files or [],
+            must_not_touch=must_not_touch,
+            revert=revert,
+            repo_root=repo_root,
+        )
 
     def validate_orchestration_invariants(
         self, root_dir: Path | str = REPO_ROOT

@@ -524,6 +524,7 @@ class TestVerificationAndIntegrity(unittest.TestCase):
                 "**Blocked by:** None\n"
                 "  **Context:** spec.md#L1-L10\n"
                 "  **Seam:** seam.py\n"
+                "  **Must Not Touch:** None (sole active frontier ticket — restrict edits strictly to declared Seam and its corresponding test file)\n"
                 "  **Verification:** test.py\n"
                 "  **Guardrails:** none\n"
             )

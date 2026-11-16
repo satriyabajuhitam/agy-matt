@@ -124,7 +124,10 @@ flowchart TD
    - Anti-False-Green Invariant (Prohibition of Premature Victory): must mandate exit code 0 before resolving the ticket. Defer full repository regression suites to pull request creation.
 4. **Bounded Verification Output Invariant ([BND-01], [BND-02])**:
    - Emits concise summary notification on clean exit 0 ([BND-01]) and does not dump hundreds of lines of passing test traces. On failure, prints error diagnostics, stack traces, and failing assertions ([BND-02]).
-5. **Coordinator Commit Authority ([ORCH-03], [PRUNE-01])**: Pipeline Coordinator retains exclusive authority to commit; subagents are prohibited from committing ([PRUNE-01]). Coordinator executes: `git commit -m "feat(<scope>): <summary>"`.
+5. **Boundary Ownership Verification & Sibling File Revert ([ERR-OWN-01])**:
+   - Before committing, the Pipeline Coordinator executes `git status --porcelain` / `git diff --name-only` to inspect worker modifications against `**Must Not Touch:**`.
+   - If any file listed under `**Must Not Touch:**` was modified, the coordinator rejects the commit with a boundary ownership violation diagnostic (`[ERR-OWN-01]`), and reverts unauthorized modifications (`git checkout -- <file>` or `git restore <file>`) before slice commit creation.
+6. **Coordinator Commit Authority ([ORCH-03], [PRUNE-01])**: Pipeline Coordinator retains exclusive authority to commit; subagents are prohibited from committing ([PRUNE-01]). Coordinator executes: `git commit -m "feat(<scope>): <summary>"`.
 
 ### Step 5: Completion Artifact & Branch Commit
 
