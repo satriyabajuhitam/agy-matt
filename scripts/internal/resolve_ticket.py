@@ -8188,6 +8188,11 @@ def resolve_ticket_atomic(
             f"{return_directive}"
         )
     _mark_execution_state_completed(state_dir)
+    for claim_name in {f".spawn_claim_{canonical_id}", f".spawn_claim_{int(canonical_id)}" if canonical_id.isdigit() else f".spawn_claim_{canonical_id}"}:
+        try:
+            (feature_dir / claim_name).unlink(missing_ok=True)
+        except OSError:
+            pass
     try:
         generate_signal_token(
             feature_dir=feature_dir,

@@ -100,8 +100,9 @@ When an unblocked DAG frontier contains multiple orthogonal tickets, the operato
 | `./scripts/implement-spawn.sh "kerjakan tiket #06"` | Conversational / Quote Mode: regex-extracts ticket target from transcript context. |
 | `./scripts/implement-spawn.sh --frontier` | Frontier Mode: discovers all unblocked DAG frontier tickets and queues for spawn. |
 | `./scripts/implement-spawn.sh --unclaim 06` | Unclaim / Reset Mode: resets ticket 06 frontmatter to `ready-for-agent` and updates task graph. |
-| `./scripts/implement-spawn.sh --auto` | Auto-Chaining Mode: spawns frontier tickets and automatically auto-forks a detached background watcher daemon (`[AUTO-SPAWN-BG-01]`). |
-| `./scripts/implement-spawn.sh --watch` | Standalone Filesystem Watcher: optional foreground watcher monitoring for completion tokens (`.pending_signal_*.json`). |
+| `./scripts/implement-spawn.sh --auto` | Auto-Chaining Mode (CLI): spawns frontier tickets and forks a detached OS watcher (`[AUTO-SPAWN-BG-01]`). *(In Antigravity Command Center, prefer `--native-watch` with `WaitMsBeforeAsync: 5000` or `--watch --stall-timeout 900` with `WaitMsBeforeAsync: 500` so Antigravity natively wakes the tab on exit.)* |
+| `./scripts/implement-spawn.sh --frontier --native-watch` | Antigravity Native Auto-Watch: spawns frontier tabs, flushes worker URLs immediately, and enters the in-process watch loop (`stall-timeout: 900s`). Invoke with `WaitMsBeforeAsync: 5000` so Antigravity auto-backgrounds it and wakes CC upon ticket completion. |
+| `./scripts/implement-spawn.sh --watch` | Standalone Filesystem Watcher: foreground watcher monitoring for completion tokens (`.pending_signal_*.json`). |
 | `./scripts/implement-spawn.sh --signal "DONE:10 commit=04fc660" --auto` | Reactive Signal Mode: processes inbound completion signal, marks ticket resolved, and auto-spawns next frontier ticket. |
 
 ### CLI Options Reference
@@ -110,7 +111,8 @@ When an unblocked DAG frontier contains multiple orthogonal tickets, the operato
 - `--limit <N>`, `--batch-size <N>`: Maximum number of frontier tickets to spawn concurrently (default ceiling: 5).
 - `--force`: Bypass safe concurrency threshold (>5 parallel worker tabs).
 - `--unclaim <NN>`, `--reset <NN>`: Atomically unclaim a claimed ticket, restoring `Status: ready-for-agent`.
-- `--auto`: Enable autonomous reactive auto-chaining (automatically launches detached background watcher daemon).
+- `--auto`: Enable autonomous reactive auto-chaining in standalone terminals (forks detached OS watcher daemon). **Antigravity Command Center Mandate**: Because OS-detached child processes do not wake Antigravity conversation tabs, when `/implement-spawn ... --auto` is invoked inside Antigravity Command Center, execute `./scripts/implement-spawn.sh --frontier --native-watch` with `WaitMsBeforeAsync: 5000` (or `--frontier` followed immediately by `./scripts/implement-spawn.sh --watch --stall-timeout 900` with `WaitMsBeforeAsync: 500`).
+- `--native-watch`: Spawn target/frontier tabs, flush worker links, and enter `watch_for_signals()` in-process (default `stall-timeout: 900s`) for deterministic Antigravity background task wakeup.
 - `--watch`: Run standalone filesystem background watcher in Command Center to reactively detect worker completion tokens (`.pending_signal_*.json`).
 - `--timeout <sec>`: Watcher timeout in seconds (default: 3600s with 300s heartbeats).
 - `--signal <msg>`: Process inbound reactive completion signal string (e.g. `DONE:16 commit=...`).

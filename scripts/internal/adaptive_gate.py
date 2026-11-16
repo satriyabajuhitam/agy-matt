@@ -39,18 +39,18 @@ try:
     from scripts.internal.verify_integrity import ManifestValidator
 except ImportError:
     try:
-        from execution_state import (  # type: ignore[no-redef]
+        from execution_state import (  # type: ignore[no-redef,import-not-found]
             STAGE_5_COMMIT_AND_RESOLVE,
             load_execution_state,
         )
-        from resolve_ticket import is_dag_completed, resolve_ticket_atomic  # type: ignore[no-redef]
-        from verify_integrity import ManifestValidator  # type: ignore[no-redef]
+        from resolve_ticket import is_dag_completed, resolve_ticket_atomic  # type: ignore[no-redef,import-not-found]
+        from verify_integrity import ManifestValidator  # type: ignore[no-redef,import-not-found]
     except ImportError:
         STAGE_5_COMMIT_AND_RESOLVE = "STAGE_5_COMMIT_AND_RESOLVE"
         load_execution_state = None  # type: ignore[assignment]
         is_dag_completed = None  # type: ignore[assignment]
         resolve_ticket_atomic = None  # type: ignore[assignment]
-        ManifestValidator = None  # type: ignore[assignment]
+        ManifestValidator = None  # type: ignore[assignment,misc]
 
 DEFAULT_TIMEOUT = 180
 
@@ -153,37 +153,76 @@ def should_bypass(payload: Dict[str, Any]) -> bool:
     return reason != "NO_TOOL_CALL"
 
 
-def resolve_target_repo(repo_dir: Optional[Union[Path, str]], payload: Dict[str, Any]) -> Path:
+def is_installed_plugin_dir(path: Path) -> bool:
+    """
+    Check if path points to an installed plugin directory:
+    - Contiguous path segments ('.gemini', 'config', 'plugins') with at least one subsequent segment, or
+    - Contiguous path segments ('.agents', 'plugins') with at least one subsequent segment.
+    """
+    parts = path.parts
+    n = len(parts)
+    for i in range(n - 3):
+        if parts[i] == ".gemini" and parts[i + 1] == "config" and parts[i + 2] == "plugins":
+            return True
+    for i in range(n - 2):
+        if parts[i] == ".agents" and parts[i + 1] == "plugins":
+            return True
+    return False
+
+
+def resolve_target_repo(repo_dir: Optional[Union[Path, str]], payload: Dict[str, Any]) -> Optional[Path]:
     """
     Resolve the authoritative target repository directory.
-    Priority order (ADR 0011):
+    Priority order (ADR 0052):
     1. Explicitly provided repo_dir (e.g. from CLI --root argument).
-    2. workspacePaths[0] from Antigravity hook stdin payload.
-    3. git rev-parse --show-toplevel heuristic (e.g. CLI invoked from subdirectory).
-    4. Current working directory fallback.
+    2. workspacePaths[0] from Antigravity hook stdin payload (must be non-empty string pointing to valid accessible dir).
+    When repo_dir is None, missing/empty/invalid/inaccessible workspacePaths returns None immediately
+    without falling back to git rev-parse or Path.cwd() (No-Project Gate Bypass [GATE-NOPROJ-01]).
+
+    Defense-in-depth Plugin Self-Target Guard (Ticket 03 / [GATE-SELF-01]):
+    When repo_dir is None, if either the lexically normalized path or its .resolve()d target
+    points to an installed plugin directory (under */.gemini/config/plugins/* or */.agents/plugins/*
+    matched by contiguous path segments, or matching REPO_ROOT when REPO_ROOT resides in a plugin install root),
+    return None immediately to disarm without running verification against the plugin bundle.
     """
     if repo_dir is not None:
         return Path(repo_dir).resolve()
 
-    workspace_paths = payload.get("workspacePaths", [])
-    if isinstance(workspace_paths, list) and workspace_paths:
-        first_path = str(workspace_paths[0]).strip()
-        if first_path:
-            return Path(first_path).resolve()
+    workspace_paths = payload.get("workspacePaths")
+    if not isinstance(workspace_paths, list) or not workspace_paths:
+        return None
+
+    first_entry = workspace_paths[0]
+    if not isinstance(first_entry, str):
+        return None
+
+    cleaned_path = first_entry.strip()
+    if not cleaned_path:
+        return None
 
     try:
-        proc = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
-            return Path(proc.stdout.strip()).resolve()
-    except Exception:
-        pass
+        expanded = os.path.expanduser(cleaned_path)
+        abs_path = os.path.abspath(expanded)
+        candidate = Path(abs_path)
+        if not candidate.is_dir():
+            return None
+        if not os.access(candidate, os.R_OK | os.X_OK):
+            return None
+        resolved = candidate.resolve()
+        if not resolved.is_dir():
+            return None
+        if not os.access(resolved, os.R_OK | os.X_OK):
+            return None
 
-    return Path.cwd().resolve()
+        # Plugin Self-Target Guard [GATE-SELF-01]
+        if is_installed_plugin_dir(candidate) or is_installed_plugin_dir(resolved):
+            return None
+        if is_installed_plugin_dir(REPO_ROOT) and (candidate == REPO_ROOT or resolved == REPO_ROOT):
+            return None
+
+        return resolved
+    except (OSError, ValueError, TypeError):
+        return None
 
 
 def parse_markdown_table_rows(lines: List[str]) -> List[Dict[str, str]]:
@@ -784,6 +823,8 @@ def check_unsignaled_ticket_commits(
        - dag_complete: true if all tickets are resolved (Last-Ticket Full Wakeup Invariant)
     """
     target_dir = resolve_target_repo(Path(repo_dir).resolve() if repo_dir else None, payload or {})
+    if target_dir is None:
+        return {"healed": False, "disarmed": True, "reason": "No target repository resolved"}
 
     try:
         proc = subprocess.run(
@@ -877,7 +918,7 @@ def check_unsignaled_ticket_commits(
         sf = sdir / "execution-state.json"
         if sf.is_file():
             exec_state: Optional[Dict[str, Any]] = None
-            if load_execution_state:
+            if load_execution_state is not None:
                 try:
                     exec_state = load_execution_state(sdir)
                 except (json.JSONDecodeError, OSError, ValueError):
@@ -911,7 +952,7 @@ def check_unsignaled_ticket_commits(
     issues_dir = feature_dir / "issues" if (feature_dir / "issues").is_dir() else feature_dir
 
     # Idempotency check: prevent duplicate signal dispatch if this slice commit was already signaled
-    v = ManifestValidator() if ManifestValidator else None
+    v = ManifestValidator() if ManifestValidator is not None else None
     anchor_file = v._resolve_session_anchor_path(feature_dir) if v else (feature_dir / "session.json")
     anchor_data: Optional[Dict[str, Any]] = None
     if anchor_file and anchor_file.is_file():
@@ -1130,6 +1171,8 @@ def run_adaptive_gate(
         return {}
 
     target_dir = resolve_target_repo(repo_dir, payload)
+    if target_dir is None:
+        return {}
 
     # [DISARM-01] Active execution state disarms Stop quality gate during intermediate worker stages & Command Center standby
     scratch_dir = target_dir / ".scratch"
@@ -1247,8 +1290,17 @@ def main() -> None:
         sys.exit(0)
 
     if getattr(args, "handle_stop", False):
+        payload_data: Dict[str, Any] = {}
+        try:
+            if not sys.stdin.isatty():
+                raw_in = sys.stdin.read()
+                if raw_in:
+                    payload_data = parse_hook_input(raw_in)
+        except Exception:
+            payload_data = {}
         heal_res = handle_stop(
             explicit_root,
+            payload=payload_data,
             current_conversation_id=getattr(args, "current_conversation_id", None),
         )
         print(json.dumps(heal_res, indent=2))
@@ -1256,12 +1308,20 @@ def main() -> None:
 
     stdin_text = ""
     try:
-        if sys.stdin.isatty():
-            stdin_text = json.dumps({"terminationReason": "NO_TOOL_CALL"})
-        else:
-            stdin_text = sys.stdin.read()
+        is_tty = sys.stdin.isatty()
     except Exception:
-        stdin_text = ""
+        is_tty = False
+
+    if is_tty:
+        if explicit_root is None:
+            print("{}")
+            sys.exit(0)
+        stdin_text = json.dumps({"terminationReason": "NO_TOOL_CALL"})
+    else:
+        try:
+            stdin_text = sys.stdin.read()
+        except Exception:
+            stdin_text = ""
 
     result = run_adaptive_gate(explicit_root, stdin_text, ticket_path=explicit_ticket)
     print(format_gate_response(result.get("decision"), result.get("reason")))

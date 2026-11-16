@@ -24,6 +24,7 @@ try:
         load_constraints,
         parse_constraints,
         parse_hook_input,
+        resolve_target_repo,
         resolve_verification_runner,
         run_adaptive_gate,
         should_bypass,
@@ -36,6 +37,7 @@ except ImportError:
     load_constraints = None
     parse_constraints = None
     parse_hook_input = None
+    resolve_target_repo = None
     resolve_verification_runner = None
 try:
     from scripts.internal.execution_state import (
@@ -563,6 +565,7 @@ class TestAdaptiveGateCLI(unittest.TestCase):
             sub_dir = tmppath / "packages" / "submodule"
             sub_dir.mkdir(parents=True)
 
+            # Without --root or workspacePaths, piped stdin must disarm to {}
             proc = subprocess.run(
                 [str(cli_path)],
                 input='{"terminationReason": "NO_TOOL_CALL"}',
@@ -571,7 +574,34 @@ class TestAdaptiveGateCLI(unittest.TestCase):
                 cwd=str(sub_dir),
             )
             self.assertEqual(proc.returncode, 0)
-            data = json.loads(proc.stdout.strip())
+            self.assertEqual(proc.stdout.strip(), "{}")
+            self.assertEqual(list(tmppath.glob(".pending_signal_*.json")), [])
+            self.assertEqual(list(sub_dir.glob(".pending_signal_*.json")), [])
+            self.assertFalse((tmppath / ".scratch").exists())
+            self.assertFalse((sub_dir / ".scratch").exists())
+
+            # Sequential invocation confirms idempotent disarming with zero mutations
+            proc_seq = subprocess.run(
+                [str(cli_path)],
+                input='{"terminationReason": "NO_TOOL_CALL"}',
+                text=True,
+                capture_output=True,
+                cwd=str(sub_dir),
+            )
+            self.assertEqual(proc_seq.returncode, 0)
+            self.assertEqual(proc_seq.stdout.strip(), "{}")
+            self.assertEqual(list(tmppath.glob(".pending_signal_*.json")), [])
+
+            # With explicit --root, verification from root runs and fails with continue
+            proc_root = subprocess.run(
+                [str(cli_path), "--root", str(tmppath)],
+                input='{"terminationReason": "NO_TOOL_CALL"}',
+                text=True,
+                capture_output=True,
+                cwd=str(sub_dir),
+            )
+            self.assertEqual(proc_root.returncode, 0)
+            data = json.loads(proc_root.stdout.strip())
             self.assertEqual(data.get("decision"), "continue")
             self.assertIn("Verification from root", data.get("reason", ""))
 
@@ -1371,6 +1401,650 @@ class TestCommandCenterSpawnDisarm(BaseStopGateTestCase):
         stdin_input = json.dumps({"terminationReason": "NO_TOOL_CALL"})
         res = run_adaptive_gate(self.test_root, stdin_input)
         self.assertEqual(res, {}, "Stop gate must disarm and return {} when .spawn_disarm exists")
+
+
+
+class TestNoProjectGateBypass(unittest.TestCase):
+    """
+    Acceptance tests for Ticket 01:
+    - [GATE-NOPROJ-01]: No-Project Gate Bypass and Empty workspacePaths Guard.
+    - [ERR-GATE-BOUNDARY-01]: Malformed JSON stdin, invalid workspacePaths schema, and non-existent/inaccessible target path handling.
+    """
+
+    def setUp(self) -> None:
+        if resolve_target_repo is None or run_adaptive_gate is None:
+            self.fail("resolve_target_repo or run_adaptive_gate could not be imported")
+
+    def test_gate_noproj_omitted_workspace_paths_disarms(self) -> None:
+        """[GATE-NOPROJ-01] Omitted workspacePaths returns None and disarms to {}."""
+        payload = {"terminationReason": "NO_TOOL_CALL"}
+        target = resolve_target_repo(None, payload)
+        self.assertIsNone(target, "resolve_target_repo must return None when workspacePaths is omitted")
+
+        res = run_adaptive_gate(None, json.dumps(payload))
+        self.assertEqual(res, {}, "run_adaptive_gate must disarm to {} when workspacePaths is omitted")
+
+    def test_gate_noproj_empty_workspace_paths_disarms(self) -> None:
+        """[GATE-NOPROJ-01] Empty workspacePaths [] returns None and disarms to {}."""
+        payload = {"terminationReason": "NO_TOOL_CALL", "workspacePaths": []}
+        target = resolve_target_repo(None, payload)
+        self.assertIsNone(target, "resolve_target_repo must return None when workspacePaths is empty list")
+
+        res = run_adaptive_gate(None, json.dumps(payload))
+        self.assertEqual(res, {}, "run_adaptive_gate must disarm to {} when workspacePaths is empty list")
+
+    def test_gate_noproj_blank_or_whitespace_workspace_paths_disarms(self) -> None:
+        """[GATE-NOPROJ-01] Blank or whitespace workspacePaths returns None and disarms to {}."""
+        for blank_path in ["", "   ", "\t\n  "]:
+            payload = {"terminationReason": "NO_TOOL_CALL", "workspacePaths": [blank_path]}
+            target = resolve_target_repo(None, payload)
+            self.assertIsNone(target, f"resolve_target_repo must return None for blank path {blank_path!r}")
+
+            res = run_adaptive_gate(None, json.dumps(payload))
+            self.assertEqual(res, {}, f"run_adaptive_gate must disarm to {{}} for blank path {blank_path!r}")
+
+    def test_err_boundary_non_list_workspace_paths_schema(self) -> None:
+        """[ERR-GATE-BOUNDARY-01] Non-list workspacePaths schema fails safe to None and {}."""
+        non_list_values = [
+            "/tmp/foo",
+            123,
+            None,
+            {},
+            True,
+            3.14,
+        ]
+        for val in non_list_values:
+            payload = {"terminationReason": "NO_TOOL_CALL", "workspacePaths": val}
+            target = resolve_target_repo(None, payload)
+            self.assertIsNone(target, f"resolve_target_repo must return None for non-list schema {val!r}")
+
+            res = run_adaptive_gate(None, json.dumps(payload))
+            self.assertEqual(res, {}, f"run_adaptive_gate must disarm to {{}} for non-list schema {val!r}")
+
+    def test_err_boundary_non_string_elements_no_coercion(self) -> None:
+        """[ERR-GATE-BOUNDARY-01] Non-string elements in workspacePaths must not be coerced via str()."""
+        non_string_elements = [
+            [None],
+            [123],
+            [{}],
+            [[]],
+            [True],
+            [False],
+        ]
+        for elem_list in non_string_elements:
+            payload = {"terminationReason": "NO_TOOL_CALL", "workspacePaths": elem_list}
+            target = resolve_target_repo(None, payload)
+            self.assertIsNone(target, f"Non-string element {elem_list!r} must not be coerced via str()")
+
+            res = run_adaptive_gate(None, json.dumps(payload))
+            self.assertEqual(res, {}, f"Non-string element {elem_list!r} must disarm to {{}}")
+
+    def test_err_boundary_malformed_json_fails_safe(self) -> None:
+        """[ERR-GATE-BOUNDARY-01] Malformed JSON fails safe without raising unhandled exceptions."""
+        malformed_inputs = [
+            "",
+            "   ",
+            "{",
+            "not a json",
+            "null",
+            "123",
+            '{"terminationReason":',
+        ]
+        for bad_input in malformed_inputs:
+            res = run_adaptive_gate(None, bad_input)
+            self.assertEqual(res, {}, f"Malformed input {bad_input!r} must fail safe to {{}}")
+
+    def test_err_boundary_non_existent_target_path(self) -> None:
+        """[ERR-GATE-BOUNDARY-01] Non-existent target directory fails safe to None and {}."""
+        payload = {
+            "terminationReason": "NO_TOOL_CALL",
+            "workspacePaths": ["/path/does/not/exist/ever/agy_matt_test_12345"],
+        }
+        target = resolve_target_repo(None, payload)
+        self.assertIsNone(target, "Non-existent path must resolve to None")
+
+        res = run_adaptive_gate(None, json.dumps(payload))
+        self.assertEqual(res, {}, "Non-existent path must disarm to {}")
+
+    def test_err_boundary_regular_file_target(self) -> None:
+        """[ERR-GATE-BOUNDARY-01] Target pointing to regular file fails safe to None and {}."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            file_path = Path(tmpdir) / "regular_file.txt"
+            file_path.write_text("hello world\n", encoding="utf-8")
+
+            payload = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(file_path)],
+            }
+            target = resolve_target_repo(None, payload)
+            self.assertIsNone(target, "Regular file target must resolve to None")
+
+            res = run_adaptive_gate(None, json.dumps(payload))
+            self.assertEqual(res, {}, "Regular file target must disarm to {}")
+
+    def test_err_boundary_dangling_symlink_target(self) -> None:
+        """[ERR-GATE-BOUNDARY-01] Target pointing to dangling symlink fails safe to None and {}."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dangling = Path(tmpdir) / "dangling_link"
+            dangling.symlink_to(Path(tmpdir) / "does_not_exist")
+
+            payload = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(dangling)],
+            }
+            target = resolve_target_repo(None, payload)
+            self.assertIsNone(target, "Dangling symlink target must resolve to None")
+
+            res = run_adaptive_gate(None, json.dumps(payload))
+            self.assertEqual(res, {}, "Dangling symlink target must disarm to {}")
+
+    def test_err_boundary_permission_revoked_directory(self) -> None:
+        """[ERR-GATE-BOUNDARY-01] Target pointing to permission-revoked (chmod 000) dir fails safe."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            unreadable = Path(tmpdir) / "unreadable_dir"
+            unreadable.mkdir()
+            try:
+                os.chmod(unreadable, 0)
+                payload = {
+                    "terminationReason": "NO_TOOL_CALL",
+                    "workspacePaths": [str(unreadable)],
+                }
+                target = resolve_target_repo(None, payload)
+                self.assertIsNone(target, "Permission-revoked directory must resolve to None")
+
+                res = run_adaptive_gate(None, json.dumps(payload))
+                self.assertEqual(res, {}, "Permission-revoked directory must disarm to {}")
+            finally:
+                os.chmod(unreadable, 0o755)
+
+    def test_valid_project_workspace_preserved(self) -> None:
+        """Active project workspace in workspacePaths resolves to directory without disarming."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir).resolve()
+            payload = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(tmppath)],
+            }
+            target = resolve_target_repo(None, payload)
+            self.assertEqual(target, tmppath, "Valid workspace directory must resolve to target path")
+
+    def test_explicit_root_cli_preserved(self) -> None:
+        """Explicit repo_dir (--root) argument is preserved regardless of payload."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir).resolve()
+            target = resolve_target_repo(tmppath, {})
+            self.assertEqual(target, tmppath, "Explicit repo_dir must resolve to target path")
+
+
+class TestPluginSelfTargetGuard(unittest.TestCase):
+    """
+    Acceptance tests for Ticket 03:
+    - [GATE-SELF-01]: Defense-in-depth Plugin Self-Target Guard disarms on global and workspace plugin install paths.
+    - [GATE-DEV-01]: Active source repository development, real project workspaces, and explicit --root CLI invocations execute Tier 1-4 normally.
+    """
+
+    def setUp(self) -> None:
+        if resolve_target_repo is None or run_adaptive_gate is None:
+            self.fail("resolve_target_repo or run_adaptive_gate could not be imported")
+
+    def test_gate_self_global_plugin_physical_dir_disarms(self) -> None:
+        """[GATE-SELF-01] Target in ~/.gemini/config/plugins/agy-matt disarms to None and {}."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin_dir = Path(tmpdir) / ".gemini" / "config" / "plugins" / "agy-matt"
+            plugin_dir.mkdir(parents=True)
+            payload = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(plugin_dir)],
+            }
+            target = resolve_target_repo(None, payload)
+            self.assertIsNone(target, "Global installed plugin directory must resolve to None")
+
+            res = run_adaptive_gate(None, json.dumps(payload))
+            self.assertEqual(res, {}, "Global installed plugin directory must disarm to {}")
+
+    def test_gate_self_project_plugin_physical_dir_disarms(self) -> None:
+        """[GATE-SELF-01] Target in <project>/.agents/plugins/agy-matt disarms to None and {}."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin_dir = Path(tmpdir) / "consumer-repo" / ".agents" / "plugins" / "agy-matt"
+            plugin_dir.mkdir(parents=True)
+            payload = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(plugin_dir)],
+            }
+            target = resolve_target_repo(None, payload)
+            self.assertIsNone(target, "Project-level installed plugin directory must resolve to None")
+
+            res = run_adaptive_gate(None, json.dumps(payload))
+            self.assertEqual(res, {}, "Project-level installed plugin directory must disarm to {}")
+
+    def test_gate_self_symlink_inside_plugin_root_pointing_to_source_checkout_disarms(self) -> None:
+        """[GATE-SELF-01] Symlink inside plugin install root pointing to external source checkout disarms."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_checkout = Path(tmpdir) / "source-checkout"
+            source_checkout.mkdir()
+            plugin_parent = Path(tmpdir) / ".gemini" / "config" / "plugins"
+            plugin_parent.mkdir(parents=True)
+            plugin_symlink = plugin_parent / "agy-matt"
+            plugin_symlink.symlink_to(source_checkout)
+
+            payload = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(plugin_symlink)],
+            }
+            target = resolve_target_repo(None, payload)
+            self.assertIsNone(
+                target,
+                "Symlink whose normalized path is inside plugin install root must resolve to None",
+            )
+
+            res = run_adaptive_gate(None, json.dumps(payload))
+            self.assertEqual(
+                res,
+                {},
+                "Symlink whose normalized path is inside plugin install root must disarm to {}",
+            )
+
+    def test_gate_self_external_symlink_pointing_to_plugin_root_disarms(self) -> None:
+        """[GATE-SELF-01] External symlink pointing into plugin install root disarms."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            real_plugin = Path(tmpdir) / ".gemini" / "config" / "plugins" / "agy-matt"
+            real_plugin.mkdir(parents=True)
+            external_symlink = Path(tmpdir) / "external-link"
+            external_symlink.symlink_to(real_plugin)
+
+            payload = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(external_symlink)],
+            }
+            target = resolve_target_repo(None, payload)
+            self.assertIsNone(
+                target,
+                "External symlink resolving to plugin install root must resolve to None",
+            )
+
+            res = run_adaptive_gate(None, json.dumps(payload))
+            self.assertEqual(
+                res,
+                {},
+                "External symlink resolving to plugin install root must disarm to {}",
+            )
+
+    def test_gate_self_repo_root_inside_plugin_dir_disarms(self) -> None:
+        """[GATE-SELF-01] Matching REPO_ROOT when REPO_ROOT resides in plugin install root disarms."""
+        from scripts.internal import adaptive_gate as ag_mod
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin_root = Path(tmpdir) / ".agents" / "plugins" / "agy-matt"
+            plugin_root.mkdir(parents=True)
+            external_symlink = Path(tmpdir) / "worktree-symlink"
+            external_symlink.symlink_to(plugin_root)
+
+            original_repo_root = ag_mod.REPO_ROOT
+            try:
+                ag_mod.REPO_ROOT = plugin_root.resolve()
+                payload = {
+                    "terminationReason": "NO_TOOL_CALL",
+                    "workspacePaths": [str(external_symlink)],
+                }
+                target = resolve_target_repo(None, payload)
+                self.assertIsNone(
+                    target,
+                    "Target matching REPO_ROOT when REPO_ROOT is in plugin root must resolve to None",
+                )
+
+                res = run_adaptive_gate(None, json.dumps(payload))
+                self.assertEqual(
+                    res,
+                    {},
+                    "Target matching REPO_ROOT when REPO_ROOT is in plugin root must disarm to {}",
+                )
+            finally:
+                ag_mod.REPO_ROOT = original_repo_root
+
+    def test_gate_self_check_unsignaled_ticket_commits_disarms(self) -> None:
+        """[GATE-SELF-01] check_unsignaled_ticket_commits disarms cleanly when target is plugin directory."""
+        if check_unsignaled_ticket_commits is None:
+            self.skipTest("check_unsignaled_ticket_commits is unavailable")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin_dir = Path(tmpdir) / ".gemini" / "config" / "plugins" / "agy-matt"
+            plugin_dir.mkdir(parents=True)
+            payload = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(plugin_dir)],
+            }
+            res = check_unsignaled_ticket_commits(None, payload)
+            self.assertEqual(
+                res,
+                {"healed": False, "disarmed": True, "reason": "No target repository resolved"},
+            )
+
+    def test_gate_dev_active_source_checkout_outside_plugin_root_preserved(self) -> None:
+        """[GATE-DEV-01] Active agy-matt source repository outside plugin roots is preserved and not disarmed."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dev_root = Path(tmpdir) / "agy-matt-source"
+            dev_root.mkdir()
+            payload = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(dev_root)],
+            }
+            target = resolve_target_repo(None, payload)
+            self.assertEqual(target, dev_root.resolve(), "Active dev source checkout must not resolve to None")
+
+    def test_gate_dev_consumer_project_workspace_preserved(self) -> None:
+        """[GATE-DEV-01] Consumer project workspace with plugin inside .agents/plugins is preserved."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            project_dir = Path(tmpdir) / "consumer-app"
+            plugin_dir = project_dir / ".agents" / "plugins" / "agy-matt"
+            plugin_dir.mkdir(parents=True)
+
+            payload = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(project_dir)],
+            }
+            target = resolve_target_repo(None, payload)
+            self.assertEqual(
+                target,
+                project_dir.resolve(),
+                "Consumer project root must resolve to project path, not None",
+            )
+
+    def test_gate_dev_explicit_root_cli_preserved(self) -> None:
+        """[GATE-DEV-01] Explicit repo_dir (--root) override is preserved even if in plugin root."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin_dir = Path(tmpdir) / ".gemini" / "config" / "plugins" / "agy-matt"
+            plugin_dir.mkdir(parents=True)
+
+            target = resolve_target_repo(plugin_dir, {})
+            self.assertEqual(
+                target,
+                plugin_dir.resolve(),
+                "Explicit repo_dir CLI override must be preserved",
+            )
+
+
+class TestIdempotentDisarmAndCliAlignment(unittest.TestCase):
+    """
+    Acceptance tests for Ticket 05 / Scenario [EDGE-GATE-IDEMP-01]:
+    - Repeated hook runs without --root carrying empty workspacePaths disarm idempotently with zero mutations.
+    - Repeated hook runs pointing to installed plugin directory disarm idempotently with zero mutations.
+    - Repeated check_unsignaled_ticket_commits returns {"healed": False, "disarmed": True, ...} with zero mutations.
+    - Subdirectory CLI entrypoint with piped stdin without --root returns {} repeatedly with zero mutations.
+    - Manual sys.stdin.isatty() CLI invocation without --root disarms to {} with zero mutations.
+    - Manual sys.stdin.isatty() CLI invocation with --root preserves explicit repository resolution.
+    - CLI --handle-stop without --root disarms to {"healed": False, "disarmed": True, ...} with zero mutations.
+    - CLI --handle-stop with --root preserves explicit repository resolution.
+    """
+
+    def test_edge_gate_idemp_repeated_hook_runs_empty_workspace_paths(self) -> None:
+        """[EDGE-GATE-IDEMP-01] Repeated hook invocations with empty workspacePaths return {} with zero mutations."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            payload_str = json.dumps({"terminationReason": "NO_TOOL_CALL", "workspacePaths": []})
+
+            for _ in range(3):
+                res = run_adaptive_gate(None, payload_str)
+                self.assertEqual(res, {}, "Disarmed hook invocation must return empty dict {}")
+                self.assertEqual(list(tmppath.glob(".pending_signal_*.json")), [])
+                self.assertFalse((tmppath / ".scratch").exists())
+
+    def test_edge_gate_idemp_repeated_hook_runs_self_targeted_plugin_dir(self) -> None:
+        """[EDGE-GATE-IDEMP-01] Repeated hook invocations for installed plugin dir return {} with zero mutations."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin_dir = Path(tmpdir) / ".gemini" / "config" / "plugins" / "agy-matt"
+            plugin_dir.mkdir(parents=True)
+            payload_str = json.dumps({"terminationReason": "NO_TOOL_CALL", "workspacePaths": [str(plugin_dir)]})
+
+            for _ in range(3):
+                res = run_adaptive_gate(None, payload_str)
+                self.assertEqual(res, {}, "Self-targeted hook invocation must disarm to {}")
+                self.assertEqual(list(plugin_dir.glob(".pending_signal_*.json")), [])
+                self.assertFalse((plugin_dir / ".scratch").exists())
+
+    def test_edge_gate_idemp_repeated_check_unsignaled_ticket_commits_disarm(self) -> None:
+        """[EDGE-GATE-IDEMP-01] Repeated check_unsignaled_ticket_commits returns disarmed status with zero mutations."""
+        if check_unsignaled_ticket_commits is None:
+            self.skipTest("check_unsignaled_ticket_commits unavailable")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            plugin_dir = tmppath / ".gemini" / "config" / "plugins" / "agy-matt"
+            plugin_dir.mkdir(parents=True)
+
+            expected = {"healed": False, "disarmed": True, "reason": "No target repository resolved"}
+
+            # Sequential calls without repo_dir and empty workspacePaths
+            for _ in range(3):
+                res = check_unsignaled_ticket_commits(None, {"workspacePaths": []})
+                self.assertEqual(res, expected)
+                self.assertEqual(list(tmppath.glob(".pending_signal_*.json")), [])
+                self.assertFalse((tmppath / ".scratch").exists())
+
+            # Sequential calls with self-targeted plugin directory
+            for _ in range(3):
+                res = check_unsignaled_ticket_commits(None, {"workspacePaths": [str(plugin_dir)]})
+                self.assertEqual(res, expected)
+                self.assertEqual(list(plugin_dir.glob(".pending_signal_*.json")), [])
+                self.assertFalse((plugin_dir / ".scratch").exists())
+
+    def test_edge_gate_idemp_piped_stdin_from_subdirectory_without_root(self) -> None:
+        """[EDGE-GATE-IDEMP-01] Piped stdin from git subdirectory without --root disarms to {} repeatedly with zero mutations."""
+        cli_path = REPO_ROOT / "scripts" / "adaptive-gate.sh"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            subprocess.run(["git", "init"], cwd=str(tmppath), capture_output=True, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(tmppath), check=True)
+            subprocess.run(["git", "config", "user.name", "Test Bot"], cwd=str(tmppath), check=True)
+
+            scripts_dir = tmppath / "scripts"
+            scripts_dir.mkdir(parents=True)
+            fail_sh = scripts_dir / "verify-build.sh"
+            fail_sh.write_text("#!/bin/bash\necho 'Fail' >&2\nexit 1\n")
+            fail_sh.chmod(fail_sh.stat().st_mode | stat.S_IEXEC)
+
+            sub_dir = tmppath / "packages" / "submodule"
+            sub_dir.mkdir(parents=True)
+
+            for _ in range(3):
+                proc = subprocess.run(
+                    [str(cli_path)],
+                    input='{"terminationReason": "NO_TOOL_CALL"}',
+                    text=True,
+                    capture_output=True,
+                    cwd=str(sub_dir),
+                )
+                self.assertEqual(proc.returncode, 0)
+                self.assertEqual(proc.stdout.strip(), "{}")
+                self.assertEqual(list(tmppath.glob(".pending_signal_*.json")), [])
+                self.assertEqual(list(sub_dir.glob(".pending_signal_*.json")), [])
+                self.assertFalse((tmppath / ".scratch").exists())
+                self.assertFalse((sub_dir / ".scratch").exists())
+
+    def test_edge_gate_idemp_tty_invocation_without_root_disarms(self) -> None:
+        """[EDGE-GATE-IDEMP-01] Manual sys.stdin.isatty() CLI invocation without --root disarms to {} with zero mutations."""
+        import pty
+        gate_script = REPO_ROOT / "scripts" / "internal" / "adaptive_gate.py"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            for _ in range(2):
+                master, slave = pty.openpty()
+                try:
+                    proc = subprocess.run(
+                        [sys.executable, str(gate_script)],
+                        stdin=slave,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        cwd=str(tmppath),
+                        timeout=10,
+                    )
+                finally:
+                    os.close(slave)
+                    os.close(master)
+
+                self.assertEqual(proc.returncode, 0)
+                self.assertEqual(proc.stdout.strip(), "{}")
+                self.assertEqual(list(tmppath.glob(".pending_signal_*.json")), [])
+                self.assertFalse((tmppath / ".scratch").exists())
+
+    def test_edge_gate_idemp_tty_invocation_with_explicit_root_preserves_resolution(self) -> None:
+        """[EDGE-GATE-IDEMP-01] sys.stdin.isatty() CLI invocation with --root preserves explicit repository resolution."""
+        import pty
+        gate_script = REPO_ROOT / "scripts" / "internal" / "adaptive_gate.py"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            scripts_dir = tmppath / "scripts"
+            scripts_dir.mkdir(parents=True)
+            fail_sh = scripts_dir / "verify-build.sh"
+            fail_sh.write_text("#!/bin/bash\necho 'Verification from root' >&2\nexit 1\n")
+            fail_sh.chmod(fail_sh.stat().st_mode | stat.S_IEXEC)
+
+            sub_dir = tmppath / "packages" / "sub"
+            sub_dir.mkdir(parents=True)
+
+            master, slave = pty.openpty()
+            try:
+                proc = subprocess.run(
+                    [sys.executable, str(gate_script), "--root", str(tmppath)],
+                    stdin=slave,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    cwd=str(sub_dir),
+                    timeout=10,
+                )
+            finally:
+                os.close(slave)
+                os.close(master)
+
+            self.assertEqual(proc.returncode, 0)
+            data = json.loads(proc.stdout.strip())
+            self.assertEqual(data.get("decision"), "continue")
+            self.assertIn("Verification from root", data.get("reason", ""))
+
+    def test_edge_gate_idemp_handle_stop_without_root_disarms(self) -> None:
+        """[EDGE-GATE-IDEMP-01] adaptive_gate.py --handle-stop without --root disarms with zero mutations."""
+        import pty
+        gate_script = REPO_ROOT / "scripts" / "internal" / "adaptive_gate.py"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+
+            # Test 1: with TTY stdin
+            master, slave = pty.openpty()
+            try:
+                proc = subprocess.run(
+                    [sys.executable, str(gate_script), "--handle-stop"],
+                    stdin=slave,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    cwd=str(tmppath),
+                    timeout=10,
+                )
+            finally:
+                os.close(slave)
+                os.close(master)
+
+            self.assertEqual(proc.returncode, 0)
+            data = json.loads(proc.stdout.strip())
+            self.assertFalse(data.get("healed"))
+            self.assertTrue(data.get("disarmed"))
+            self.assertEqual(list(tmppath.glob(".pending_signal_*.json")), [])
+            self.assertFalse((tmppath / ".scratch").exists())
+
+            # Test 2: with piped stdin carrying empty workspacePaths
+            proc_pipe = subprocess.run(
+                [sys.executable, str(gate_script), "--handle-stop"],
+                input='{"terminationReason": "NO_TOOL_CALL", "workspacePaths": []}',
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                cwd=str(tmppath),
+                timeout=10,
+            )
+            self.assertEqual(proc_pipe.returncode, 0)
+            data_pipe = json.loads(proc_pipe.stdout.strip())
+            self.assertFalse(data_pipe.get("healed"))
+            self.assertTrue(data_pipe.get("disarmed"))
+            self.assertEqual(list(tmppath.glob(".pending_signal_*.json")), [])
+            self.assertFalse((tmppath / ".scratch").exists())
+
+    def test_edge_gate_idemp_handle_stop_with_explicit_root_preserves_resolution(self) -> None:
+        """[EDGE-GATE-IDEMP-01] adaptive_gate.py --handle-stop --root <path> preserves explicit repository resolution."""
+        gate_script = REPO_ROOT / "scripts" / "internal" / "adaptive_gate.py"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            subprocess.run(["git", "init"], cwd=str(tmppath), capture_output=True, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(tmppath), check=True)
+            subprocess.run(["git", "config", "user.name", "Test Bot"], cwd=str(tmppath), check=True)
+
+            feat_dir = tmppath / ".scratch" / "feature-test"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True)
+            ticket_file = issues_dir / "01-test.md"
+            ticket_file.write_text("# 01: Test Task\n**Status:** in-progress\n")
+
+            (tmppath / "foo.txt").write_text("hello")
+            subprocess.run(["git", "add", "."], cwd=str(tmppath), check=True)
+            subprocess.run(["git", "commit", "-m", "feat(test): task (#01)"], cwd=str(tmppath), check=True)
+
+            sub_dir = tmppath / "packages" / "sub"
+            sub_dir.mkdir(parents=True)
+
+            proc = subprocess.run(
+                [sys.executable, str(gate_script), "--handle-stop", "--root", str(tmppath)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                cwd=str(sub_dir),
+                timeout=10,
+            )
+            self.assertEqual(proc.returncode, 0)
+            data = json.loads(proc.stdout.strip())
+            self.assertEqual(data.get("ticket_id"), "01")
+            self.assertFalse(data.get("disarmed", False))
+
+    def test_edge_gate_idemp_handle_stop_with_piped_workspace_paths_preserves_resolution(self) -> None:
+        """[EDGE-GATE-IDEMP-01] adaptive_gate.py --handle-stop with piped workspacePaths preserves repo resolution."""
+        gate_script = REPO_ROOT / "scripts" / "internal" / "adaptive_gate.py"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            subprocess.run(["git", "init"], cwd=str(tmppath), capture_output=True, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(tmppath), check=True)
+            subprocess.run(["git", "config", "user.name", "Test Bot"], cwd=str(tmppath), check=True)
+
+            feat_dir = tmppath / ".scratch" / "feature-piped"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True)
+            ticket_file = issues_dir / "02-test.md"
+            ticket_file.write_text("# 02: Piped Task\n**Status:** in-progress\n")
+
+            (tmppath / "bar.txt").write_text("hello")
+            subprocess.run(["git", "add", "."], cwd=str(tmppath), check=True)
+            subprocess.run(["git", "commit", "-m", "feat(test): task (#02)"], cwd=str(tmppath), check=True)
+
+            sub_dir = tmppath / "packages" / "sub"
+            sub_dir.mkdir(parents=True)
+
+            # Invocation without --root, but with valid workspacePaths in piped stdin
+            proc = subprocess.run(
+                [sys.executable, str(gate_script), "--handle-stop"],
+                input=json.dumps({"workspacePaths": [str(tmppath)]}),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                cwd=str(sub_dir),
+                timeout=10,
+            )
+            self.assertEqual(proc.returncode, 0)
+            data = json.loads(proc.stdout.strip())
+            self.assertEqual(data.get("ticket_id"), "02")
+            self.assertFalse(data.get("disarmed", False))
 
 
 if __name__ == "__main__":

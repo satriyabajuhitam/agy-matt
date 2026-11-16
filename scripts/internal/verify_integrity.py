@@ -114,6 +114,29 @@ class ValidationError:
     message: str
     line: int | None = None
 
+    def __init__(
+        self,
+        file_path: Path,
+        category: str = "",
+        message: str = "",
+        line: int | None = None,
+        *,
+        error_code: str | None = None,
+        line_number: int | None = None,
+    ) -> None:
+        self.file_path = file_path
+        self.category = error_code if error_code is not None else category
+        self.message = message
+        self.line = line_number if line_number is not None else line
+
+    @property
+    def error_code(self) -> str:
+        return self.category
+
+    @property
+    def line_number(self) -> int | None:
+        return self.line
+
     def format(self, repo_root: Path | None = None) -> str:
         display_path = self.file_path
         if repo_root:
@@ -13452,6 +13475,8 @@ SKIPPED_SCHEMES: tuple[str, ...] = (
 
 # Canonical workspace path used as fallback alias for documentation cross-references
 CANONICAL_REPO_PREFIX: str = "/srv/agy-workspaces/booster/agy-matt"
+# Top-level ephemeral gitignored directories universally exempted from missing file errors
+EPHEMERAL_GITIGNORED_DIRS: tuple[str, ...] = (".scratch", ".worktrees", ".agents")
 LINK_PATTERN: re.Pattern = re.compile(
     r"[@!]?\[([^\]]*)\]\((<[^>]+>|[^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\)"
 )
@@ -13533,6 +13558,11 @@ def load_task_graph_template(
 
 
 
+def _matches_path_prefix(raw_path: str, prefix: str) -> bool:
+    """Return True if raw_path equals prefix or resides directly beneath it on a slash boundary."""
+    return raw_path == prefix or raw_path.startswith(prefix + "/")
+
+
 class LinkIntegrityValidator:
     """
     Validates offline internal Markdown links and anchors across the plugin.
@@ -13553,7 +13583,7 @@ class LinkIntegrityValidator:
       - fenced code blocks (``` or ~~~) and inline code spans (`...`)
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._anchor_cache: dict[Path, set[str]] = {}
 
     def extract_file_anchors(self, file_path: Path) -> set[str]:
@@ -13617,8 +13647,24 @@ class LinkIntegrityValidator:
         errors: list[ValidationError] = []
         try:
             content = file_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return 0, [
+                ValidationError(
+                    file_path=file_path,
+                    category="FILE_READ_ERROR",
+                    message=f"Could not read markdown file: {exc}",
+                    line=0,
+                )
+            ]
         except Exception as exc:
-            return 0, [ValidationError(file_path, "FILE_READ_ERROR", f"Could not read markdown file: {exc}")]
+            return 0, [
+                ValidationError(
+                    file_path=file_path,
+                    category="FILE_READ_ERROR",
+                    message=f"Could not read markdown file: {exc}",
+                    line=0,
+                )
+            ]
 
         lines = content.splitlines()
         in_fence = False
@@ -13654,35 +13700,85 @@ class LinkIntegrityValidator:
                     url_part, fragment = raw_target, ""
 
                 # Resolve target file path
+                resolved_root_path = root_dir.resolve()
+                resolved_root_str = resolved_root_path.as_posix().rstrip("/")
+                canonical_prefix_str = CANONICAL_REPO_PREFIX.rstrip("/")
+
+                is_workspace_target = False
+                is_sibling_prefix = False
+
                 if url_part.startswith("file://"):
                     raw_path = unquote(url_part[7:])
-                    resolved_root = root_dir.resolve().as_posix()
-                    if raw_path.startswith(resolved_root):
-                        rel = raw_path[len(resolved_root):].lstrip("/")
-                        target_path = (root_dir / rel).resolve()
-                    elif raw_path.startswith(CANONICAL_REPO_PREFIX):
+                    if _matches_path_prefix(raw_path, resolved_root_str):
+                        is_workspace_target = True
+                        rel = raw_path[len(resolved_root_str):].lstrip("/")
+                        target_path = (resolved_root_path / rel).resolve()
+                    elif _matches_path_prefix(raw_path, "<root_dir>"):
+                        is_workspace_target = True
+                        rel = raw_path[len("<root_dir>"):].lstrip("/")
+                        target_path = (resolved_root_path / rel).resolve()
+                    elif _matches_path_prefix(raw_path, canonical_prefix_str):
                         # Dynamic fallback for cross-environment portability
-                        rel = raw_path[len(CANONICAL_REPO_PREFIX):].lstrip("/")
-                        target_path = (root_dir / rel).resolve()
+                        is_workspace_target = True
+                        rel = raw_path[len(canonical_prefix_str):].lstrip("/")
+                        target_path = (resolved_root_path / rel).resolve()
                     else:
+                        # Detect sibling-prefix: starts with prefix without slash boundary
+                        if (
+                            (raw_path.startswith(resolved_root_str) and not _matches_path_prefix(raw_path, resolved_root_str))
+                            or (raw_path.startswith(canonical_prefix_str) and not _matches_path_prefix(raw_path, canonical_prefix_str))
+                        ):
+                            is_sibling_prefix = True
                         p = Path(raw_path)
                         if not p.is_absolute():
-                            target_path = (root_dir / raw_path).resolve()
+                            is_workspace_target = True
+                            target_path = (resolved_root_path / raw_path).resolve()
                         else:
                             target_path = p.resolve()
                 elif url_part == "":
+                    is_workspace_target = True
                     target_path = file_path.resolve()
                 else:
+                    is_workspace_target = True
                     target_path = (file_path.parent / unquote(url_part)).resolve()
+
+                try:
+                    rel_to_root = target_path.relative_to(resolved_root_path)
+                    is_confined = True
+                except ValueError:
+                    is_confined = False
+
+                # Traversal escape and sibling URI rejection:
+                # 1. Sibling-prefix URIs are strictly rejected
+                # 2. Workspace targets (relative links, file://<root_dir>, canonical prefix) must never resolve outside root_dir
+                # 3. Ephemeral gitignored references outside root_dir must never be accepted
+                if is_sibling_prefix or (is_workspace_target and not is_confined) or (not is_confined and any(part in EPHEMERAL_GITIGNORED_DIRS for part in target_path.parts)):
+                    errors.append(
+                        ValidationError(
+                            file_path,
+                            "BROKEN_INTERNAL_LINK",
+                            f"Target file does not exist: '{raw_target}' (resolved to '{target_path}')",
+                            line=line_no,
+                        )
+                    )
+                    continue
 
                 # 1. Assert file exists
                 if not target_path.exists():
+                    # Ephemeral Gitignored Link Exemption:
+                    # Missing targets strictly confined within root_dir whose top-level
+                    # relative segment is in EPHEMERAL_GITIGNORED_DIRS are universally exempted.
+                    if is_confined and rel_to_root.parts and rel_to_root.parts[0] in EPHEMERAL_GITIGNORED_DIRS:
+                        continue
+
+                    # Template placeholder exemptions
                     if (
                         file_path.name.endswith("-template.md") or "templates" in file_path.parts or "resources" in file_path.parts
                     ) and (
                         url_part.startswith("./issues/")
                         or url_part.startswith("issues/")
                         or url_part.startswith(".scratch/")
+                        or url_part.startswith("./.scratch/")
                         or "<slug>" in url_part
                         or "<feature-slug>" in url_part
                     ):
