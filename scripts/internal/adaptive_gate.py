@@ -39,18 +39,18 @@ try:
     from scripts.internal.verify_integrity import ManifestValidator
 except ImportError:
     try:
-        from execution_state import (  # type: ignore[no-redef]
+        from execution_state import (  # type: ignore[no-redef,import-not-found]
             STAGE_5_COMMIT_AND_RESOLVE,
             load_execution_state,
         )
-        from resolve_ticket import is_dag_completed, resolve_ticket_atomic  # type: ignore[no-redef]
-        from verify_integrity import ManifestValidator  # type: ignore[no-redef]
+        from resolve_ticket import is_dag_completed, resolve_ticket_atomic  # type: ignore[no-redef,import-not-found]
+        from verify_integrity import ManifestValidator  # type: ignore[no-redef,import-not-found]
     except ImportError:
         STAGE_5_COMMIT_AND_RESOLVE = "STAGE_5_COMMIT_AND_RESOLVE"
         load_execution_state = None  # type: ignore[assignment]
         is_dag_completed = None  # type: ignore[assignment]
         resolve_ticket_atomic = None  # type: ignore[assignment]
-        ManifestValidator = None  # type: ignore[assignment]
+        ManifestValidator = None  # type: ignore[assignment,misc]
 
 DEFAULT_TIMEOUT = 180
 
@@ -920,7 +920,7 @@ def check_unsignaled_ticket_commits(
         sf = sdir / "execution-state.json"
         if sf.is_file():
             exec_state: Optional[Dict[str, Any]] = None
-            if load_execution_state:
+            if load_execution_state is not None:
                 try:
                     exec_state = load_execution_state(sdir)
                 except (json.JSONDecodeError, OSError, ValueError):
@@ -954,7 +954,7 @@ def check_unsignaled_ticket_commits(
     issues_dir = feature_dir / "issues" if (feature_dir / "issues").is_dir() else feature_dir
 
     # Idempotency check: prevent duplicate signal dispatch if this slice commit was already signaled
-    v = ManifestValidator() if ManifestValidator else None
+    v = ManifestValidator() if ManifestValidator is not None else None
     anchor_file = v._resolve_session_anchor_path(feature_dir) if v else (feature_dir / "session.json")
     anchor_data: Optional[Dict[str, Any]] = None
     if anchor_file and anchor_file.is_file():

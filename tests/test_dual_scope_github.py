@@ -25,7 +25,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
@@ -458,6 +458,489 @@ class TestDualScopeGitHubCompatibility(unittest.TestCase):
             self.assertEqual(target_b, passing_proj.resolve())
             res_b = run_adaptive_gate(None, json.dumps(payload_passing_first))
             self.assertEqual(res_b, {})
+
+
+class TestDualScopeCoexistenceAndBoundaries(unittest.TestCase):
+    """
+    Acceptance tests for Ticket 07:
+    - [ERR-DUAL-01]: Corrupt, missing, or dangling-symlink workspacePaths payloads under global
+                     installs (git clone or ./install.sh --global --copy) fail safe without self-gating.
+    - [EDGE-DUAL-01]: Symlinked global installation and dual-scope coexistence preserve source
+                      and project gating while guarding plugin paths and no-project sessions.
+    """
+
+    def _create_github_clone(self, target_dir: Path) -> Path:
+        """
+        Simulate a fresh git clone of agy-matt into target_dir.
+        Clones from local repository and overlays working tree scripts/assets
+        while guaranteeing .scratch, .worktrees, and .agents are absent.
+        """
+        target_dir.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["git", "clone", "--depth", "1", f"file://{REPO_ROOT}", str(target_dir)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+        for rel_dir in ["scripts", "rules", "skills", "agents", "schemas", "templates"]:
+            src_path = REPO_ROOT / rel_dir
+            if src_path.is_dir():
+                dst_path = target_dir / rel_dir
+                if dst_path.exists():
+                    shutil.rmtree(dst_path)
+                shutil.copytree(
+                    src_path,
+                    dst_path,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                )
+        for rel_file in ["plugin.json", "hooks.json", "README.md", "icon.png"]:
+            src_file = REPO_ROOT / rel_file
+            if src_file.is_file():
+                shutil.copy2(src_file, target_dir / rel_file)
+
+        for ephem in [".scratch", ".worktrees", ".agents"]:
+            ephem_path = target_dir / ephem
+            if ephem_path.exists():
+                if ephem_path.is_dir():
+                    shutil.rmtree(ephem_path)
+                else:
+                    ephem_path.unlink()
+
+        return target_dir
+
+    def _create_copy_install(self, home_dir: Path) -> Path:
+        """
+        Execute ./install.sh --global --copy with HOME=home_dir in isolation.
+        Returns the installed plugin root at <HOME>/.gemini/config/plugins/agy-matt.
+        """
+        home_dir.mkdir(parents=True, exist_ok=True)
+        env = {**os.environ, "HOME": str(home_dir)}
+        proc = subprocess.run(
+            [str(REPO_ROOT / "install.sh"), "--global", "--copy"],
+            env=env,
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(proc.returncode, 0, f"install.sh --global --copy failed: {proc.stderr}")
+        installed_plugin = home_dir / ".gemini" / "config" / "plugins" / "agy-matt"
+        self.assertTrue(installed_plugin.is_dir(), f"Copied plugin dir missing at {installed_plugin}")
+        return installed_plugin
+
+    def _create_failing_project(self, project_dir: Path, failure_msg: str = "tier 1 build failure") -> Path:
+        """Create a consumer project with a failing Tier 1 verification script."""
+        project_dir.mkdir(parents=True, exist_ok=True)
+        scripts_dir = project_dir / "scripts"
+        scripts_dir.mkdir(parents=True, exist_ok=True)
+        verify_build = scripts_dir / "verify-build.sh"
+        verify_build.write_text(f"#!/bin/sh\necho '{failure_msg}'\nexit 1\n", encoding="utf-8")
+        verify_build.chmod(verify_build.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        return project_dir
+
+    def _create_passing_project(self, project_dir: Path) -> Path:
+        """Create a consumer project with a passing Tier 1 verification script."""
+        project_dir.mkdir(parents=True, exist_ok=True)
+        scripts_dir = project_dir / "scripts"
+        scripts_dir.mkdir(parents=True, exist_ok=True)
+        verify_build = scripts_dir / "verify-build.sh"
+        verify_build.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        verify_build.chmod(verify_build.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        return project_dir
+
+    # =========================================================================
+    # Acceptance Scenario [ERR-DUAL-01]: Corrupt, Missing, and Broken Payloads
+    # =========================================================================
+
+    def test_err_dual_01_global_copy_boundary_payload_failures_disarm_cleanly(self) -> None:
+        """
+        [ERR-DUAL-01] Global copy install (./install.sh --global --copy) disarms to {} with exit 0
+        when hook stdin payload is empty, malformed, omits workspacePaths, contains non-strings,
+        or references missing dirs or dangling symlinks, never falling back to REPO_ROOT or cwd.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            temp_root = Path(tmpdir).resolve()
+            home_dir = temp_root / "userhome"
+            global_plugin = self._create_copy_install(home_dir)
+
+            # Equip global plugin with a failing Tier 1 check to verify zero fallback to self/cwd
+            scripts_dir = global_plugin / "scripts"
+            scripts_dir.mkdir(parents=True, exist_ok=True)
+            self._create_failing_project(global_plugin, failure_msg="ERR-DUAL-01 fallback leak detected")
+
+            gate_sh = global_plugin / "scripts" / "adaptive-gate.sh"
+            self.assertTrue(gate_sh.is_file(), f"adaptive-gate.sh missing in {global_plugin}")
+
+            # Create a dangling symlink pointing to a nonexistent target
+            dangling_link = temp_root / "broken_symlink_target"
+            os.symlink(temp_root / "does_not_exist_target_dir", dangling_link)
+            self.assertTrue(dangling_link.is_symlink(), "dangling_link must be a symlink")
+            self.assertFalse(dangling_link.exists(), "dangling_link target must not exist")
+
+            boundary_cases: List[Tuple[str, str]] = [
+                ("", "empty stdin"),
+                ("    \n\t  ", "whitespace stdin"),
+                ("{malformed: true, invalid json", "malformed JSON"),
+                (json.dumps({"terminationReason": "NO_TOOL_CALL"}), "omitted workspacePaths"),
+                (json.dumps({"terminationReason": "NO_TOOL_CALL", "workspacePaths": [None]}), "null in workspacePaths"),
+                (json.dumps({"terminationReason": "NO_TOOL_CALL", "workspacePaths": [12345]}), "integer in workspacePaths"),
+                (json.dumps({"terminationReason": "NO_TOOL_CALL", "workspacePaths": [{}]}), "dict in workspacePaths"),
+                (
+                    json.dumps({
+                        "terminationReason": "NO_TOOL_CALL",
+                        "workspacePaths": [str(temp_root / "missing_dir_path")],
+                    }),
+                    "missing directory",
+                ),
+                (
+                    json.dumps({
+                        "terminationReason": "NO_TOOL_CALL",
+                        "workspacePaths": [str(dangling_link)],
+                    }),
+                    "dangling broken symlink",
+                ),
+            ]
+
+            for raw_stdin, scenario_name in boundary_cases:
+                # 1. Python API verification
+                if raw_stdin.strip() and not raw_stdin.startswith("{malformed"):
+                    try:
+                        parsed_payload = json.loads(raw_stdin)
+                        if isinstance(parsed_payload, dict):
+                            resolved_dir = resolve_target_repo(None, parsed_payload)
+                            self.assertIsNone(
+                                resolved_dir,
+                                f"resolve_target_repo must return None for {scenario_name}, got {resolved_dir}",
+                            )
+                    except json.JSONDecodeError:
+                        pass
+
+                res_py = run_adaptive_gate(None, raw_stdin)
+                self.assertEqual(
+                    res_py,
+                    {},
+                    f"run_adaptive_gate must return {{}} for {scenario_name}, got: {res_py}",
+                )
+
+                # 2. Subprocess adaptive-gate.sh execution with cwd=global_plugin
+                proc = subprocess.run(
+                    [str(gate_sh)],
+                    input=raw_stdin,
+                    cwd=str(global_plugin),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"adaptive-gate.sh must exit 0 for {scenario_name}, got {proc.returncode}: {proc.stderr}",
+                )
+                self.assertEqual(
+                    proc.stdout.strip(),
+                    "{}",
+                    f"adaptive-gate.sh must print {{}} on stdout for {scenario_name}, got: {proc.stdout!r}",
+                )
+
+    def test_err_dual_01_global_clone_boundary_payload_failures_disarm_cleanly(self) -> None:
+        """
+        [ERR-DUAL-01] Global git clone install disarms to {} with exit 0 when hook stdin payload
+        is corrupt, missing, non-string, or dangling symlink, never falling back to REPO_ROOT or cwd.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            temp_root = Path(tmpdir).resolve()
+            clone_dir = temp_root / ".gemini" / "config" / "plugins" / "agy-matt"
+            self._create_github_clone(clone_dir)
+
+            # Equip clone with failing verification check to ensure zero self-gating fallback
+            self._create_failing_project(clone_dir, failure_msg="ERR-DUAL-01 clone fallback leak")
+
+            gate_sh = clone_dir / "scripts" / "adaptive-gate.sh"
+            self.assertTrue(gate_sh.is_file())
+
+            dangling_link = temp_root / "dangling_clone_symlink"
+            os.symlink(temp_root / "nonexistent_dir", dangling_link)
+
+            boundary_cases: List[Tuple[str, str]] = [
+                ("", "empty stdin"),
+                ("   ", "whitespace stdin"),
+                ("{malformed_json_payload", "malformed JSON"),
+                (json.dumps({"terminationReason": "NO_TOOL_CALL"}), "omitted workspacePaths"),
+                (json.dumps({"terminationReason": "NO_TOOL_CALL", "workspacePaths": [None]}), "null workspacePaths[0]"),
+                (json.dumps({"terminationReason": "NO_TOOL_CALL", "workspacePaths": [True]}), "boolean workspacePaths[0]"),
+                (json.dumps({"terminationReason": "NO_TOOL_CALL", "workspacePaths": [[]]}), "list workspacePaths[0]"),
+                (
+                    json.dumps({
+                        "terminationReason": "NO_TOOL_CALL",
+                        "workspacePaths": [str(temp_root / "nonexistent_project_folder")],
+                    }),
+                    "nonexistent directory path",
+                ),
+                (
+                    json.dumps({
+                        "terminationReason": "NO_TOOL_CALL",
+                        "workspacePaths": [str(dangling_link)],
+                    }),
+                    "dangling symlink path",
+                ),
+            ]
+
+            for raw_stdin, scenario_name in boundary_cases:
+                # 1. Python API verification
+                res_py = run_adaptive_gate(None, raw_stdin)
+                self.assertEqual(res_py, {}, f"run_adaptive_gate must return {{}} for {scenario_name}")
+
+                # 2. Subprocess execution
+                proc = subprocess.run(
+                    [str(gate_sh)],
+                    input=raw_stdin,
+                    cwd=str(clone_dir),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, 0, f"Exit code must be 0 for {scenario_name}")
+                self.assertEqual(proc.stdout.strip(), "{}", f"Stdout must be {{}} for {scenario_name}")
+
+    # =========================================================================
+    # Acceptance Scenario [EDGE-DUAL-01]: Symlinked Global & Dual Coexistence
+    # =========================================================================
+
+    def test_edge_dual_01_symlinked_global_and_workspace_coexistence_gating_and_disarm(self) -> None:
+        """
+        [EDGE-DUAL-01] GIVEN ./install.sh --global has symlinked ~/.gemini/config/plugins/agy-matt
+        to an isolated source checkout /path/to/src/agy-matt alongside an open consumer project
+        <project> containing <project>/.agents/plugins/agy-matt:
+        WHEN ./scripts/adaptive-gate.sh runs with workspacePaths: ["/path/to/src/agy-matt"] or
+        ["<project>"] vs ["<HOME>/.gemini/config/plugins/agy-matt"], ["<project>/.agents/plugins/agy-matt"], or []
+        THEN opening source checkout or consumer project MUST execute Tier 1-4 normally
+        while opening either plugin path or a no-project session ([]) MUST disarm to {}.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            temp_root = Path(tmpdir).resolve()
+
+            # 1. Isolated source checkout: /path/to/src/agy-matt
+            src_checkout = temp_root / "src" / "agy-matt"
+            self._create_github_clone(src_checkout)
+            self._create_failing_project(src_checkout, failure_msg="source checkout failing build")
+
+            # 2. Symlinked global installation in isolated HOME: <HOME>/.gemini/config/plugins/agy-matt
+            user_home = temp_root / "home"
+            global_plugin = user_home / ".gemini" / "config" / "plugins" / "agy-matt"
+            global_plugin.parent.mkdir(parents=True, exist_ok=True)
+            global_plugin.symlink_to(src_checkout)
+            self.assertTrue(global_plugin.is_symlink(), "global_plugin must be a symlink")
+            self.assertEqual(global_plugin.resolve(), src_checkout.resolve(), "global_plugin must resolve to src_checkout")
+
+            # 3. Consumer project with workspace-scoped plugin: <project>/.agents/plugins/agy-matt
+            consumer_project = temp_root / "consumer-app"
+            self._create_failing_project(consumer_project, failure_msg="consumer app failing build")
+            ws_plugin = consumer_project / ".agents" / "plugins" / "agy-matt"
+            self._create_github_clone(ws_plugin)
+            self.assertTrue(ws_plugin.is_dir(), "ws_plugin must exist on disk")
+
+            # Test using entrypoints from all three locations:
+            # - Global symlink adaptive-gate.sh
+            # - Source checkout adaptive-gate.sh
+            # - Workspace-scoped plugin adaptive-gate.sh
+            entrypoint_scripts = [
+                ("global_symlink", global_plugin / "scripts" / "adaptive-gate.sh"),
+                ("source_checkout", src_checkout / "scripts" / "adaptive-gate.sh"),
+                ("workspace_scoped", ws_plugin / "scripts" / "adaptive-gate.sh"),
+            ]
+
+            payload_src = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(src_checkout)],
+            }
+            payload_proj = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(consumer_project)],
+            }
+            payload_global_plugin = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(global_plugin)],
+            }
+            payload_ws_plugin = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(ws_plugin)],
+            }
+            payload_no_project = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [],
+            }
+
+            # Python API resolution checks
+            self.assertEqual(
+                resolve_target_repo(None, payload_src),
+                src_checkout.resolve(),
+                "Target must resolve to source checkout",
+            )
+            self.assertEqual(
+                resolve_target_repo(None, payload_proj),
+                consumer_project.resolve(),
+                "Target must resolve to consumer project",
+            )
+            self.assertIsNone(
+                resolve_target_repo(None, payload_global_plugin),
+                "Target must be None for global plugin path",
+            )
+            self.assertIsNone(
+                resolve_target_repo(None, payload_ws_plugin),
+                "Target must be None for workspace plugin path",
+            )
+            self.assertIsNone(
+                resolve_target_repo(None, payload_no_project),
+                "Target must be None for empty workspacePaths",
+            )
+
+            # Subprocess execution checks across all entrypoint scripts
+            for entry_name, gate_sh in entrypoint_scripts:
+                self.assertTrue(gate_sh.is_file(), f"{entry_name} gate script missing at {gate_sh}")
+
+                # A. Opening source checkout executes Tier 1-4 normally (gates failure)
+                proc_src = subprocess.run(
+                    [str(gate_sh)],
+                    input=json.dumps(payload_src),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc_src.returncode, 0)
+                parsed_src = json.loads(proc_src.stdout)
+                self.assertEqual(
+                    parsed_src.get("decision"),
+                    "continue",
+                    f"{entry_name}: Gate must continue on failing source checkout",
+                )
+                self.assertIn("source checkout failing build", parsed_src.get("reason", ""))
+
+                # B. Opening consumer project executes Tier 1-4 normally (gates failure)
+                proc_proj = subprocess.run(
+                    [str(gate_sh)],
+                    input=json.dumps(payload_proj),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc_proj.returncode, 0)
+                parsed_proj = json.loads(proc_proj.stdout)
+                self.assertEqual(
+                    parsed_proj.get("decision"),
+                    "continue",
+                    f"{entry_name}: Gate must continue on failing consumer project",
+                )
+                self.assertIn("consumer app failing build", parsed_proj.get("reason", ""))
+
+                # C. Opening global symlinked plugin path MUST disarm to {}
+                proc_global = subprocess.run(
+                    [str(gate_sh)],
+                    input=json.dumps(payload_global_plugin),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc_global.returncode, 0)
+                self.assertEqual(
+                    proc_global.stdout.strip(),
+                    "{}",
+                    f"{entry_name}: Opening global plugin must disarm to {{}}",
+                )
+
+                # D. Opening workspace-scoped plugin path MUST disarm to {}
+                proc_ws = subprocess.run(
+                    [str(gate_sh)],
+                    input=json.dumps(payload_ws_plugin),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc_ws.returncode, 0)
+                self.assertEqual(
+                    proc_ws.stdout.strip(),
+                    "{}",
+                    f"{entry_name}: Opening workspace plugin must disarm to {{}}",
+                )
+
+                # E. No-project session ([]) MUST disarm to {}
+                proc_no_proj = subprocess.run(
+                    [str(gate_sh)],
+                    input=json.dumps(payload_no_project),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc_no_proj.returncode, 0)
+                self.assertEqual(
+                    proc_no_proj.stdout.strip(),
+                    "{}",
+                    f"{entry_name}: Opening no-project session must disarm to {{}}",
+                )
+
+    def test_edge_dual_01_passing_project_and_source_checkout_execute_and_pass(self) -> None:
+        """
+        [EDGE-DUAL-01] Under symlinked global and workspace coexistence, opening a passing source
+        checkout or passing consumer project executes Tier 1-4 verification and exits with code 0 and {}.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            temp_root = Path(tmpdir).resolve()
+
+            # 1. Passing source checkout
+            src_checkout = temp_root / "src" / "agy-matt"
+            self._create_github_clone(src_checkout)
+            self._create_passing_project(src_checkout)
+
+            # 2. Symlink global plugin
+            user_home = temp_root / "home"
+            global_plugin = user_home / ".gemini" / "config" / "plugins" / "agy-matt"
+            global_plugin.parent.mkdir(parents=True, exist_ok=True)
+            global_plugin.symlink_to(src_checkout)
+
+            # 3. Passing consumer project with workspace plugin
+            consumer_project = temp_root / "passing-consumer-app"
+            self._create_passing_project(consumer_project)
+            ws_plugin = consumer_project / ".agents" / "plugins" / "agy-matt"
+            self._create_github_clone(ws_plugin)
+
+            gate_sh = global_plugin / "scripts" / "adaptive-gate.sh"
+
+            # A. Source checkout executes passing Tier 1 check and returns {}
+            res_src = run_adaptive_gate(
+                None,
+                json.dumps({
+                    "terminationReason": "NO_TOOL_CALL",
+                    "workspacePaths": [str(src_checkout)],
+                }),
+            )
+            self.assertEqual(res_src, {}, "Passing source checkout must return {}")
+
+            proc_src = subprocess.run(
+                [str(gate_sh)],
+                input=json.dumps({
+                    "terminationReason": "NO_TOOL_CALL",
+                    "workspacePaths": [str(src_checkout)],
+                }),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_src.returncode, 0)
+            self.assertEqual(proc_src.stdout.strip(), "{}")
+
+            # B. Consumer project executes passing Tier 1 check and returns {}
+            res_proj = run_adaptive_gate(
+                None,
+                json.dumps({
+                    "terminationReason": "NO_TOOL_CALL",
+                    "workspacePaths": [str(consumer_project)],
+                }),
+            )
+            self.assertEqual(res_proj, {}, "Passing consumer project must return {}")
+
+            proc_proj = subprocess.run(
+                [str(gate_sh)],
+                input=json.dumps({
+                    "terminationReason": "NO_TOOL_CALL",
+                    "workspacePaths": [str(consumer_project)],
+                }),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_proj.returncode, 0)
+            self.assertEqual(proc_proj.stdout.strip(), "{}")
 
 
 if __name__ == "__main__":
