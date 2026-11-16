@@ -12991,6 +12991,137 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return scanned, errors
 
+    def validate_atomic_command_discipline(self, command_line: str) -> tuple[bool, list[str]]:
+        """
+        [EDGE-SANDBOX-01] Validates that a command string adheres to focused, atomic unsandboxed execution discipline:
+        - Must not be wrapped in shell wrappers ('env', 'sudo', 'eval').
+        - Must not chain execution or pipeline commands via multi-stage shell constructs ('|', '&&', ';', '||').
+        - Preserves prefix-based command approval compatibility.
+        """
+        reasons: list[str] = []
+        cleaned = command_line.strip()
+        if not cleaned:
+            return True, []
+
+        tokens = cleaned.split()
+        first_token = tokens[0] if tokens else ""
+        if first_token == "sudo":
+            reasons.append("Disallowed wrapper 'sudo': command must be invoked directly without privilege escalation wrappers")
+        elif first_token == "env":
+            reasons.append("Disallowed wrapper 'env': command must be invoked directly without environment wrapper chaining")
+        elif first_token == "eval":
+            reasons.append("Disallowed wrapper 'eval': command must be invoked directly without shell eval wrapper")
+
+        in_single_quote = False
+        in_double_quote = False
+        i = 0
+        n = len(cleaned)
+        has_pipe = False
+        has_chain = False
+
+        while i < n:
+            ch = cleaned[i]
+            if ch == "'" and not in_double_quote:
+                in_single_quote = not in_single_quote
+            elif ch == '"' and not in_single_quote:
+                in_double_quote = not in_double_quote
+            elif not in_single_quote and not in_double_quote:
+                if ch == "|":
+                    if i + 1 < n and cleaned[i + 1] == "|":
+                        has_chain = True
+                        i += 1
+                    else:
+                        has_pipe = True
+                elif ch == "&":
+                    if i + 1 < n and cleaned[i + 1] == "&":
+                        has_chain = True
+                        i += 1
+                elif ch == ";":
+                    has_chain = True
+            i += 1
+
+        if has_pipe:
+            reasons.append("Disallowed multi-stage shell pipeline ('|'): commands executed under BypassSandbox: true must be focused and atomic")
+        if has_chain:
+            reasons.append("Disallowed chained command execution ('&&', '||', ';'): commands executed under BypassSandbox: true must be focused and atomic")
+
+        return len(reasons) == 0, reasons
+
+    def validate_orchestration_invariants(
+        self, root_dir: Path | str = REPO_ROOT
+    ) -> tuple[int, list[ValidationError]]:
+        """
+        Validates Sandbox Guardrail Integrity and Atomic Unsandboxed Command Discipline ([SANDBOX-01], [ERR-SANDBOX-01], [EDGE-SANDBOX-01]):
+        Mechanically verifies that:
+        1. skills/implement/SKILL.md
+        2. skills/to-spec/SKILL.md
+        3. rules/orchestration/trigger-a-spec-and-implementation.md
+        contain:
+        - First-Attempt Unsandboxed Execution directive ('BypassSandbox: true' on first run_command call) ([SANDBOX-01], [ERR-SANDBOX-01]).
+        - Atomic unsandboxed command execution discipline without shell wrapper chaining ('env', 'sudo', 'eval' or pipelines) ([EDGE-SANDBOX-01]).
+        """
+        errors: list[ValidationError] = []
+        root = Path(root_dir)
+        target_rel_paths: tuple[Path, ...] = (
+            Path("skills/implement/SKILL.md"),
+            Path("skills/to-spec/SKILL.md"),
+            Path("rules/orchestration/trigger-a-spec-and-implementation.md"),
+        )
+        scanned = len(target_rel_paths)
+
+        for rel_path in target_rel_paths:
+            file_path = root / rel_path
+            if not file_path.is_file():
+                errors.append(
+                    ValidationError(
+                        file_path,
+                        "ORCHESTRATION_INVARIANT_VIOLATION",
+                        f"Missing required orchestration file '{rel_path}'",
+                    )
+                )
+                continue
+
+            try:
+                content = file_path.read_text(encoding="utf-8")
+            except Exception as exc:
+                errors.append(
+                    ValidationError(
+                        file_path,
+                        "FILE_READ_ERROR",
+                        f"Could not read orchestration file '{rel_path}': {exc}",
+                    )
+                )
+                continue
+
+            # Invariant 1: First-Attempt Unsandboxed Execution directive (BypassSandbox: true) ([SANDBOX-01], [ERR-SANDBOX-01])
+            has_bypass_sandbox = bool(re.search(r"BypassSandbox:\s*true", content))
+            has_sandbox_tag = "[SANDBOX-01]" in content or bool(re.search(r"(?i)first-attempt\s+unsandboxed", content))
+            if not (has_bypass_sandbox and has_sandbox_tag):
+                errors.append(
+                    ValidationError(
+                        file_path,
+                        "ORCHESTRATION_INVARIANT_VIOLATION",
+                        f"'{rel_path}' must mandate First-Attempt Unsandboxed Execution with 'BypassSandbox: true' directive ([SANDBOX-01])",
+                    )
+                )
+
+            # Invariant 2: Atomic unsandboxed command discipline without wrapper chaining (env, sudo, eval) ([EDGE-SANDBOX-01])
+            has_edge_sandbox_tag = "[EDGE-SANDBOX-01]" in content or bool(re.search(r"(?i)atomic\s+(?:unsandboxed\s+)?command", content))
+            has_no_wrappers = bool(
+                re.search(r"(?i)without\s+wrapping.*?(?:env|sudo|eval)", content)
+                or (re.search(r"\benv\b", content) and re.search(r"\bsudo\b", content) and re.search(r"\beval\b", content))
+            )
+            if not (has_edge_sandbox_tag and has_no_wrappers):
+                errors.append(
+                    ValidationError(
+                        file_path,
+                        "ORCHESTRATION_INVARIANT_VIOLATION",
+                        f"'{rel_path}' must mandate atomic unsandboxed command execution discipline without shell wrapper chaining (env, sudo, eval) ([EDGE-SANDBOX-01])",
+                    )
+                )
+
+        return scanned, errors
+
 
 
 
@@ -13717,6 +13848,12 @@ def run_integrity_check(
     all_errors.extend(decom_errors)
     if verbose or not decom_errors:
         reporter.report_success("decommissioned implement-spec & canonical 25-skill suite ([DECOM-01])", decom_scanned)
+
+    # 3zr. Sandbox guardrail integrity check & atomic unsandboxed command discipline ([SANDBOX-01], [ERR-SANDBOX-01], [EDGE-SANDBOX-01])
+    orch_inv_scanned, orch_inv_errors = manifest_validator.validate_orchestration_invariants(root_dir)
+    all_errors.extend(orch_inv_errors)
+    if verbose or not orch_inv_errors:
+        reporter.report_success("sandbox guardrail integrity check & atomic unsandboxed command discipline", orch_inv_scanned)
 
     if check_collisions:
         collision_pairs, collision_errors = manifest_validator.check_skill_collisions(skills_dir)

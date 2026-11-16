@@ -6,6 +6,7 @@ Zero third-party dependencies; uses Python standard library unittest.
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -3552,6 +3553,124 @@ class TestManifestDecommissionImplementSpec(unittest.TestCase):
             )
             self.assertNotIn("FileNotFoundError", proc.stderr)
             self.assertIn("25 skills", proc.stdout)
+
+
+class TestSandboxGuardrailIntegrityValidator(unittest.TestCase):
+    """
+    Test suite for Ticket 06: Sandbox Guardrail Integrity Check and Atomic Unsandboxed Command Discipline.
+    Verifies scenarios [ERR-SANDBOX-01] and [EDGE-SANDBOX-01].
+    """
+
+    def setUp(self) -> None:
+        self.validator = ManifestValidator()
+
+    def test_sandbox_01_live_repo_invariants_pass(self) -> None:
+        """[SANDBOX-01] Validates that live repository satisfies orchestration sandbox and atomic command invariants."""
+        scanned, errors = self.validator.validate_orchestration_invariants(REPO_ROOT)
+        self.assertEqual(scanned, 3, f"Expected 3 orchestration files scanned, got {scanned}")
+        self.assertEqual(errors, [], f"Expected 0 errors on live repo, got: {[e.format(REPO_ROOT) for e in errors]}")
+
+    def test_sandbox_err_01_flags_missing_first_attempt_bypass_sandbox(self) -> None:
+        """[ERR-SANDBOX-01] ManifestValidator flags omission of First-Attempt BypassSandbox: true directive."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / "skills" / "implement").mkdir(parents=True, exist_ok=True)
+            (tmp_root / "skills" / "to-spec").mkdir(parents=True, exist_ok=True)
+            (tmp_root / "rules" / "orchestration").mkdir(parents=True, exist_ok=True)
+
+            shutil.copy2(REPO_ROOT / "skills" / "implement" / "SKILL.md", tmp_root / "skills" / "implement" / "SKILL.md")
+            shutil.copy2(REPO_ROOT / "skills" / "to-spec" / "SKILL.md", tmp_root / "skills" / "to-spec" / "SKILL.md")
+            shutil.copy2(
+                REPO_ROOT / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md",
+                tmp_root / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md",
+            )
+
+            target_rel_paths = [
+                Path("skills/implement/SKILL.md"),
+                Path("skills/to-spec/SKILL.md"),
+                Path("rules/orchestration/trigger-a-spec-and-implementation.md"),
+            ]
+
+            for rel_path in target_rel_paths:
+                file_path = tmp_root / rel_path
+                orig_text = file_path.read_text(encoding="utf-8")
+                corrupted = re.sub(r"BypassSandbox:\s*true", "BypassSandbox: false", orig_text)
+                corrupted = re.sub(r"\[SANDBOX-01\]", "", corrupted)
+                file_path.write_text(corrupted, encoding="utf-8")
+
+                scanned, errors = self.validator.validate_orchestration_invariants(tmp_root)
+                self.assertEqual(scanned, 3)
+                self.assertTrue(
+                    any(e.file_path == file_path and "BypassSandbox: true" in e.message for e in errors),
+                    f"Expected validation error on {rel_path} for missing BypassSandbox: true, got: {[e.message for e in errors]}",
+                )
+
+                file_path.write_text(orig_text, encoding="utf-8")
+
+    def test_sandbox_edge_01_flags_missing_atomic_unsandboxed_command_discipline(self) -> None:
+        """[EDGE-SANDBOX-01] ManifestValidator flags omission of atomic command discipline without wrapper chaining."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / "skills" / "implement").mkdir(parents=True, exist_ok=True)
+            (tmp_root / "skills" / "to-spec").mkdir(parents=True, exist_ok=True)
+            (tmp_root / "rules" / "orchestration").mkdir(parents=True, exist_ok=True)
+
+            shutil.copy2(REPO_ROOT / "skills" / "implement" / "SKILL.md", tmp_root / "skills" / "implement" / "SKILL.md")
+            shutil.copy2(REPO_ROOT / "skills" / "to-spec" / "SKILL.md", tmp_root / "skills" / "to-spec" / "SKILL.md")
+            shutil.copy2(
+                REPO_ROOT / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md",
+                tmp_root / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md",
+            )
+
+            target_rel_paths = [
+                Path("skills/implement/SKILL.md"),
+                Path("skills/to-spec/SKILL.md"),
+                Path("rules/orchestration/trigger-a-spec-and-implementation.md"),
+            ]
+
+            for rel_path in target_rel_paths:
+                file_path = tmp_root / rel_path
+                orig_text = file_path.read_text(encoding="utf-8")
+                corrupted = re.sub(r"\[EDGE-SANDBOX-01\]", "", orig_text)
+                corrupted = re.sub(r"atomic\s+commands?", "arbitrary commands", corrupted, flags=re.IGNORECASE)
+                corrupted = re.sub(r"without\s+wrapping.*?(?:env|sudo|eval)", "", corrupted, flags=re.IGNORECASE)
+                file_path.write_text(corrupted, encoding="utf-8")
+
+                scanned, errors = self.validator.validate_orchestration_invariants(tmp_root)
+                self.assertTrue(
+                    any(e.file_path == file_path and ("atomic" in e.message.lower() or "EDGE-SANDBOX-01" in e.message) for e in errors),
+                    f"Expected validation error on {rel_path} for missing atomic command discipline, got: {[e.message for e in errors]}",
+                )
+
+                file_path.write_text(orig_text, encoding="utf-8")
+
+    def test_sandbox_edge_01_atomic_command_line_discipline_helper(self) -> None:
+        """[EDGE-SANDBOX-01] Validates atomic CommandLine string discipline rejecting shell wrappers and pipelines."""
+        valid_commands = [
+            "./scripts/verify-spec.sh --validate .scratch/test/spec.md --strict",
+            "python3 -m unittest tests/test_verify_integrity.py -k 'sandbox' -v",
+            "git status --porcelain",
+            "git branch --show-current",
+        ]
+        for cmd in valid_commands:
+            is_valid, reasons = self.validator.validate_atomic_command_discipline(cmd)
+            self.assertTrue(is_valid, f"Command '{cmd}' should be valid, got violations: {reasons}")
+            self.assertEqual(reasons, [])
+
+        invalid_commands = [
+            ("sudo ./scripts/verify-spec.sh", "sudo"),
+            ("env VAR=1 python3 -m unittest", "env"),
+            ("eval $(./generate.sh)", "eval"),
+            ("./scripts/verify.sh | grep error", "multi-stage shell pipeline"),
+            ("python3 test.py && git status", "chained command execution"),
+        ]
+        for cmd, expected_trigger in invalid_commands:
+            is_valid, reasons = self.validator.validate_atomic_command_discipline(cmd)
+            self.assertFalse(is_valid, f"Command '{cmd}' must be flagged as non-atomic")
+            self.assertTrue(
+                any(expected_trigger.lower() in r.lower() for r in reasons),
+                f"Expected '{expected_trigger}' in reasons for '{cmd}', got: {reasons}",
+            )
 
 
 if __name__ == "__main__":
