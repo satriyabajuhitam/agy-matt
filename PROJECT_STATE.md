@@ -1092,7 +1092,7 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
   - Phase 5: Two-Axis Code Review ✅ PASS (`843daf3`)
   - Phase 6: Semantic Security Audit ✅ PASS (0 Critical, 0 High; 2 Medium advisory, 2 Low advisory)
   - Phase 7: Pull Request & Sync ✅ Published ([PR #57](https://github.com/satriyabajuhitam/agy-matt/pull/57))
-  - Phase 8: Retrospective ✅ Completed ([session-retro.md](file:///home/agyuser/.gemini/antigravity/brain/50290bf6-0a5c-4615-8b00-1c494aa84f58/session-retro.md) / `2fa4ac3`)
+  - Phase 8: Retrospective ✅ Completed (`session-retro.md` / `2fa4ac3`)
     - Approved candidate improvements C1, C2, and C3 implemented & verified:
       - **C1**: Added `validate_test_workspace_isolation` in `scripts/internal/verify_integrity.py` (`[TEST-ISO-02]`, `[ERR-TEST-ISO-02]`) to statically ban mutating entrypoints with live `REPO_ROOT` across test suites.
       - **C2**: Codified Command Center and subagent first-attempt `BypassSandbox: true` mandate on Linux hosts in `rules/gemini-behavior-guardrails.md` (`[SANDBOX-RULE-01]`).
