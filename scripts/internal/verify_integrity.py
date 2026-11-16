@@ -13276,8 +13276,105 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return scanned, errors
 
+    def validate_swarm_composition_invariants(
+        self, root_dir: Path | str = REPO_ROOT
+    ) -> tuple[int, list[ValidationError]]:
+        """
+        [SWARM-COMP-01] [ERR-SWARM-COMP-01] [EDGE-SWARM-COMP-01]
+        Validates Native Swarm Composition, Lazy Verifier Activation, and Scaling Ratio Invariants:
+        Mechanically verifies that:
+        1. skills/implement-spawn/SKILL.md
+        2. skills/ask-matt/SKILL.md
+        both contain:
+        - Lazy Verifier Activation invariant and premature Turn 1 verifier spawning prohibition
+          via swarm{action: "add"} alongside @author wasting ~16,000 input tokens ([ERR-SWARM-COMP-01]).
+        - Isolated Git worktree execution rule via workspace: "share" ([ERR-SWARM-COMP-01]).
+        - Verifier scaling ratio of 1 @verifier per 2–4 @author workers ([EDGE-SWARM-COMP-01]).
+        - Single-ticket routing to /implement rather than incurring multi-agent /swarm board overhead ([EDGE-SWARM-COMP-01]).
+        """
+        errors: list[ValidationError] = []
+        root = Path(root_dir)
+        target_rel_paths: tuple[Path, ...] = (
+            Path("skills/implement-spawn/SKILL.md"),
+            Path("skills/ask-matt/SKILL.md"),
+        )
+        scanned = len(target_rel_paths)
 
+        for rel_path in target_rel_paths:
+            file_path = root / rel_path
+            if not file_path.is_file():
+                errors.append(
+                    ValidationError(
+                        file_path,
+                        "SWARM_COMPOSITION_INVARIANT_VIOLATION",
+                        f"Missing required runbook file '{rel_path}'",
+                    )
+                )
+                continue
 
+            try:
+                content = file_path.read_text(encoding="utf-8")
+            except Exception as exc:
+                errors.append(
+                    ValidationError(
+                        file_path,
+                        "FILE_READ_ERROR",
+                        f"Could not read runbook file '{rel_path}': {exc}",
+                    )
+                )
+                continue
+
+            # Invariant 1: Lazy Verifier Activation and prohibition of premature Turn 1 verifier spawning ([ERR-SWARM-COMP-01])
+            has_lazy_verifier = bool(re.search(r"(?i)lazy\s+verifier\s+activation", content))
+            has_err_tag = "[ERR-SWARM-COMP-01]" in content
+            has_swarm_action_add = bool(re.search(r'swarm\{\s*action:\s*"add"\s*\}', content))
+            has_verifier_token_waste = bool(re.search(r"16,?000", content))
+            if not (has_lazy_verifier and has_err_tag and has_swarm_action_add and has_verifier_token_waste):
+                errors.append(
+                    ValidationError(
+                        file_path,
+                        "SWARM_COMPOSITION_INVARIANT_VIOLATION",
+                        f"'{rel_path}' must document Lazy Verifier Activation and explicitly forbid premature Turn 1 verifier spawning via swarm{{action: \"add\"}} wasting ~16,000 input tokens ([ERR-SWARM-COMP-01])",
+                    )
+                )
+
+            # Invariant 2: Isolated Git worktrees rule via workspace: "share" ([ERR-SWARM-COMP-01])
+            has_workspace_share = bool(re.search(r'workspace:\s*"share"', content))
+            if not has_workspace_share:
+                errors.append(
+                    ValidationError(
+                        file_path,
+                        "SWARM_COMPOSITION_INVARIANT_VIOLATION",
+                        f"'{rel_path}' must document isolated Git worktree execution rule with 'workspace: \"share\"' ([ERR-SWARM-COMP-01])",
+                    )
+                )
+
+            # Invariant 3: Verifier scaling ratio of 1 @verifier per 2-4 @author workers ([EDGE-SWARM-COMP-01])
+            has_edge_tag = "[EDGE-SWARM-COMP-01]" in content
+            has_scaling_ratio = bool(re.search(r"1\s*`?@verifier`?\s*per\s*2[–\-]4\s*`?@author", content))
+            if not (has_edge_tag and has_scaling_ratio):
+                errors.append(
+                    ValidationError(
+                        file_path,
+                        "SWARM_COMPOSITION_INVARIANT_VIOLATION",
+                        f"'{rel_path}' must document verifier scaling ratio of 1 @verifier per 2–4 @author workers ([EDGE-SWARM-COMP-01])",
+                    )
+                )
+
+            # Invariant 4: Single-ticket routing to /implement (frontier size 1) ([EDGE-SWARM-COMP-01])
+            has_single_ticket_routing = bool(re.search(r"/implement", content)) and bool(
+                re.search(r"(?i)(?:frontier\s*size\s*1|single\s*(?:unblocked\s*)?ticket)", content)
+            )
+            if not has_single_ticket_routing:
+                errors.append(
+                    ValidationError(
+                        file_path,
+                        "SWARM_COMPOSITION_INVARIANT_VIOLATION",
+                        f"'{rel_path}' must direct single-ticket execution to /implement micro-swarms rather than native /swarm ([EDGE-SWARM-COMP-01])",
+                    )
+                )
+
+        return scanned, errors
 
 
 SKIPPED_SCHEMES: tuple[str, ...] = (
@@ -14008,6 +14105,12 @@ def run_integrity_check(
     all_errors.extend(orch_inv_errors)
     if verbose or not orch_inv_errors:
         reporter.report_success("sandbox guardrail integrity check & atomic unsandboxed command discipline", orch_inv_scanned)
+
+    # 3zs. Native swarm lazy verifier activation & scaling ratio invariants ([SWARM-COMP-01], [ERR-SWARM-COMP-01], [EDGE-SWARM-COMP-01])
+    swarm_comp_scanned, swarm_comp_errors = manifest_validator.validate_swarm_composition_invariants(root_dir)
+    all_errors.extend(swarm_comp_errors)
+    if verbose or not swarm_comp_errors:
+        reporter.report_success("native swarm lazy verifier activation & scaling ratio invariants", swarm_comp_scanned)
 
     if check_collisions:
         collision_pairs, collision_errors = manifest_validator.check_skill_collisions(skills_dir)

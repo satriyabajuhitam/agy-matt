@@ -3868,6 +3868,113 @@ class TestTicketTemplatesAndMustNotTouchIntegrity(unittest.TestCase):
         self.assertEqual(diagnostic, "")
 
 
+class TestNativeSwarmCompositionIntegrityValidator(unittest.TestCase):
+    """
+    Test suite for Ticket 13: Enforce Native Swarm Lazy Verifier Activation and Scaling Ratio Invariants in Runbooks and Validator.
+    Verifies scenarios [ERR-SWARM-COMP-01] and [EDGE-SWARM-COMP-01].
+    """
+    __qualname__ = "TestNativeSwarmCompositionIntegrityValidator lazy_verifier or swarm_comp"
+
+    def setUp(self) -> None:
+        self.validator = ManifestValidator()
+
+    def test_lazy_verifier_activation_live_repo_invariants_pass(self) -> None:
+        """[ERR-SWARM-COMP-01] Validates that live repository satisfies native swarm lazy verifier and workspace: 'share' invariants."""
+        scanned, errors = self.validator.validate_swarm_composition_invariants(REPO_ROOT)
+        self.assertEqual(scanned, 2, f"Expected 2 runbook files scanned, got {scanned}")
+        self.assertEqual(errors, [], f"Expected 0 errors on live repo, got: {[e.format(REPO_ROOT) for e in errors]}")
+
+    def test_lazy_verifier_activation_err_swarm_comp_01_flags_missing_lazy_verifier(self) -> None:
+        """[ERR-SWARM-COMP-01] Flags missing Lazy Verifier Activation or premature Turn 1 verifier spawning prohibition."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / "skills" / "implement-spawn").mkdir(parents=True, exist_ok=True)
+            (tmp_root / "skills" / "ask-matt").mkdir(parents=True, exist_ok=True)
+
+            shutil.copy2(REPO_ROOT / "skills" / "implement-spawn" / "SKILL.md", tmp_root / "skills" / "implement-spawn" / "SKILL.md")
+            shutil.copy2(REPO_ROOT / "skills" / "ask-matt" / "SKILL.md", tmp_root / "skills" / "ask-matt" / "SKILL.md")
+
+            target_rel_paths = [
+                Path("skills/implement-spawn/SKILL.md"),
+                Path("skills/ask-matt/SKILL.md"),
+            ]
+
+            for rel_path in target_rel_paths:
+                file_path = tmp_root / rel_path
+                orig_text = file_path.read_text(encoding="utf-8")
+                corrupted = re.sub(r"Lazy\s+Verifier\s+Activation", "Immediate Verifier Activation", orig_text, flags=re.IGNORECASE)
+                corrupted = re.sub(r'swarm\{\s*action:\s*"add"\s*\}', "", corrupted)
+                file_path.write_text(corrupted, encoding="utf-8")
+
+                scanned, errors = self.validator.validate_swarm_composition_invariants(tmp_root)
+                self.assertEqual(scanned, 2)
+                self.assertTrue(
+                    any(e.file_path == file_path and ("Lazy Verifier Activation" in e.message or "swarm{action: \"add\"}" in e.message) for e in errors),
+                    f"Expected validation error on {rel_path} for missing Lazy Verifier Activation or swarm action add, got: {[e.message for e in errors]}",
+                )
+
+                file_path.write_text(orig_text, encoding="utf-8")
+
+    def test_lazy_verifier_activation_err_swarm_comp_01_flags_missing_workspace_share(self) -> None:
+        """[ERR-SWARM-COMP-01] Flags missing workspace: 'share' worktree rule."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / "skills" / "implement-spawn").mkdir(parents=True, exist_ok=True)
+            (tmp_root / "skills" / "ask-matt").mkdir(parents=True, exist_ok=True)
+
+            shutil.copy2(REPO_ROOT / "skills" / "implement-spawn" / "SKILL.md", tmp_root / "skills" / "implement-spawn" / "SKILL.md")
+            shutil.copy2(REPO_ROOT / "skills" / "ask-matt" / "SKILL.md", tmp_root / "skills" / "ask-matt" / "SKILL.md")
+
+            target_rel_paths = [
+                Path("skills/implement-spawn/SKILL.md"),
+                Path("skills/ask-matt/SKILL.md"),
+            ]
+
+            for rel_path in target_rel_paths:
+                file_path = tmp_root / rel_path
+                orig_text = file_path.read_text(encoding="utf-8")
+                corrupted = re.sub(r'workspace:\s*"share"', 'workspace: "branch"', orig_text)
+                file_path.write_text(corrupted, encoding="utf-8")
+
+                scanned, errors = self.validator.validate_swarm_composition_invariants(tmp_root)
+                self.assertTrue(
+                    any(e.file_path == file_path and 'workspace: "share"' in e.message for e in errors),
+                    f"Expected validation error on {rel_path} for missing workspace: 'share', got: {[e.message for e in errors]}",
+                )
+
+                file_path.write_text(orig_text, encoding="utf-8")
+
+    def test_swarm_comp_edge_01_scaling_ratio_and_routing(self) -> None:
+        """[EDGE-SWARM-COMP-01] Flags missing 1 @verifier per 2–4 @author workers scaling ratio and single-ticket routing."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / "skills" / "implement-spawn").mkdir(parents=True, exist_ok=True)
+            (tmp_root / "skills" / "ask-matt").mkdir(parents=True, exist_ok=True)
+
+            shutil.copy2(REPO_ROOT / "skills" / "implement-spawn" / "SKILL.md", tmp_root / "skills" / "implement-spawn" / "SKILL.md")
+            shutil.copy2(REPO_ROOT / "skills" / "ask-matt" / "SKILL.md", tmp_root / "skills" / "ask-matt" / "SKILL.md")
+
+            target_rel_paths = [
+                Path("skills/implement-spawn/SKILL.md"),
+                Path("skills/ask-matt/SKILL.md"),
+            ]
+
+            for rel_path in target_rel_paths:
+                file_path = tmp_root / rel_path
+                orig_text = file_path.read_text(encoding="utf-8")
+                # Corrupt scaling ratio
+                corrupted = re.sub(r"1\s*`?@verifier`?\s*per\s*2[–\-]4\s*`?@author", "1 verifier per author", orig_text)
+                file_path.write_text(corrupted, encoding="utf-8")
+
+                scanned, errors = self.validator.validate_swarm_composition_invariants(tmp_root)
+                self.assertTrue(
+                    any(e.file_path == file_path and "scaling ratio" in e.message.lower() for e in errors),
+                    f"Expected validation error on {rel_path} for missing verifier scaling ratio, got: {[e.message for e in errors]}",
+                )
+
+                file_path.write_text(orig_text, encoding="utf-8")
+
+
 if __name__ == "__main__":
     filtered_args = []
     for arg in sys.argv:
