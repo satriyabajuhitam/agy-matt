@@ -13578,7 +13578,7 @@ class LinkIntegrityValidator:
       - fenced code blocks (``` or ~~~) and inline code spans (`...`)
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._anchor_cache: dict[Path, set[str]] = {}
 
     def extract_file_anchors(self, file_path: Path) -> set[str]:
