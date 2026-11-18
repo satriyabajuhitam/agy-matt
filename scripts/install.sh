@@ -228,6 +228,48 @@ ARCHIVE_FILE="${TMP_DIR}/bundle.tar.gz"
 STAGING_DIR="${TMP_DIR}/staging"
 mkdir -p "${STAGING_DIR}"
 
+stage_runtime_assets_from_dir() {
+  local unpacked_root="$1"
+  if [[ -z "${unpacked_root}" || ! -f "${unpacked_root}/plugin.json" ]]; then
+    echo "Error: Branch archive does not contain a valid agy-matt bundle (plugin.json missing)." >&2
+    exit 1
+  fi
+
+  # Strictly extract only runtime assets (ADR 0012)
+  RUNTIME_ASSETS=(
+    "plugin.json"
+    "hooks.json"
+    "icon.png"
+    "README.md"
+    "skills"
+    "agents"
+    "rules"
+    "scripts"
+    "hooks"
+    "templates"
+    "schemas"
+  )
+  for asset in "${RUNTIME_ASSETS[@]}"; do
+    local source_path="${unpacked_root}/${asset}"
+    if [[ ! -e "${source_path}" ]]; then
+      if [[ -L "${source_path}" ]]; then
+        echo "Error: Branch archive asset '${asset}' is a broken or cyclic symlink: ${source_path}" >&2
+      else
+        echo "Error: Required runtime asset '${asset}' not found in branch archive: ${source_path}" >&2
+      fi
+      exit 1
+    fi
+    if [[ ! -r "${source_path}" || ( -d "${source_path}" && ! -x "${source_path}" ) ]]; then
+      echo "Error: Branch archive asset '${asset}' is not readable: ${source_path}" >&2
+      exit 1
+    fi
+    if ! cp -R "${source_path}" "${STAGING_DIR}/${asset}"; then
+      echo "Error: Failed to copy branch archive asset '${asset}' to staging" >&2
+      exit 1
+    fi
+  done
+}
+
 # Strategy 1: Attempt official release tarball
 echo "Attempting download: ${RELEASE_URL}"
 if fetch_url "${RELEASE_URL}" "${ARCHIVE_FILE}" 2>/dev/null && [[ -s "${ARCHIVE_FILE}" ]]; then
@@ -238,53 +280,32 @@ else
   # Strategy 2: Fall back to branch source archive
   echo "Release tarball unavailable; falling back to branch archive: ${BRANCH_URL}"
   BRANCH_ARCHIVE="${TMP_DIR}/branch.tar.gz"
-  if fetch_url "${BRANCH_URL}" "${BRANCH_ARCHIVE}" && [[ -s "${BRANCH_ARCHIVE}" ]]; then
+  if fetch_url "${BRANCH_URL}" "${BRANCH_ARCHIVE}" 2>/dev/null && [[ -s "${BRANCH_ARCHIVE}" ]]; then
     DOWNLOAD_STRATEGY="branch"
     echo "✓ Successfully downloaded branch source archive."
     EXTRACT_TMP="${TMP_DIR}/branch_extract"
     mkdir -p "${EXTRACT_TMP}"
     tar -xzf "${BRANCH_ARCHIVE}" -C "${EXTRACT_TMP}"
-
-    # Locate unpacked archive root (e.g. agy-matt-main)
     UNPACKED_ROOT=$(find "${EXTRACT_TMP}" -mindepth 1 -maxdepth 1 -type d | head -n 1)
-    if [[ -z "${UNPACKED_ROOT}" || ! -f "${UNPACKED_ROOT}/plugin.json" ]]; then
-      echo "Error: Branch archive does not contain a valid agy-matt bundle (plugin.json missing)." >&2
+    stage_runtime_assets_from_dir "${UNPACKED_ROOT}"
+  elif [[ -z "${RELEASE_URL_OVERRIDE}" && -z "${BRANCH_URL_OVERRIDE}" ]]; then
+    # Strategy 3: Authenticated GitHub CLI / Git fallback (for private GitHub repositories)
+    EXTRACT_TMP="${TMP_DIR}/gh_extract"
+    mkdir -p "${EXTRACT_TMP}"
+    if command -v gh >/dev/null 2>&1 && gh api "repos/${REPO}/tarball/${BRANCH}" > "${BRANCH_ARCHIVE}" 2>/dev/null && [[ -s "${BRANCH_ARCHIVE}" ]]; then
+      DOWNLOAD_STRATEGY="gh-api"
+      echo "✓ Successfully downloaded branch archive via authenticated GitHub CLI."
+      tar -xzf "${BRANCH_ARCHIVE}" -C "${EXTRACT_TMP}"
+      UNPACKED_ROOT=$(find "${EXTRACT_TMP}" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+      stage_runtime_assets_from_dir "${UNPACKED_ROOT}"
+    elif command -v git >/dev/null 2>&1 && git clone --depth 1 --branch "${BRANCH}" "${BASE_URL}/${REPO}.git" "${EXTRACT_TMP}/repo" >/dev/null 2>&1; then
+      DOWNLOAD_STRATEGY="git-clone"
+      echo "✓ Successfully cloned branch archive from GitHub."
+      stage_runtime_assets_from_dir "${EXTRACT_TMP}/repo"
+    else
+      echo "Error: Failed to download agy-matt archive from GitHub (release, branch, gh-api, and git-clone all failed)." >&2
       exit 1
     fi
-
-    # Strictly extract only runtime assets (ADR 0012)
-    RUNTIME_ASSETS=(
-      "plugin.json"
-      "hooks.json"
-      "icon.png"
-      "README.md"
-      "skills"
-      "agents"
-      "rules"
-      "scripts"
-      "hooks"
-      "templates"
-      "schemas"
-    )
-    for asset in "${RUNTIME_ASSETS[@]}"; do
-      SOURCE_PATH="${UNPACKED_ROOT}/${asset}"
-      if [[ ! -e "${SOURCE_PATH}" ]]; then
-        if [[ -L "${SOURCE_PATH}" ]]; then
-          echo "Error: Branch archive asset '${asset}' is a broken or cyclic symlink: ${SOURCE_PATH}" >&2
-        else
-          echo "Error: Required runtime asset '${asset}' not found in branch archive: ${SOURCE_PATH}" >&2
-        fi
-        exit 1
-      fi
-      if [[ ! -r "${SOURCE_PATH}" || ( -d "${SOURCE_PATH}" && ! -x "${SOURCE_PATH}" ) ]]; then
-        echo "Error: Branch archive asset '${asset}' is not readable: ${SOURCE_PATH}" >&2
-        exit 1
-      fi
-      if ! cp -R "${SOURCE_PATH}" "${STAGING_DIR}/${asset}"; then
-        echo "Error: Failed to copy branch archive asset '${asset}' to staging" >&2
-        exit 1
-      fi
-    done
   else
     echo "Error: Failed to download agy-matt archive via both release tarball and branch fallback." >&2
     exit 1
