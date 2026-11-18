@@ -4277,8 +4277,10 @@ def build_parser(discovered_root: Path) -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--watch",
+        "--watcher",
+        dest="watch",
         action="store_true",
-        help="Run filesystem background watcher to detect worker completion signals and wake Command Center.",
+        help="Run filesystem background watcher (or watch after spawning when paired with --frontier/tickets).",
     )
     parser.add_argument(
         "--native-watch",
@@ -4311,6 +4313,71 @@ def build_parser(discovered_root: Path) -> argparse.ArgumentParser:
 
 
 create_argument_parser = build_parser
+
+
+def _should_use_native_watch(args: argparse.Namespace, active_env: Mapping[str, str]) -> bool:
+    """Return True when post-spawn execution should block in-process in watch_for_signals."""
+    if getattr(args, "native_watch", False) or getattr(args, "watch", False):
+        return True
+    if not getattr(args, "auto", False):
+        return False
+    is_antigravity_agent = bool(
+        active_env.get("ANTIGRAVITY_AGENT") == "1"
+        or str(active_env.get("ANTIGRAVITY_CONVERSATION_ID") or "").strip()
+    )
+    in_test_mode = active_env.get("AGY_TEST_MODE") == "1"
+    force_detach = active_env.get("AGY_DETACH_WATCHER") == "1"
+    return is_antigravity_agent and not in_test_mode and not force_detach
+
+
+def _finalize_watcher_after_spawn(
+    *,
+    feedback: str,
+    seam_collision_diag: str | None,
+    argv: Sequence[str],
+    args: argparse.Namespace,
+    root_path: Path,
+    feature_dir: Path | None,
+    target_tickets: list[str],
+    spawned_conversations: dict[str, str],
+    resolved_model: str,
+    active_env: Mapping[str, str],
+) -> SpawnExitStatus:
+    """Attach native in-process watch or detached OS watcher after spawning tabs."""
+    combined_feedback = f"{seam_collision_diag}\n\n{feedback}" if seam_collision_diag else str(feedback)
+    if _should_use_native_watch(args, active_env):
+        return _run_native_watch_after_spawn(
+            feedback=combined_feedback,
+            argv=argv,
+            args=args,
+            root_path=root_path,
+            feature_dir=feature_dir,
+            target_tickets=target_tickets,
+            spawned_conversations=spawned_conversations,
+            resolved_model=resolved_model,
+        )
+
+    watcher_diag = ""
+    if getattr(args, "auto", False):
+        w_res = auto_fork_background_watcher(
+            root_dir=root_path,
+            feature_dir=feature_dir,
+            timeout=getattr(args, "timeout", 3600) or 3600,
+            stall_timeout=getattr(args, "stall_timeout", 300) or 300,
+            env=active_env,
+        )
+        if w_res.diagnostic:
+            watcher_diag = f"\n\n{w_res.diagnostic}"
+
+    if watcher_diag:
+        combined_feedback = f"{combined_feedback}{watcher_diag}"
+    return SpawnExitStatus(
+        0,
+        message=combined_feedback,
+        target_tickets=target_tickets,
+        spawned_conversations=spawned_conversations,
+        model=resolved_model,
+    )
 
 
 def _run_native_watch_after_spawn(
@@ -4446,8 +4513,12 @@ def implement_spawn_entrypoint(
             model=resolved_model,
         )
 
-    # [WATCH-SPAWN-01]: Run filesystem background watcher for worker completion signals
-    if getattr(args, "watch", False):
+    is_frontier = getattr(args, "frontier", False)
+    is_unclaim = getattr(args, "unclaim", None) is not None
+    has_spawn_targets = bool(is_frontier or getattr(args, "tickets", None))
+
+    # [WATCH-SPAWN-01]: Standalone filesystem watcher (when no tickets/--frontier/--unclaim given)
+    if getattr(args, "watch", False) and not has_spawn_targets and not is_unclaim:
         feat_dir = find_feature_dir(root_path)
         timeout_val = getattr(args, "timeout", 3600) or 3600
         stall_timeout_val = getattr(args, "stall_timeout", 300) or 300
@@ -4461,9 +4532,6 @@ def implement_spawn_entrypoint(
 
     # [GATE-01]: Autonomous pre-flight reconciliation before computing candidate tickets
     reconcile_preflight(root_path)
-
-    is_frontier = getattr(args, "frontier", False)
-    is_unclaim = getattr(args, "unclaim", None) is not None
 
     if is_unclaim:
         unclaim_targets: list[str] = []
@@ -4667,39 +4735,17 @@ def implement_spawn_entrypoint(
                         root_dir=root_path,
                         feature_dir=feature_dir,
                     )
-                    watcher_diag = ""
-                    if getattr(args, "native_watch", False):
-                        final_feedback = f"{seam_collision_diag}\n\n{turn_result}" if seam_collision_diag else str(turn_result)
-                        return _run_native_watch_after_spawn(
-                            feedback=final_feedback,
-                            argv=argv,
-                            args=args,
-                            root_path=root_path,
-                            feature_dir=feature_dir,
-                            target_tickets=target_tickets,
-                            spawned_conversations=spawned_conversations,
-                            resolved_model=resolved_model,
-                        )
-                    if getattr(args, "auto", False):
-                        w_res = auto_fork_background_watcher(
-                            root_dir=root_path,
-                            feature_dir=feature_dir,
-                            timeout=getattr(args, "timeout", 3600) or 3600,
-                            stall_timeout=getattr(args, "stall_timeout", 300) or 300,
-                            env=active_env,
-                        )
-                        if w_res.diagnostic:
-                            watcher_diag = f"\n\n{w_res.diagnostic}"
-
-                    final_feedback = f"{seam_collision_diag}\n\n{turn_result}" if seam_collision_diag else str(turn_result)
-                    if watcher_diag:
-                        final_feedback = f"{final_feedback}{watcher_diag}"
-                    return SpawnExitStatus(
-                        0,
-                        message=final_feedback,
+                    return _finalize_watcher_after_spawn(
+                        feedback=str(turn_result),
+                        seam_collision_diag=seam_collision_diag,
+                        argv=argv,
+                        args=args,
+                        root_path=root_path,
+                        feature_dir=feature_dir,
                         target_tickets=target_tickets,
                         spawned_conversations=spawned_conversations,
-                        model=resolved_model,
+                        resolved_model=resolved_model,
+                        active_env=active_env,
                     )
                 else:
                     # Multi-ticket spawning (Ticket 12 handles Concurrency Advisory and batch governor)
@@ -4741,39 +4787,17 @@ def implement_spawn_entrypoint(
                         root_dir=root_path,
                         feature_dir=feature_dir,
                     )
-                    watcher_diag = ""
-                    if getattr(args, "native_watch", False) and succeeded_results:
-                        multi_feedback = f"{seam_collision_diag}\n\n{multi_turn_result}" if seam_collision_diag else str(multi_turn_result)
-                        return _run_native_watch_after_spawn(
-                            feedback=multi_feedback,
-                            argv=argv,
-                            args=args,
-                            root_path=root_path,
-                            feature_dir=feature_dir,
-                            target_tickets=target_tickets,
-                            spawned_conversations=multi_spawned,
-                            resolved_model=resolved_model,
-                        )
-                    if getattr(args, "auto", False) and succeeded_results:
-                        w_res = auto_fork_background_watcher(
-                            root_dir=root_path,
-                            feature_dir=feature_dir,
-                            timeout=getattr(args, "timeout", 3600) or 3600,
-                            stall_timeout=getattr(args, "stall_timeout", 300) or 300,
-                            env=active_env,
-                        )
-                        if w_res.diagnostic:
-                            watcher_diag = f"\n\n{w_res.diagnostic}"
-
-                    multi_feedback = f"{seam_collision_diag}\n\n{multi_turn_result}" if seam_collision_diag else str(multi_turn_result)
-                    if watcher_diag:
-                        multi_feedback = f"{multi_feedback}{watcher_diag}"
-                    return SpawnExitStatus(
-                        0,
-                        message=multi_feedback,
+                    return _finalize_watcher_after_spawn(
+                        feedback=str(multi_turn_result),
+                        seam_collision_diag=seam_collision_diag,
+                        argv=argv,
+                        args=args,
+                        root_path=root_path,
+                        feature_dir=feature_dir,
                         target_tickets=target_tickets,
                         spawned_conversations=multi_spawned,
-                        model=resolved_model,
+                        resolved_model=resolved_model,
+                        active_env=active_env,
                     )
 
     if is_frontier and not target_tickets:

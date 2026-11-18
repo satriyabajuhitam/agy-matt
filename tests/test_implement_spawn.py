@@ -7444,6 +7444,88 @@ class TestRetroNativeWatchAndStaleSignalCleanup(unittest.TestCase):
         parser = build_parser(self.temp_dir)
         native_action = next((a for a in parser._actions if "--native-watch" in a.option_strings), None)
         self.assertIsNotNone(native_action)
+        watcher_action = next((a for a in parser._actions if "--watcher" in a.option_strings), None)
+        self.assertIsNotNone(watcher_action)
+
+    def test_antigravity_auto_and_frontier_watcher_use_in_process_native_watch(self) -> None:
+        from scripts.internal.implement_spawn import implement_spawn_entrypoint
+
+        (self.issues_dir / "01-ready.md").write_text(
+            "# 01: Ready\n\n**Status:** ready-for-agent\n**Blocked by:** None\n**Seam:** src/a.ts\n",
+            encoding="utf-8",
+        )
+        (self.feature_dir / "task-graph.md").write_text(
+            "# Task Graph: retro-watch-feat\n\n| Ticket | Title | Blockers | Status | Verified Commit |\n|---|---|---|---|---|\n| [01](issues/01-ready.md) | Ready | - | ⏳ ready-for-agent | - |\n",
+            encoding="utf-8",
+        )
+        mock_agentapi = self.temp_dir / "mock_agentapi.py"
+        mock_agentapi.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json\n"
+            "print(json.dumps({'conversationId': '11111111-2222-3333-4444-555555555555'}))\n",
+            encoding="utf-8",
+        )
+
+        # Case 1: --frontier --auto with ANTIGRAVITY_AGENT=1 and AGY_TEST_MODE=0 triggers native watch after spawn
+        with patch("scripts.internal.implement_spawn.watch_for_signals", return_value=(0, "WATCH_MOCK_DONE")) as mock_watch, \
+             patch("scripts.internal.implement_spawn.auto_fork_background_watcher") as mock_fork:
+            status = implement_spawn_entrypoint(
+                ["--frontier", "--auto", "--root", str(self.temp_dir)],
+                executable=[sys.executable, str(mock_agentapi)],
+                env={"ANTIGRAVITY_AGENT": "1", "AGY_TEST_MODE": "0", "AGY_SPAWN_TABS": "1"},
+            )
+        self.assertEqual(status.exit_code, 0)
+        self.assertIn("01", status.spawned_conversations)
+        self.assertIn("WATCH_MOCK_DONE", status.message)
+        mock_watch.assert_called_once()
+        mock_fork.assert_not_called()
+
+        # Reset ticket 01 back to ready-for-agent for Case 2
+        (self.issues_dir / "01-ready.md").write_text(
+            "# 01: Ready\n\n**Status:** ready-for-agent\n**Blocked by:** None\n**Seam:** src/a.ts\n",
+            encoding="utf-8",
+        )
+        (self.feature_dir / "task-graph.md").write_text(
+            "# Task Graph: retro-watch-feat\n\n| Ticket | Title | Blockers | Status | Verified Commit |\n|---|---|---|---|---|\n| [01](issues/01-ready.md) | Ready | - | ⏳ ready-for-agent | - |\n",
+            encoding="utf-8",
+        )
+
+        # Case 2: --frontier --auto --watcher spawns ticket first, then enters watch_for_signals
+        with patch("scripts.internal.implement_spawn.watch_for_signals", return_value=(0, "WATCHER_ALIAS_DONE")) as mock_watch2:
+            status2 = implement_spawn_entrypoint(
+                ["--frontier", "--auto", "--watcher", "--root", str(self.temp_dir)],
+                executable=[sys.executable, str(mock_agentapi)],
+                env={"AGY_TEST_MODE": "1", "AGY_SPAWN_TABS": "1"},
+            )
+        self.assertEqual(status2.exit_code, 0)
+        self.assertIn("01", status2.spawned_conversations)
+        self.assertIn("WATCHER_ALIAS_DONE", status2.message)
+        mock_watch2.assert_called_once()
+
+        # Reset ticket 01 back to ready-for-agent for Case 3
+        (self.issues_dir / "01-ready.md").write_text(
+            "# 01: Ready\n\n**Status:** ready-for-agent\n**Blocked by:** None\n**Seam:** src/a.ts\n",
+            encoding="utf-8",
+        )
+        (self.feature_dir / "task-graph.md").write_text(
+            "# Task Graph: retro-watch-feat\n\n| Ticket | Title | Blockers | Status | Verified Commit |\n|---|---|---|---|---|\n| [01](issues/01-ready.md) | Ready | - | ⏳ ready-for-agent | - |\n",
+            encoding="utf-8",
+        )
+
+        # Case 3: AGY_DETACH_WATCHER=1 forces detached OS fork even with ANTIGRAVITY_AGENT=1
+        from scripts.internal.implement_spawn import AutoForkResult
+        fake_fork = AutoForkResult(success=True, pid=99999, is_existing=False, diagnostic="DETACHED_FORK_OK")
+        with patch("scripts.internal.implement_spawn.watch_for_signals") as mock_watch3, \
+             patch("scripts.internal.implement_spawn.auto_fork_background_watcher", return_value=fake_fork) as mock_fork3:
+            status3 = implement_spawn_entrypoint(
+                ["--frontier", "--auto", "--root", str(self.temp_dir)],
+                executable=[sys.executable, str(mock_agentapi)],
+                env={"ANTIGRAVITY_AGENT": "1", "AGY_TEST_MODE": "0", "AGY_SPAWN_TABS": "1", "AGY_DETACH_WATCHER": "1"},
+            )
+        self.assertEqual(status3.exit_code, 0)
+        self.assertIn("DETACHED_FORK_OK", status3.message)
+        mock_fork3.assert_called_once()
+        mock_watch3.assert_not_called()
 
     def test_watch_for_signals_ignores_stale_resolved_signal_and_purges_claim(self) -> None:
         import io

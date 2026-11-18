@@ -1139,6 +1139,18 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - [x] [**`06-dual-scope-global-clone-and-project-gating.md`**](./.scratch/global-github-install-safety/issues/06-dual-scope-global-clone-and-project-gating.md) *(Resolved in `e9571b9`)*: Dual-Scope Global Clone Integrity and Project Gating Verification (`[TEST-GLOBAL-CLONE-01]`, `[ERR-GLOBAL-FAIL-01]`).
 - [x] [**`07-dual-scope-boundary-and-symlink-coexistence.md`**](./.scratch/global-github-install-safety/issues/07-dual-scope-boundary-and-symlink-coexistence.md) *(Resolved in `8d756a7`)*: Dual-Scope Boundary Failures and Symlinked Global Coexistence (`[ERR-DUAL-01]`, `[EDGE-DUAL-01]`).
 
+---
+
+## 2026-11-18 Hardening: Native Antigravity Auto-Watch & GitHub Multi-Project Sync
+
+- **Deterministic Antigravity Watcher Activation (`scripts/internal/implement_spawn.py`, `scripts/implement-spawn.sh`, `skills/implement-spawn/SKILL.md`)**:
+  - Automatically routes `--auto` to in-process `_run_native_watch_after_spawn()` when invoked inside an Antigravity agent session (`ANTIGRAVITY_AGENT=1` or `ANTIGRAVITY_CONVERSATION_ID`, outside `AGY_TEST_MODE=1` and `AGY_DETACH_WATCHER=1`), ensuring `run_command` transitions into a native background watcher task instead of exiting synchronously behind an OS-detached daemon.
+  - Added `--watcher` CLI alias for `--watch` and fixed `--frontier --auto --watch` / `--watcher` ordering so target tabs spawn before entering the watch loop.
+  - Elevated the **Antigravity Command Center Native Watch Protocol** to the top of `skills/implement-spawn/SKILL.md` and its Mermaid sequence diagram.
+- **Mandatory GitHub-First Installation & Multi-Project Updater (`scripts/install.sh`, `AGENTS.md`, `README.md`)**:
+  - Added `--global` and `--update-projects <DIR>` to `scripts/install.sh` so public users and agents can update global and all workspace `.agents/plugins/agy-matt` installations directly from GitHub in one command.
+  - Codified **Operational Invariant #6 (Mandatory GitHub-First Release & Multi-Project Sync Protocol)** in `AGENTS.md`.
+
 
 
 

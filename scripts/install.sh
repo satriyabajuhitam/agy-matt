@@ -21,6 +21,9 @@ DEFAULT_BRANCH="main"
 DEFAULT_BASE_URL="https://github.com"
 
 TARGET_DIR=""
+SCAN_ROOT=""
+UPDATE_GLOBAL=false
+HAS_EXPLICIT_TARGET=false
 REPO="${DEFAULT_REPO}"
 BRANCH="${DEFAULT_BRANCH}"
 BASE_URL="${DEFAULT_BASE_URL}"
@@ -31,14 +34,17 @@ show_help() {
   cat << 'EOF'
 Usage: install.sh [TARGET_DIR] [OPTIONS]
 
-Zero-dependency remote installer for agy-matt (ADR 0012).
-Installs or updates the clean standalone plugin bundle into .agents/plugins/agy-matt.
+Zero-dependency remote installer & updater for agy-matt (ADR 0012).
+Installs or updates the clean standalone plugin bundle from GitHub into
+.agents/plugins/agy-matt (and optionally ~/.gemini/config/plugins/agy-matt).
 
 Arguments:
   TARGET_DIR              Target project directory (default: current directory .)
 
 Options:
   -t, --target <DIR>      Target project directory
+  -g, --global            Install or update global plugin (~/.gemini/config/plugins/agy-matt) from GitHub
+  --update-projects <DIR> Scan workspace root <DIR> and update all projects with .agents/plugins/agy-matt from GitHub
   -r, --repo <OWNER/REPO> GitHub repository (default: satriyabajuhitam/agy-matt)
   -b, --branch <BRANCH>   GitHub branch for archive fallback (default: main)
   --release-url <URL>     Direct override URL for release tarball (agy-matt.tar.gz)
@@ -47,8 +53,11 @@ Options:
   -h, --help              Show this help message and exit
 
 Examples:
-  # Install into current project
+  # Install or update current project from GitHub
   curl -fsSL https://raw.githubusercontent.com/satriyabajuhitam/agy-matt/main/scripts/install.sh | bash
+
+  # Update global plugin and all workspace projects from GitHub
+  curl -fsSL https://raw.githubusercontent.com/satriyabajuhitam/agy-matt/main/scripts/install.sh | bash -s -- --global --update-projects /srv/agy-workspaces
 
   # Install into specific project directory
   ./scripts/install.sh /srv/workspaces/my-app
@@ -63,6 +72,19 @@ while [[ $# -gt 0 ]]; do
         exit 1
       fi
       TARGET_DIR="$2"
+      HAS_EXPLICIT_TARGET=true
+      shift 2
+      ;;
+    -g|--global)
+      UPDATE_GLOBAL=true
+      shift
+      ;;
+    --update-projects|--scan)
+      if [[ -z "${2:-}" ]]; then
+        echo "Error: --update-projects requires a workspace root directory argument." >&2
+        exit 1
+      fi
+      SCAN_ROOT="$2"
       shift 2
       ;;
     -r|--repo)
@@ -112,6 +134,7 @@ while [[ $# -gt 0 ]]; do
     *)
       if [[ -z "$TARGET_DIR" ]]; then
         TARGET_DIR="$1"
+        HAS_EXPLICIT_TARGET=true
       else
         echo "Error: Unexpected argument '$1'. Run with --help for usage." >&2
         exit 1
@@ -121,31 +144,48 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-TARGET_DIR="${TARGET_DIR:-.}"
-
-# Normalize target directory if path already points to .agents/plugins/agy-matt
-if [[ "$TARGET_DIR" == *"/.agents/plugins/agy-matt" ]]; then
-  TARGET_DIR="${TARGET_DIR%%/.agents/plugins/agy-matt}"
-elif [[ "$TARGET_DIR" == ".agents/plugins/agy-matt" ]]; then
-  TARGET_DIR="."
+INSTALL_SINGLE_PROJECT=true
+if [[ "$HAS_EXPLICIT_TARGET" == "false" && ( "$UPDATE_GLOBAL" == "true" || -n "$SCAN_ROOT" ) ]]; then
+  INSTALL_SINGLE_PROJECT=false
 fi
 
-if [[ ! -d "$TARGET_DIR" ]]; then
-  echo "Error: Target project directory '$TARGET_DIR' does not exist." >&2
+if [[ "$INSTALL_SINGLE_PROJECT" == "true" ]]; then
+  TARGET_DIR="${TARGET_DIR:-.}"
+
+  # Normalize target directory if path already points to .agents/plugins/agy-matt
+  if [[ "$TARGET_DIR" == *"/.agents/plugins/agy-matt" ]]; then
+    TARGET_DIR="${TARGET_DIR%%/.agents/plugins/agy-matt}"
+  elif [[ "$TARGET_DIR" == ".agents/plugins/agy-matt" ]]; then
+    TARGET_DIR="."
+  fi
+
+  if [[ ! -d "$TARGET_DIR" ]]; then
+    echo "Error: Target project directory '$TARGET_DIR' does not exist." >&2
+    exit 1
+  fi
+
+  RESOLVED_TARGET="$(cd "$TARGET_DIR" && pwd)"
+else
+  RESOLVED_TARGET=""
+fi
+
+if [[ -n "$SCAN_ROOT" && ! -d "$SCAN_ROOT" ]]; then
+  echo "Error: Scan root directory '$SCAN_ROOT' does not exist." >&2
   exit 1
 fi
 
-RESOLVED_TARGET="$(cd "$TARGET_DIR" && pwd)"
-AGENTS_DIR="${RESOLVED_TARGET}/.agents"
-PLUGINS_DIR="${AGENTS_DIR}/plugins"
-PLUGIN_TARGET="${PLUGINS_DIR}/agy-matt"
-SKILLS_DIR="${AGENTS_DIR}/skills"
-CONFIG_FILE="${AGENTS_DIR}/plugins.json"
-
 echo "============================================================"
-echo "agy-matt Remote Plugin Installer (ADR 0012)"
-echo "Target Project:    ${RESOLVED_TARGET}"
-echo "Plugin Target:     ${PLUGIN_TARGET}"
+echo "agy-matt Remote Plugin Installer & Updater (ADR 0012)"
+if [[ -n "$RESOLVED_TARGET" ]]; then
+  echo "Target Project:    ${RESOLVED_TARGET}"
+  echo "Plugin Target:     ${RESOLVED_TARGET}/.agents/plugins/agy-matt"
+fi
+if [[ "$UPDATE_GLOBAL" == "true" ]]; then
+  echo "Global Target:     ${HOME}/.gemini/config/plugins/agy-matt"
+fi
+if [[ -n "$SCAN_ROOT" ]]; then
+  echo "Projects Scan:     $(cd "$SCAN_ROOT" && pwd)"
+fi
 echo "============================================================"
 
 DOWNLOADER=""
@@ -279,28 +319,37 @@ if [[ -d "${STAGING_DIR}/hooks" ]]; then
   fi
 fi
 
-# 1. Automatic cleanup of legacy symlink at .agents/plugins/agy-matt
-if [[ -L "${PLUGIN_TARGET}" ]]; then
-  echo "Pruning legacy symlink at ${PLUGIN_TARGET}..."
-  rm -f "${PLUGIN_TARGET}"
-fi
+install_bundle_to_project() {
+  local project_root="$1"
+  local agents_dir="${project_root}/.agents"
+  local plugins_dir="${agents_dir}/plugins"
+  local plugin_target="${plugins_dir}/agy-matt"
+  local skills_dir="${agents_dir}/skills"
+  local config_file="${agents_dir}/plugins.json"
 
-# 2. Automatic cleanup of legacy skill symlinks in .agents/skills/
-if [[ -d "${SKILLS_DIR}" ]]; then
-  for f in "${SKILLS_DIR}"/*; do
-    if [[ -L "$f" ]]; then
-      target="$(readlink "$f" || true)"
-      if [[ "$target" == *"agy-matt/skills"* ]]; then
-        echo "Pruning legacy skill symlink: $(basename "$f")"
-        rm -f "$f"
+  # 1. Automatic cleanup of legacy symlink at .agents/plugins/agy-matt
+  if [[ -L "${plugin_target}" ]]; then
+    echo "Pruning legacy symlink at ${plugin_target}..."
+    rm -f "${plugin_target}"
+  fi
+
+  # 2. Automatic cleanup of legacy skill symlinks in .agents/skills/
+  if [[ -d "${skills_dir}" ]]; then
+    for f in "${skills_dir}"/*; do
+      if [[ -L "$f" ]]; then
+        local target
+        target="$(readlink "$f" || true)"
+        if [[ "$target" == *"agy-matt/skills"* ]]; then
+          echo "Pruning legacy skill symlink: $(basename "$f")"
+          rm -f "$f"
+        fi
       fi
-    fi
-  done
-fi
+    done
+  fi
 
-# 3. Automatic cleanup of obsolete plugins.json declarations
-if [[ -f "${CONFIG_FILE}" ]]; then
-  python3 -c '
+  # 3. Automatic cleanup of obsolete plugins.json declarations
+  if [[ -f "${config_file}" ]]; then
+    python3 -c '
 import json, sys, os
 
 path = sys.argv[1]
@@ -337,35 +386,125 @@ if modified:
     else:
         os.remove(path)
         print("Removed obsolete plugins.json (was only declaring agy-matt).")
-' "${CONFIG_FILE}" 2>/dev/null || true
-fi
+' "${config_file}" 2>/dev/null || true
+  fi
 
-# 4. Install physical runtime bundle into destination
-if ! mkdir -p "${PLUGINS_DIR}" 2>/dev/null || [[ ! -w "${PLUGINS_DIR}" ]]; then
-  echo "Error: Target plugins directory '${PLUGINS_DIR}' is not writable." >&2
-  exit 1
-fi
-
-if [[ -d "${PLUGIN_TARGET}" ]]; then
-  if ! rm -rf "${PLUGIN_TARGET}"; then
-    echo "Error: Failed to remove existing directory at ${PLUGIN_TARGET}" >&2
+  # 4. Install physical runtime bundle into destination
+  if ! mkdir -p "${plugins_dir}" 2>/dev/null || [[ ! -w "${plugins_dir}" ]]; then
+    echo "Error: Target plugins directory '${plugins_dir}' is not writable." >&2
     exit 1
+  fi
+
+  if [[ -d "${plugin_target}" ]]; then
+    if ! rm -rf "${plugin_target}"; then
+      echo "Error: Failed to remove existing directory at ${plugin_target}" >&2
+      exit 1
+    fi
+  fi
+
+  if ! cp -R "${STAGING_DIR}" "${plugin_target}"; then
+    echo "Error: Failed to copy runtime bundle to destination '${plugin_target}'" >&2
+    exit 1
+  fi
+
+  echo "Updated project bundle: ${plugin_target}"
+}
+
+update_global_plugin() {
+  local global_plugins_dir="${HOME}/.gemini/config/plugins"
+  local global_target="${global_plugins_dir}/agy-matt"
+
+  if [[ -L "${global_target}" ]]; then
+    echo "Notice: Global plugin at ${global_target} is a symlink ($(readlink "${global_target}" || true)); skipping physical overwrite."
+    return 0
+  fi
+
+  if [[ -d "${global_target}/.git" && -z "${RELEASE_URL_OVERRIDE}" && -z "${BRANCH_URL_OVERRIDE}" ]]; then
+    echo "Updating global GitHub clone at ${global_target}..."
+    if git -C "${global_target}" pull --ff-only origin "${BRANCH}"; then
+      echo "Updated global GitHub clone: ${global_target}"
+      return 0
+    else
+      echo "Error: Failed to fast-forward global GitHub clone at ${global_target}." >&2
+      return 1
+    fi
+  fi
+
+  if ! mkdir -p "${global_plugins_dir}" 2>/dev/null || [[ ! -w "${global_plugins_dir}" ]]; then
+    echo "Error: Global plugins directory '${global_plugins_dir}' is not writable." >&2
+    exit 1
+  fi
+
+  if [[ -d "${global_target}" ]]; then
+    rm -rf "${global_target}"
+  fi
+  cp -R "${STAGING_DIR}" "${global_target}"
+  echo "Updated global bundle: ${global_target}"
+}
+
+update_scanned_projects() {
+  local scan_dir
+  scan_dir="$(cd "$1" && pwd)"
+  local updated_count=0
+  local skipped_count=0
+
+  while IFS= read -r plugin_path; do
+    [[ -z "$plugin_path" ]] && continue
+    local proj_root
+    proj_root="$(dirname "$(dirname "$(dirname "$plugin_path")")")"
+    if [[ -L "$plugin_path" ]]; then
+      echo "Skipped symlinked project plugin: ${plugin_path} -> $(readlink "$plugin_path" || true)"
+      skipped_count=$((skipped_count + 1))
+    elif [[ -d "${plugin_path}/.git" || -f "${plugin_path}/.git" ]]; then
+      echo "Updating Git submodule in ${proj_root} from GitHub..."
+      if git -C "$proj_root" submodule update --remote --merge .agents/plugins/agy-matt; then
+        updated_count=$((updated_count + 1))
+      else
+        echo "Warning: Failed to update submodule in ${proj_root}" >&2
+        skipped_count=$((skipped_count + 1))
+      fi
+    else
+      install_bundle_to_project "$proj_root"
+      updated_count=$((updated_count + 1))
+    fi
+  done < <(find "$scan_dir" -maxdepth 6 -name "agy-matt" -path "*/.agents/plugins/agy-matt" -not -path "*/.git/*" -not -path "*/node_modules/*" -not -path "*/.scratch/*" 2>/dev/null | sort)
+
+  echo "Projects Scan Summary: ${updated_count} updated, ${skipped_count} skipped."
+}
+
+LAST_PLUGIN_TARGET=""
+
+if [[ -n "$RESOLVED_TARGET" ]]; then
+  install_bundle_to_project "$RESOLVED_TARGET"
+  LAST_PLUGIN_TARGET="${RESOLVED_TARGET}/.agents/plugins/agy-matt"
+fi
+
+if [[ "$UPDATE_GLOBAL" == "true" ]]; then
+  update_global_plugin
+  if [[ -z "$LAST_PLUGIN_TARGET" && -d "${HOME}/.gemini/config/plugins/agy-matt" ]]; then
+    LAST_PLUGIN_TARGET="${HOME}/.gemini/config/plugins/agy-matt"
   fi
 fi
 
-if ! cp -R "${STAGING_DIR}" "${PLUGIN_TARGET}"; then
-  echo "Error: Failed to copy runtime bundle to destination '${PLUGIN_TARGET}'" >&2
-  exit 1
+if [[ -n "$SCAN_ROOT" ]]; then
+  update_scanned_projects "$SCAN_ROOT"
 fi
 
-SKILLS_COUNT=$(find "${PLUGIN_TARGET}/skills" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)
-AGENTS_COUNT=$(find "${PLUGIN_TARGET}/agents" -maxdepth 1 -name "*.md" 2>/dev/null | wc -l)
-RULES_COUNT=$(find "${PLUGIN_TARGET}/rules" -maxdepth 1 -name "*.md" 2>/dev/null | wc -l)
+if [[ -n "$LAST_PLUGIN_TARGET" && -d "$LAST_PLUGIN_TARGET" ]]; then
+  SKILLS_COUNT=$(find "${LAST_PLUGIN_TARGET}/skills" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)
+  AGENTS_COUNT=$(find "${LAST_PLUGIN_TARGET}/agents" -maxdepth 1 -name "*.md" 2>/dev/null | wc -l)
+  RULES_COUNT=$(find "${LAST_PLUGIN_TARGET}/rules" -maxdepth 1 -name "*.md" 2>/dev/null | wc -l)
+  SUMMARY_DEST="${LAST_PLUGIN_TARGET}"
+  SUMMARY_ASSETS="${SKILLS_COUNT} Skills, ${AGENTS_COUNT} Subagents, ${RULES_COUNT} Rules"
+else
+  SUMMARY_DEST="${SCAN_ROOT:-global}"
+  SUMMARY_ASSETS="Bundle synchronized from GitHub"
+fi
 
 echo "============================================================"
 echo "Installation Complete!"
-echo "Destination:   ${PLUGIN_TARGET}"
+echo "Destination:   ${SUMMARY_DEST}"
 echo "Strategy:      ${DOWNLOAD_STRATEGY}"
-echo "Assets:        ${SKILLS_COUNT} Skills, ${AGENTS_COUNT} Subagents, ${RULES_COUNT} Rules"
+echo "Assets:        ${SUMMARY_ASSETS}"
 echo "Status:        SUCCESS"
 echo "============================================================"

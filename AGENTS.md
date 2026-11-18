@@ -14,6 +14,11 @@ This repository houses the official **Antigravity Plugin (`plugin.json`)** porti
 3. **Autonomous State Tracking**: The agent MUST ALWAYS update `PROJECT_STATE.md` proactively and autonomously whenever any skill, subagent, or hook is added, modified, or completed. NEVER wait for Bang Ben to request an update.
 4. **Session Startup Protocol**: On turn 1 of every new session, immediately inspect `PROJECT_STATE.md` and `ARCHITECTURE.md` to restore full context and resume work seamlessly without asking Bang Ben for reminders.
 5. **Pure Plugin Layout**: This repository is a 100% standalone Antigravity Plugin (`plugin.json` + Python 3 stdlib + Bash + JSON/Markdown). There is **no `package.json`, `npm`, or `node_modules`**. All mechanical verification is executed via `./scripts/verify-plugin-integrity.sh`.
+6. **Mandatory GitHub-First Release & Multi-Project Sync Protocol**: All installations and updates for `agy-matt` MUST flow exclusively through GitHub (`satriyabajuhitam/agy-matt`) so public users and local workspaces stay identical. Whenever any fix, feature, skill, subagent, script, or hook change is made in `agy-matt`, the agent MUST:
+   1. Verify locally via `./scripts/verify-plugin-integrity.sh --run-tests` and targeted unit tests.
+   2. Commit and **push to GitHub (`origin/main`)** before propagating updates.
+   3. Update the global plugin installation from GitHub (`./scripts/install.sh --global` or `git -C ~/.gemini/config/plugins/agy-matt pull --ff-only origin main`).
+   4. Scan and update **all projects** containing `.agents/plugins/agy-matt` **directly from GitHub** via `./scripts/install.sh --update-projects /srv/agy-workspaces` (or `curl -fsSL https://raw.githubusercontent.com/satriyabajuhitam/agy-matt/main/scripts/install.sh | bash -s -- --global --update-projects <workspace-root>`) and verify each updated project with `./scripts/enable-in-project.sh <project-dir> --verify`.
 
 ## Standalone Skills Completed (25 / 25) — 100% Milestone Reached! 🎉
 

@@ -441,6 +441,37 @@ else
   fail "scripts/install.sh did not fail as expected on unwritable destination (exit: $ERR_EXIT_17, out: $ERR_OUT_17)"
 fi
 
+# Test 18: --update-projects updates all installed projects under workspace root while skipping symlinks
+echo "Test 18: --update-projects multi-project scan and update"
+SCAN_WORKSPACE="${TEST_TMP_DIR}/scan_ws"
+PROJ_A="${SCAN_WORKSPACE}/app-a"
+PROJ_B="${SCAN_WORKSPACE}/nested/app-b"
+PROJ_SYM="${SCAN_WORKSPACE}/app-symlink"
+PROJ_NONE="${SCAN_WORKSPACE}/app-without-plugin"
+mkdir -p "${PROJ_A}/.agents/plugins/agy-matt" "${PROJ_B}/.agents/plugins/agy-matt" "${PROJ_SYM}/.agents/plugins" "${PROJ_NONE}"
+echo '{"stale":true}' > "${PROJ_A}/.agents/plugins/agy-matt/plugin.json"
+echo '{"stale":true}' > "${PROJ_B}/.agents/plugins/agy-matt/plugin.json"
+ln -s "/tmp/dev-agy-matt" "${PROJ_SYM}/.agents/plugins/agy-matt"
+
+SCAN_OUT=$("$INSTALL_SCRIPT" --update-projects "$SCAN_WORKSPACE" --release-url "${BASE_MOCK_URL}/agy-matt.tar.gz")
+if [[ -f "${PROJ_A}/.agents/plugins/agy-matt/hooks.json" && -f "${PROJ_B}/.agents/plugins/agy-matt/hooks.json" && -L "${PROJ_SYM}/.agents/plugins/agy-matt" && ! -d "${PROJ_NONE}/.agents/plugins/agy-matt" ]]; then
+  pass "--update-projects updated all physical project installs, skipped symlink, and ignored unrelated projects"
+else
+  fail "--update-projects failed (out: $SCAN_OUT)"
+fi
+
+# Test 19: --global updates ~/.gemini/config/plugins/agy-matt
+echo "Test 19: --global plugin installation and update"
+MOCK_HOME="${TEST_TMP_DIR}/mock_home"
+mkdir -p "${MOCK_HOME}/.gemini/config/plugins/agy-matt"
+echo '{"stale":true}' > "${MOCK_HOME}/.gemini/config/plugins/agy-matt/plugin.json"
+HOME="$MOCK_HOME" "$INSTALL_SCRIPT" --global --release-url "${BASE_MOCK_URL}/agy-matt.tar.gz" >/dev/null
+if [[ -f "${MOCK_HOME}/.gemini/config/plugins/agy-matt/hooks.json" ]]; then
+  pass "--global updated ~/.gemini/config/plugins/agy-matt cleanly"
+else
+  fail "--global failed to update global plugin directory"
+fi
+
 echo "============================================================"
 echo "Behavioral Test Summary: ${PASSED_COUNT} passed, ${FAILED_COUNT} failed"
 echo "============================================================"

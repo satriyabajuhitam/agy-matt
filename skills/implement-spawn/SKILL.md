@@ -35,12 +35,15 @@ sequenceDiagram
     end
 
     rect rgb(255, 250, 240)
-        Note over CC: 2. One-Way Tab Spawning (Fire-and-Forget)
+        Note over CC: 2. One-Way Tab Spawning & Native Background Watch
         CC->>API: agentapi new-conversation --title="Ticket-06: ..." --model=flash "/implement ..."
         API-->>CC: Returns conversationId
         CC->>Disk: Refresh task-graph.md (mark 🟡 in-progress)
-        CC->>User: Clickable link conversation://<conv-id> & Concurrency Advisory
-        CC->>CC: Recommend-and-Stop
+        alt --auto / --watch / --native-watch in Antigravity CC
+            CC->>CC: Stay in-process watch_for_signals() (WaitMsBeforeAsync: 5000 -> Antigravity backgrounds task)
+        else Manual Spawn
+            CC->>User: Clickable link conversation://<conv-id> & Recommend-and-Stop
+        end
     end
 
     Note over Worker: Worker executes in isolated tab
@@ -83,6 +86,15 @@ When an unblocked DAG frontier contains multiple orthogonal tickets, the operato
 
 ---
 
+## Antigravity Command Center Native Watch Protocol
+
+When `/implement-spawn` is invoked with `--auto`, `--watch`, `--watcher`, or `--native-watch` inside an Antigravity Command Center session (`ANTIGRAVITY_AGENT=1`):
+1. Execute `./scripts/implement-spawn.sh ...` with `BypassSandbox: true` and `WaitMsBeforeAsync: 5000` (so Antigravity automatically transitions the in-process `watch_for_signals()` loop into a native background task after flushing the spawned `conversation://...` links).
+2. Prefer `./scripts/implement-spawn.sh --frontier --native-watch` (or pass `--auto` / `--watcher` directly — the engine auto-routes to `_run_native_watch_after_spawn()` inside Antigravity instead of forking an unmonitored OS daemon).
+3. Once `run_command` moves to the background, immediately output the spawned worker tab link(s) to the operator and **end your turn** (call no more tools, no polling). Antigravity will reactively wake this Command Center tab when the watcher exits on ticket completion or stall.
+
+---
+
 ## Operator CLI Runbook
 
 ### Primary Entrypoint
@@ -100,9 +112,9 @@ When an unblocked DAG frontier contains multiple orthogonal tickets, the operato
 | `./scripts/implement-spawn.sh "kerjakan tiket #06"` | Conversational / Quote Mode: regex-extracts ticket target from transcript context. |
 | `./scripts/implement-spawn.sh --frontier` | Frontier Mode: discovers all unblocked DAG frontier tickets and queues for spawn. |
 | `./scripts/implement-spawn.sh --unclaim 06` | Unclaim / Reset Mode: resets ticket 06 frontmatter to `ready-for-agent` and updates task graph. |
-| `./scripts/implement-spawn.sh --auto` | Auto-Chaining Mode (CLI): spawns frontier tickets and forks a detached OS watcher (`[AUTO-SPAWN-BG-01]`). *(In Antigravity Command Center, prefer `--native-watch` with `WaitMsBeforeAsync: 5000` or `--watch --stall-timeout 900` with `WaitMsBeforeAsync: 500` so Antigravity natively wakes the tab on exit.)* |
+| `./scripts/implement-spawn.sh --auto` | Auto-Chaining Mode: spawns frontier tickets; inside Antigravity (`ANTIGRAVITY_AGENT=1`) enters in-process native watch automatically (`WaitMsBeforeAsync: 5000`), and in standalone CLI terminals forks a detached OS watcher (`[AUTO-SPAWN-BG-01]`). |
 | `./scripts/implement-spawn.sh --frontier --native-watch` | Antigravity Native Auto-Watch: spawns frontier tabs, flushes worker URLs immediately, and enters the in-process watch loop (`stall-timeout: 900s`). Invoke with `WaitMsBeforeAsync: 5000` so Antigravity auto-backgrounds it and wakes CC upon ticket completion. |
-| `./scripts/implement-spawn.sh --watch` | Standalone Filesystem Watcher: foreground watcher monitoring for completion tokens (`.pending_signal_*.json`). |
+| `./scripts/implement-spawn.sh --watch` (or `--watcher`) | Filesystem Watcher: standalone watcher when called alone; when combined with `--frontier` or ticket IDs, spawns first and then enters in-process watch. |
 | `./scripts/implement-spawn.sh --signal "DONE:10 commit=04fc660" --auto` | Reactive Signal Mode: processes inbound completion signal, marks ticket resolved, and auto-spawns next frontier ticket. |
 
 ### CLI Options Reference
@@ -111,9 +123,9 @@ When an unblocked DAG frontier contains multiple orthogonal tickets, the operato
 - `--limit <N>`, `--batch-size <N>`: Maximum number of frontier tickets to spawn concurrently (default ceiling: 5).
 - `--force`: Bypass safe concurrency threshold (>5 parallel worker tabs).
 - `--unclaim <NN>`, `--reset <NN>`: Atomically unclaim a claimed ticket, restoring `Status: ready-for-agent`.
-- `--auto`: Enable autonomous reactive auto-chaining in standalone terminals (forks detached OS watcher daemon). **Antigravity Command Center Mandate**: Because OS-detached child processes do not wake Antigravity conversation tabs, when `/implement-spawn ... --auto` is invoked inside Antigravity Command Center, execute `./scripts/implement-spawn.sh --frontier --native-watch` with `WaitMsBeforeAsync: 5000` (or `--frontier` followed immediately by `./scripts/implement-spawn.sh --watch --stall-timeout 900` with `WaitMsBeforeAsync: 500`).
+- `--auto`: Enable autonomous reactive auto-chaining. Inside Antigravity Command Center (`ANTIGRAVITY_AGENT=1`), automatically enters in-process `watch_for_signals()` after spawning (run with `WaitMsBeforeAsync: 5000` so Antigravity backgrounds the task and wakes CC on completion; set `AGY_DETACH_WATCHER=1` only if an OS-detached daemon is explicitly desired). In standalone terminals, forks a detached OS watcher daemon.
 - `--native-watch`: Spawn target/frontier tabs, flush worker links, and enter `watch_for_signals()` in-process (default `stall-timeout: 900s`) for deterministic Antigravity background task wakeup.
-- `--watch`: Run standalone filesystem background watcher in Command Center to reactively detect worker completion tokens (`.pending_signal_*.json`).
+- `--watch`, `--watcher`: Run filesystem background watcher to detect worker completion tokens (`.pending_signal_*.json`). When combined with `--frontier` or ticket IDs, spawns tabs first and then watches in-process.
 - `--timeout <sec>`: Watcher timeout in seconds (default: 3600s with 300s heartbeats).
 - `--signal <msg>`: Process inbound reactive completion signal string (e.g. `DONE:16 commit=...`).
 - `--model <name>`: LLM model for spawned worker tab (default: `flash`, or `AGY_WORKER_MODEL` env var).

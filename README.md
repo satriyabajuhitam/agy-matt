@@ -105,6 +105,20 @@ Check that the plugin is properly installed and recognized:
 
 ---
 
+### Updating from GitHub
+
+All installations and updates pull directly from GitHub (`satriyabajuhitam/agy-matt`):
+
+```bash
+# Update current project from GitHub
+curl -fsSL https://raw.githubusercontent.com/satriyabajuhitam/agy-matt/main/scripts/install.sh | bash
+
+# Update global plugin (~/.gemini/config/plugins/agy-matt) and all projects under a workspace root
+curl -fsSL https://raw.githubusercontent.com/satriyabajuhitam/agy-matt/main/scripts/install.sh | bash -s -- --global --update-projects /path/to/workspaces
+```
+
+---
+
 ### How to Use
 
 1. **Start a Session**: Open your project in Google Antigravity.

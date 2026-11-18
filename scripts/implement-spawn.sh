@@ -55,8 +55,8 @@ Options:
   --limit, --batch-size <N>   Limit number of frontier tickets to spawn (safe concurrency: <= 5)
   --force                     Override safe concurrency threshold (>5 tabs)
   --unclaim, --reset <ticket> Release ticket claim (reset to ready-for-agent)
-  --auto                      Enable autonomous reactive auto-chaining to spawn the next unblocked ticket upon completion signal
-  --watch                     Run filesystem background watcher to detect worker completion signals and wake Command Center
+  --auto                      Enable autonomous reactive auto-chaining (auto-uses in-process Antigravity watch when ANTIGRAVITY_AGENT=1)
+  --watch, --watcher          Run filesystem background watcher (or watch in-process after spawning when paired with --frontier/tickets)
   --native-watch              Spawn tabs then immediately run watch loop in-process for native Antigravity backgrounding (default stall-timeout: 900s)
   --timeout <sec>             Watcher timeout in seconds (default: 3600)
   --signal <msg>              Handle inbound reactive completion signal (e.g. 'DONE:16 commit=...')
