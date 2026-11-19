@@ -794,6 +794,15 @@ _Avoid_: Cron poller, hard-timeout watcher, chat-polling watcher
 The execution contract in `implement-spawn.sh --auto` that automatically forks and detaches the filesystem background watcher process directly upon spawning worker tabs, guaranteeing persistent monitoring without requiring secondary orchestrator tool dispatches.
 _Avoid_: Manual watcher dispatch, multi-step tab spawning, orchestrator memory dependency
 
+**Workspace Boundary Guard**:
+The defensive lifecycle hook isolation architecture ensuring that globally registered Antigravity plugin hooks (`hooks.json`) do not execute commands against, block, or pollute unrelated host workspaces. It combines shell pre-check wrappers in `hooks.json` with payload qualification checks in hook runners.
+_Avoid_: Unbounded global hook, foreign project gating, workspace hook pollution
+
+**Workspace Qualification Heuristic**:
+The 3-point deterministic validation protocol used by `agy-matt` lifecycle hooks to verify whether an active workspace is explicitly configured for `agy-matt` (authoring repository root, presence of `.agents/plugins/agy-matt/`, or explicit `CONSTRAINTS.md` / `.agents/matt-gate.json`), causing hooks to exit 0 (no-op) immediately on unqualified workspaces.
+_Avoid_: Blind workspace execution, universal project gating
+
+
 
 
 
