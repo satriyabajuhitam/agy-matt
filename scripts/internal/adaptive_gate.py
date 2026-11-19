@@ -180,23 +180,31 @@ def is_qualified_workspace(candidate: Optional[Union[Path, str]]) -> bool:
 
     All filesystem operations and JSON parsing are caught safely so corrupt markers or unreadable
     directories fail safe (return False) without raising uncaught exceptions ([ERR-GATE-UNQUAL-BOUNDARY-01]).
+    Candidate paths with trailing slashes or pointing through symbolic links are canonicalized
+    via .resolve() prior to marker evaluation ([EDGE-GATE-SYMLINK-TRAILING-01]).
     """
     if candidate is None:
         return False
 
     try:
         if isinstance(candidate, str):
-            if not candidate.strip():
+            cleaned = candidate.strip()
+            if not cleaned:
                 return False
-            candidate = Path(candidate)
-        elif not isinstance(candidate, Path):
+            candidate_path = Path(os.path.expanduser(cleaned))
+        elif isinstance(candidate, Path):
+            cleaned_str = str(candidate).strip()
+            if not cleaned_str:
+                return False
+            candidate_path = Path(os.path.expanduser(cleaned_str))
+        else:
             return False
-        root = candidate.resolve()
+        root = candidate_path.resolve()
         if not root.is_dir():
             return False
         if not os.access(root, os.R_OK | os.X_OK):
             return False
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
         return False
 
     # Marker 1: Source Repository Marker
@@ -265,9 +273,29 @@ def resolve_target_repo(repo_dir: Optional[Union[Path, str]], payload: Dict[str,
     When repo_dir is None, candidate workspace resolved from workspacePaths[0] must satisfy
     at least one of the 3 Canonical Workspace Markers via is_qualified_workspace(). If unqualified,
     return None immediately to disarm without running verification checks against foreign projects.
+
+    Explicit Root Override & Symlink Normalization Guard (Ticket 06 / [EDGE-GATE-QUAL-OVERRIDE-01], [EDGE-GATE-SYMLINK-TRAILING-01]):
+    When repo_dir is explicitly provided (and non-empty), resolve_target_repo() respects the explicit
+    repo_dir parameter and bypasses the 3-marker qualification check and plugin self-target guard,
+    canonicalizing and normalizing the target via .resolve(). When evaluating candidate paths from
+    workspacePaths[0], trailing slashes and symbolic links are normalized and canonicalized via .resolve()
+    prior to marker inspection, qualifying or disarming deterministically.
     """
     if repo_dir is not None:
-        return Path(repo_dir).resolve()
+        try:
+            if isinstance(repo_dir, str):
+                cleaned = repo_dir.strip()
+                if not cleaned:
+                    return None
+                return Path(os.path.expanduser(cleaned)).resolve()
+            elif isinstance(repo_dir, Path):
+                cleaned_str = str(repo_dir).strip()
+                if not cleaned_str:
+                    return None
+                return Path(os.path.expanduser(cleaned_str)).resolve()
+            return None
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
+            return None
 
     workspace_paths = payload.get("workspacePaths")
     if not isinstance(workspace_paths, list) or not workspace_paths:
@@ -306,7 +334,7 @@ def resolve_target_repo(repo_dir: Optional[Union[Path, str]], payload: Dict[str,
             return None
 
         return resolved
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
         return None
 
 

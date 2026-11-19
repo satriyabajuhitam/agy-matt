@@ -2226,6 +2226,106 @@ class TestWorkspaceQualification(unittest.TestCase):
             self.assertEqual(res.get("decision"), "continue")
             self.assertIn("explicit failure", str(res.get("reason", "")))
 
+    def test_explicit_root_bypasses_qualification_heuristic(self) -> None:
+        """[EDGE-GATE-QUAL-OVERRIDE-01] Explicit --root CLI override bypasses qualification heuristic and runs checks."""
+        if resolve_target_repo is None or run_adaptive_gate is None:
+            self.fail("resolve_target_repo or run_adaptive_gate could not be imported")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            foreign_dir = Path(tmpdir).resolve()
+            scripts_dir = foreign_dir / "scripts"
+            scripts_dir.mkdir(parents=True)
+            fail_sh = scripts_dir / "verify-build.sh"
+            fail_sh.write_text("#!/bin/bash\necho 'explicit failure' >&2\nexit 1\n")
+            fail_sh.chmod(fail_sh.stat().st_mode | stat.S_IEXEC)
+
+            # Qualification check must report False for unqualified foreign dir
+            self.assertFalse(is_qualified_workspace(foreign_dir))
+
+            # Both Path and str representations of explicit repo_dir pass through
+            target_path = resolve_target_repo(foreign_dir, {})
+            self.assertEqual(target_path, foreign_dir)
+            target_str = resolve_target_repo(str(foreign_dir), {})
+            self.assertEqual(target_str, foreign_dir)
+
+            # run_adaptive_gate evaluates the check rather than disarming to {}
+            res = run_adaptive_gate(foreign_dir, json.dumps({"terminationReason": "NO_TOOL_CALL"}))
+            self.assertEqual(res.get("decision"), "continue")
+            self.assertIn("explicit failure", str(res.get("reason", "")))
+
+            # CLI execution via adaptive_gate.py --root <foreign_dir> respects root and executes verification
+            gate_py = REPO_ROOT / "scripts" / "internal" / "adaptive_gate.py"
+            proc = subprocess.run(
+                [sys.executable, str(gate_py), "--root", str(foreign_dir)],
+                input=json.dumps({"terminationReason": "NO_TOOL_CALL"}),
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(proc.returncode, 0)
+            cli_data = json.loads(proc.stdout)
+            self.assertEqual(cli_data.get("decision"), "continue")
+            self.assertIn("explicit failure", cli_data.get("reason", ""))
+
+    def test_explicit_root_symlink_and_trailing_slash_canonicalization(self) -> None:
+        """[EDGE-GATE-SYMLINK-TRAILING-01] Trailing slashes and symlinks canonicalize and evaluate deterministically."""
+        if resolve_target_repo is None or run_adaptive_gate is None:
+            self.fail("resolve_target_repo or run_adaptive_gate could not be imported")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base_dir = Path(tmpdir).resolve()
+            real_project = base_dir / "real_project"
+            real_project.mkdir()
+            (real_project / "CONSTRAINTS.md").write_text("# Real Project Constraints\n")
+
+            symlink_project = base_dir / "symlink_project"
+            symlink_project.symlink_to(real_project)
+
+            # 1. Trailing slashes in workspacePaths[0] (single and multiple)
+            target_trailing1 = resolve_target_repo(None, {"terminationReason": "NO_TOOL_CALL", "workspacePaths": [f"{real_project}/"]})
+            self.assertEqual(target_trailing1, real_project)
+            target_trailing2 = resolve_target_repo(None, {"terminationReason": "NO_TOOL_CALL", "workspacePaths": [f"{real_project}///"]})
+            self.assertEqual(target_trailing2, real_project)
+
+            # 2. Symlink in workspacePaths[0] (with and without trailing slash)
+            target_symlink = resolve_target_repo(None, {"terminationReason": "NO_TOOL_CALL", "workspacePaths": [str(symlink_project)]})
+            self.assertEqual(target_symlink, real_project)
+            target_symlink_slash = resolve_target_repo(None, {"terminationReason": "NO_TOOL_CALL", "workspacePaths": [f"{symlink_project}/"]})
+            self.assertEqual(target_symlink_slash, real_project)
+
+            # 3. is_qualified_workspace evaluates canonical target
+            self.assertTrue(is_qualified_workspace(f"{real_project}/"))
+            self.assertTrue(is_qualified_workspace(str(symlink_project)))
+            self.assertTrue(is_qualified_workspace(symlink_project))
+
+            # 4. Symlink to unqualified directory is rejected by marker detection
+            unqualified_dir = base_dir / "unqualified"
+            unqualified_dir.mkdir()
+            symlink_unqualified = base_dir / "symlink_unqualified"
+            symlink_unqualified.symlink_to(unqualified_dir)
+
+            self.assertFalse(is_qualified_workspace(symlink_unqualified))
+            self.assertFalse(is_qualified_workspace(f"{symlink_unqualified}/"))
+            target_unqual = resolve_target_repo(None, {"terminationReason": "NO_TOOL_CALL", "workspacePaths": [str(symlink_unqualified)]})
+            self.assertIsNone(target_unqual)
+
+            # 5. Explicit repo_dir with symlinks and trailing slashes resolves to canonical target
+            target_repo_trailing = resolve_target_repo(f"{real_project}/", {})
+            self.assertEqual(target_repo_trailing, real_project)
+            target_repo_symlink = resolve_target_repo(symlink_project, {})
+            self.assertEqual(target_repo_symlink, real_project)
+            target_repo_symlink_str = resolve_target_repo(str(symlink_project), {})
+            self.assertEqual(target_repo_symlink_str, real_project)
+
+    def test_explicit_root_empty_or_whitespace_returns_none(self) -> None:
+        """[EDGE-GATE-QUAL-OVERRIDE-01] Empty or whitespace explicit repo_dir returns None instead of resolving to cwd."""
+        if resolve_target_repo is None:
+            self.fail("resolve_target_repo could not be imported")
+
+        self.assertIsNone(resolve_target_repo("", {}))
+        self.assertIsNone(resolve_target_repo("   ", {}))
+        self.assertIsNone(resolve_target_repo("\t\n", {}))
+
     def test_workspace_qualification_foreign_plugin_rejected(self) -> None:
         """[ERR-GATE-FOREIGN-PLUGIN-01] Foreign plugin with non-agy-matt plugin.json is rejected."""
         with tempfile.TemporaryDirectory() as tmpdir:
