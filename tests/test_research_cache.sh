@@ -699,6 +699,258 @@ if should_run "fault_tolerance"; then
   fi
 fi
 
+# Test 9: Pre-Existing Scratch Qualification & Corrupt Cache Recovery ([EDGE-CACHE-EXISTING-SCRATCH-01], [ERR-CACHE-CORRUPT-ENTRY-01])
+if should_run "scratch_and_corrupt"; then
+  echo "============================================================"
+  echo "Test 9: Pre-Existing Scratch Qualification & Corrupt Cache Recovery"
+  echo "============================================================"
+
+  # 9.1 [EDGE-CACHE-EXISTING-SCRATCH-01]: Pre-existing .scratch directory in consumer project qualifies workspace
+  echo "Scenario 9.1: [EDGE-CACHE-EXISTING-SCRATCH-01] Pre-existing .scratch directory in consumer project qualifies workspace"
+  CONSUMER_DIR="${TEST_TMP_DIR}/consumer_existing_scratch"
+  mkdir -p "${CONSUMER_DIR}/.scratch/issues"
+  echo "active task notes" > "${CONSUMER_DIR}/.scratch/issues/01-task.md"
+
+  # Ensure no agy-matt markers exist
+  if [[ -f "${CONSUMER_DIR}/plugin.json" || -d "${CONSUMER_DIR}/.agents" || -f "${CONSUMER_DIR}/CONSTRAINTS.md" ]]; then
+    fail "Consumer directory unexpectedly contains agy-matt markers"
+  fi
+
+  # Update mock server state
+  curl -s -X POST "http://127.0.0.1:${MOCK_PORT}/update" \
+    -d '{"etag": "\"etag-scratch-consumer\"", "body": "<html>Consumer Scratch Body</html>"}' >/dev/null
+
+  # First invocation: initial fetch should create .scratch/cache and store response
+  CONSUMER_EXIT=0
+  CONSUMER_OUT=$(REPO_ROOT="${CONSUMER_DIR}" "${HOOK_SCRIPT}" "${TARGET_URL}" 2>&1) || CONSUMER_EXIT=$?
+  if [[ "${CONSUMER_EXIT}" -eq 0 ]]; then
+    pass "Initial fetch in consumer project with existing .scratch exits code 0"
+  else
+    fail "Initial fetch in consumer project exited with code ${CONSUMER_EXIT}: ${CONSUMER_OUT}"
+  fi
+
+  EXPECTED_CONSUMER_CACHE="${CONSUMER_DIR}/.scratch/cache/${EXPECTED_HASH}.json"
+  if [[ -f "${EXPECTED_CONSUMER_CACHE}" ]]; then
+    pass "Cache file created in consumer .scratch/cache: ${EXPECTED_CONSUMER_CACHE}"
+  else
+    fail "Cache file not created in consumer .scratch/cache"
+  fi
+
+  # Verify payload integrity
+  SAVED_ETAG=$(python3 -c '
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        d = json.load(f)
+    print(d.get("etag", ""))
+except Exception:
+    pass
+' "${EXPECTED_CONSUMER_CACHE}" 2>/dev/null || true)
+  if [[ "${SAVED_ETAG}" == '"etag-scratch-consumer"' ]]; then
+    pass "Cache entry in consumer project recorded correct ETag"
+  else
+    fail "Cache entry in consumer project recorded ETag '${SAVED_ETAG}', expected '\"etag-scratch-consumer\"'"
+  fi
+
+  # Non-pollution check: verify nothing created outside .scratch
+  OUTSIDE_FILES=$(find "${CONSUMER_DIR}" -mindepth 1 -maxdepth 1 ! -name ".scratch" 2>/dev/null || true)
+  if [[ -z "${OUTSIDE_FILES}" ]]; then
+    pass "No files or directories created outside .scratch/ in consumer project"
+  else
+    fail "Consumer project polluted outside .scratch/: ${OUTSIDE_FILES}"
+  fi
+
+  # Second invocation: conditional revalidation should hit 304 and exit code 2
+  REVAL_EXIT=0
+  REVAL_OUT=$(REPO_ROOT="${CONSUMER_DIR}" "${HOOK_SCRIPT}" "${TARGET_URL}" 2>&1) || REVAL_EXIT=$?
+  if [[ "${REVAL_EXIT}" -eq 2 ]]; then
+    pass "Subsequent request in consumer project with existing .scratch hits 304 and exits code 2"
+  else
+    fail "Subsequent request returned exit code ${REVAL_EXIT}, expected 2"
+  fi
+  if echo "${REVAL_OUT}" | grep -q "Consumer Scratch Body"; then
+    pass "Subsequent request streamed cached body"
+  else
+    fail "Subsequent request did not stream cached body: '${REVAL_OUT}'"
+  fi
+
+  # 9.2 [EDGE-CACHE-EXISTING-SCRATCH-01]: Pre-existing .scratch directory with stdin JSON toolCall
+  echo "Scenario 9.2: [EDGE-CACHE-EXISTING-SCRATCH-01] Pre-existing .scratch directory with stdin toolCall"
+  STDIN_JSON="{\"toolCall\": {\"name\": \"read_url_content\", \"args\": {\"Url\": \"${TARGET_URL}\"}}}"
+  STDIN_EXIT=0
+  STDIN_OUT=$(echo "${STDIN_JSON}" | REPO_ROOT="${CONSUMER_DIR}" "${HOOK_SCRIPT}" 2>&1) || STDIN_EXIT=$?
+  if [[ "${STDIN_EXIT}" -eq 2 && "${STDIN_OUT}" == *"Consumer Scratch Body"* ]]; then
+    pass "Stdin toolCall in consumer project with .scratch hits 304 and streams cached body"
+  else
+    fail "Stdin toolCall failed (exit: ${STDIN_EXIT}, out: ${STDIN_OUT})"
+  fi
+
+  # 9.3 [ERR-CACHE-CORRUPT-ENTRY-01]: Truncated JSON cache entry falls back to fresh HTTP fetch without failing
+  echo "Scenario 9.3: [ERR-CACHE-CORRUPT-ENTRY-01] Truncated JSON cache entry recovers gracefully"
+  CORRUPT_TRUNC_DIR="${TEST_TMP_DIR}/corrupt_trunc"
+  mkdir -p "${CORRUPT_TRUNC_DIR}/.scratch/cache"
+  echo '{"name": "agy-matt"}' > "${CORRUPT_TRUNC_DIR}/plugin.json"
+  TRUNC_FILE="${CORRUPT_TRUNC_DIR}/.scratch/cache/${EXPECTED_HASH}.json"
+  printf '{"url": "%s", "hash": "%s", "etag": "abc' "${TARGET_URL}" "${EXPECTED_HASH}" > "${TRUNC_FILE}"
+
+  # Set mock server state for fresh fetch
+  curl -s -X POST "http://127.0.0.1:${MOCK_PORT}/update" \
+    -d '{"etag": "\"etag-fresh-trunc\"", "body": "<html>Recovered Truncated</html>"}' >/dev/null
+
+  TRUNC_RUN_EXIT=0
+  TRUNC_RUN_OUT=$(REPO_ROOT="${CORRUPT_TRUNC_DIR}" "${HOOK_SCRIPT}" "${TARGET_URL}" 2>&1) || TRUNC_RUN_EXIT=$?
+  if [[ "${TRUNC_RUN_EXIT}" -eq 0 ]]; then
+    pass "Truncated cache entry handled gracefully, exits code 0"
+  else
+    fail "Truncated cache entry resulted in fatal exit code ${TRUNC_RUN_EXIT}: ${TRUNC_RUN_OUT}"
+  fi
+
+  if echo "${TRUNC_RUN_OUT}" | grep -q "Traceback"; then
+    fail "Truncated cache entry dumped Python traceback: ${TRUNC_RUN_OUT}"
+  else
+    pass "Truncated cache entry produced no Python tracebacks"
+  fi
+
+  # Verify that cache file was overwritten with valid fresh content
+  RECOVERED_ETAG=$(python3 -c '
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        d = json.load(f)
+    print(d.get("etag", ""))
+except Exception:
+    pass
+' "${TRUNC_FILE}" 2>/dev/null || true)
+  if [[ "${RECOVERED_ETAG}" == '"etag-fresh-trunc"' ]]; then
+    pass "Truncated cache entry was recovered with valid fresh ETag"
+  else
+    fail "Truncated cache entry was not recovered, ETag is: '${RECOVERED_ETAG}'"
+  fi
+
+  # Follow-up request should now hit 304 and exit code 2
+  TRUNC_REVAL_EXIT=0
+  TRUNC_REVAL_OUT=$(REPO_ROOT="${CORRUPT_TRUNC_DIR}" "${HOOK_SCRIPT}" "${TARGET_URL}" 2>&1) || TRUNC_REVAL_EXIT=$?
+  if [[ "${TRUNC_REVAL_EXIT}" -eq 2 && "${TRUNC_REVAL_OUT}" == *"Recovered Truncated"* ]]; then
+    pass "Follow-up request hits 304 using recovered cache entry"
+  else
+    fail "Follow-up request failed on recovered cache entry (exit: ${TRUNC_REVAL_EXIT}, out: ${TRUNC_REVAL_OUT})"
+  fi
+
+  # 9.4 [ERR-CACHE-CORRUPT-ENTRY-01]: Non-JSON garbage in cache entry falls back to fresh HTTP fetch
+  echo "Scenario 9.4: [ERR-CACHE-CORRUPT-ENTRY-01] Non-JSON garbage cache entry recovers gracefully"
+  CORRUPT_GARBAGE_DIR="${TEST_TMP_DIR}/corrupt_garbage"
+  mkdir -p "${CORRUPT_GARBAGE_DIR}/.scratch/cache"
+  echo '{"name": "agy-matt"}' > "${CORRUPT_GARBAGE_DIR}/plugin.json"
+  GARBAGE_FILE="${CORRUPT_GARBAGE_DIR}/.scratch/cache/${EXPECTED_HASH}.json"
+  printf "<<<CORRUPTED_NON_JSON_DATA_12345>>>\n\x00\x01\x02" > "${GARBAGE_FILE}"
+
+  curl -s -X POST "http://127.0.0.1:${MOCK_PORT}/update" \
+    -d '{"etag": "\"etag-fresh-garbage\"", "body": "<html>Recovered Garbage</html>"}' >/dev/null
+
+  GARBAGE_RUN_EXIT=0
+  GARBAGE_RUN_OUT=$(REPO_ROOT="${CORRUPT_GARBAGE_DIR}" "${HOOK_SCRIPT}" "${TARGET_URL}" 2>&1) || GARBAGE_RUN_EXIT=$?
+  if [[ "${GARBAGE_RUN_EXIT}" -eq 0 ]]; then
+    pass "Non-JSON garbage cache entry handled gracefully, exits code 0"
+  else
+    fail "Non-JSON garbage cache entry failed with fatal exit code ${GARBAGE_RUN_EXIT}: ${GARBAGE_RUN_OUT}"
+  fi
+  if echo "${GARBAGE_RUN_OUT}" | grep -q "Traceback"; then
+    fail "Non-JSON garbage cache entry dumped Python traceback: ${GARBAGE_RUN_OUT}"
+  else
+    pass "Non-JSON garbage cache entry produced no Python tracebacks"
+  fi
+
+  # 9.5 [ERR-CACHE-CORRUPT-ENTRY-01]: Empty (0-byte) cache entry falls back to fresh HTTP fetch
+  echo "Scenario 9.5: [ERR-CACHE-CORRUPT-ENTRY-01] Empty (0-byte) cache entry recovers gracefully"
+  EMPTY_DIR="${TEST_TMP_DIR}/corrupt_empty"
+  mkdir -p "${EMPTY_DIR}/.scratch/cache"
+  echo '{"name": "agy-matt"}' > "${EMPTY_DIR}/plugin.json"
+  EMPTY_FILE="${EMPTY_DIR}/.scratch/cache/${EXPECTED_HASH}.json"
+  touch "${EMPTY_FILE}"
+
+  curl -s -X POST "http://127.0.0.1:${MOCK_PORT}/update" \
+    -d '{"etag": "\"etag-fresh-empty\"", "body": "<html>Recovered Empty</html>"}' >/dev/null
+
+  EMPTY_RUN_EXIT=0
+  EMPTY_RUN_OUT=$(REPO_ROOT="${EMPTY_DIR}" "${HOOK_SCRIPT}" "${TARGET_URL}" 2>&1) || EMPTY_RUN_EXIT=$?
+  if [[ "${EMPTY_RUN_EXIT}" -eq 0 ]]; then
+    pass "Empty cache entry handled gracefully, exits code 0"
+  else
+    fail "Empty cache entry failed with fatal exit code ${EMPTY_RUN_EXIT}: ${EMPTY_RUN_OUT}"
+  fi
+  if echo "${EMPTY_RUN_OUT}" | grep -q "Traceback"; then
+    fail "Empty cache entry dumped Python traceback: ${EMPTY_RUN_OUT}"
+  else
+    pass "Empty cache entry produced no Python tracebacks"
+  fi
+
+  # 9.6 [ERR-CACHE-CORRUPT-ENTRY-01]: Non-dict JSON in cache entry (array, null, scalar)
+  echo "Scenario 9.6: [ERR-CACHE-CORRUPT-ENTRY-01] Non-dict JSON cache entries recover gracefully"
+  NONDICT_DIR="${TEST_TMP_DIR}/corrupt_nondict"
+  mkdir -p "${NONDICT_DIR}/.scratch/cache"
+  echo '{"name": "agy-matt"}' > "${NONDICT_DIR}/plugin.json"
+  NONDICT_FILE="${NONDICT_DIR}/.scratch/cache/${EXPECTED_HASH}.json"
+
+  NONDICT_CASES=('["an", "array"]' 'null' '"just a string"' '42')
+  ALL_NONDICT_OK=1
+  for nd_case in "${NONDICT_CASES[@]}"; do
+    printf "%s" "${nd_case}" > "${NONDICT_FILE}"
+    ND_EXIT=0
+    ND_OUT=$(REPO_ROOT="${NONDICT_DIR}" "${HOOK_SCRIPT}" "${TARGET_URL}" 2>&1) || ND_EXIT=$?
+    if [[ "${ND_EXIT}" -ne 0 || "${ND_OUT}" == *"Traceback"* ]]; then
+      ALL_NONDICT_OK=0
+      fail "Non-dict case '${nd_case}' failed (exit: ${ND_EXIT}, out: ${ND_OUT})"
+    fi
+  done
+  if [[ "${ALL_NONDICT_OK}" -eq 1 ]]; then
+    pass "All non-dict JSON cache entries handled gracefully without errors"
+  fi
+
+  # 9.7 [ERR-CACHE-CORRUPT-ENTRY-01]: Corrupted cache entry with missing/null body must not emit exit 2 with empty body
+  echo "Scenario 9.7: [ERR-CACHE-CORRUPT-ENTRY-01] Cache entry with matching ETag but missing/null body does not exit 2"
+  MISSING_BODY_DIR="${TEST_TMP_DIR}/corrupt_missing_body"
+  mkdir -p "${MISSING_BODY_DIR}/.scratch/cache"
+  echo '{"name": "agy-matt"}' > "${MISSING_BODY_DIR}/plugin.json"
+  MB_FILE="${MISSING_BODY_DIR}/.scratch/cache/${EXPECTED_HASH}.json"
+
+  curl -s -X POST "http://127.0.0.1:${MOCK_PORT}/update" \
+    -d '{"etag": "\"etag-no-body\"", "body": "<html>Fresh Real Body</html>"}' >/dev/null
+
+  # Write cache entry that has matching ETag but body is null
+  echo '{"url": "'"${TARGET_URL}"'", "etag": "\"etag-no-body\"", "body": null}' > "${MB_FILE}"
+
+  MB_EXIT=0
+  MB_OUT=$(REPO_ROOT="${MISSING_BODY_DIR}" "${HOOK_SCRIPT}" "${TARGET_URL}" 2>&1) || MB_EXIT=$?
+  # It must NOT exit 2 with empty/null or crash with TypeError; it must exit 0 and fetch fresh
+  if [[ "${MB_EXIT}" -eq 0 && "${MB_OUT}" != *"Traceback"* ]]; then
+    pass "Cache entry with null body bypassed exit 2 and exited 0 without error"
+  else
+    fail "Cache entry with null body failed (exit: ${MB_EXIT}, out: ${MB_OUT})"
+  fi
+
+  # 9.8 [ERR-CACHE-CORRUPT-ENTRY-01]: Corrupted cache entry with unreachable server exits 0 without fatal error
+  echo "Scenario 9.8: [ERR-CACHE-CORRUPT-ENTRY-01] Corrupted cache entry with unreachable server exits 0"
+  UNREACH_DIR="${TEST_TMP_DIR}/corrupt_unreach"
+  mkdir -p "${UNREACH_DIR}/.scratch/cache"
+  echo '{"name": "agy-matt"}' > "${UNREACH_DIR}/plugin.json"
+  UNREACH_FILE="${UNREACH_DIR}/.scratch/cache/0000000000000000000000000000000000000000000000000000000000000000.json"
+  printf "CORRUPTED_ENTRY" > "${UNREACH_FILE}"
+
+  UNREACH_URL="http://127.0.0.1:59999/unreachable-endpoint"
+  UNREACH_EXIT=0
+  UNREACH_OUT=$(REPO_ROOT="${UNREACH_DIR}" "${HOOK_SCRIPT}" "${UNREACH_URL}" 2>&1) || UNREACH_EXIT=$?
+  if [[ "${UNREACH_EXIT}" -eq 0 ]]; then
+    pass "Corrupted cache entry with unreachable server exits 0 without error"
+  else
+    fail "Corrupted cache entry with unreachable server exited with ${UNREACH_EXIT}: ${UNREACH_OUT}"
+  fi
+  if echo "${UNREACH_OUT}" | grep -q "Traceback"; then
+    fail "Corrupted cache entry with unreachable server dumped Python traceback: ${UNREACH_OUT}"
+  else
+    pass "Corrupted cache entry with unreachable server produced no Python tracebacks"
+  fi
+fi
+
 echo "============================================================"
 echo "Behavioral Test Summary: ${PASSED_COUNT} passed, ${FAILED_COUNT} failed"
 echo "============================================================"

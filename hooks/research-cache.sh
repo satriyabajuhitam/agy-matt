@@ -122,37 +122,75 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# 3. Check for Existing Cache Entry
-if [[ -f "${CACHE_FILE}" ]]; then
-  CACHED_ETAG=$(python3 -c '
-import json, sys
-try:
-    d = json.load(open(sys.argv[1], encoding="utf-8"))
-    print(d.get("etag", "").strip())
-except Exception:
-    pass
-' "${CACHE_FILE}" 2>/dev/null || true)
+# 3. Check for Existing Cache Entry (cache_lookup seam)
+cache_lookup() {
+  local cache_file="$1"
+  local target_url="$2"
+  local tmp_dir="$3"
 
-  if [[ -n "${CACHED_ETAG}" ]]; then
-    # Perform conditional HTTP validation using HEAD request with If-None-Match header
-    HEAD_OUTPUT="${TMP_DIR}/head_headers.txt"
-    if curl -s --connect-timeout 3 --max-time 10 -I --header "If-None-Match: ${CACHED_ETAG}" "${TARGET_URL}" > "${HEAD_OUTPUT}" 2>/dev/null; then
-      if grep -qiE '^HTTP/[0-9.]+ 304|304 Not Modified' "${HEAD_OUTPUT}"; then
-        # HTTP 304 Not Modified: Cache hit!
-        # Output cached body and return exit code 2 immediately
-        python3 -c '
+  if [[ ! -f "${cache_file}" ]]; then
+    return 0
+  fi
+
+  # Safely parse cache entry; gracefully handle corrupt, truncated, or invalid JSON.
+  # The cache entry is only usable if it is valid JSON, a dict, has a non-empty string ETag,
+  # and has a non-null string body.
+  local cached_etag
+  cached_etag=$(python3 -c '
 import json, sys
 try:
-    d = json.load(open(sys.argv[1], encoding="utf-8"))
-    sys.stdout.write(d.get("body", ""))
+    with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as f:
+        data = f.read().strip()
+    if not data:
+        sys.exit(1)
+    obj = json.loads(data)
+    if isinstance(obj, dict):
+        etag = obj.get("etag")
+        body = obj.get("body")
+        if isinstance(etag, str) and etag.strip() and isinstance(body, str):
+            print(etag.strip())
+            sys.exit(0)
 except Exception:
     pass
-' "${CACHE_FILE}"
+sys.exit(1)
+' "${cache_file}" 2>/dev/null || true)
+
+  if [[ -z "${cached_etag}" ]]; then
+    # Corrupt, truncated, or invalid cache entry.
+    # Invalidate corrupt file and proceed to fresh fetch.
+    rm -f "${cache_file}" 2>/dev/null || true
+    return 0
+  fi
+
+  # Perform conditional HTTP validation using HEAD request with If-None-Match header
+  local head_output="${tmp_dir}/head_headers.txt"
+  if curl -s --connect-timeout 3 --max-time 10 -I --header "If-None-Match: ${cached_etag}" "${target_url}" > "${head_output}" 2>/dev/null; then
+    if grep -qiE '^HTTP/[0-9.]+ 304|304 Not Modified' "${head_output}"; then
+      # HTTP 304 Not Modified: Cache hit!
+      # Stream cached body and return exit code 2 immediately if body extraction succeeds.
+      if python3 -c '
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as f:
+        d = json.load(f)
+    if isinstance(d, dict):
+        body = d.get("body")
+        if isinstance(body, str):
+            sys.stdout.write(body)
+            sys.exit(0)
+except Exception:
+    pass
+sys.exit(1)
+' "${cache_file}" 2>/dev/null; then
         exit 2
       fi
     fi
   fi
-fi
+
+  return 0
+}
+
+cache_lookup "${CACHE_FILE}" "${TARGET_URL}" "${TMP_DIR}"
 
 # 4. Cache Miss or Resource Modified (Fetch fresh content and update cache)
 FETCH_HEADERS="${TMP_DIR}/fetch_headers.txt"
