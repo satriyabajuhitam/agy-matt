@@ -1151,6 +1151,27 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
   - Added `--global` and `--update-projects <DIR>` to `scripts/install.sh` so public users and agents can update global and all workspace `.agents/plugins/agy-matt` installations directly from GitHub in one command.
   - Codified **Operational Invariant #6 (Mandatory GitHub-First Release & Multi-Project Sync Protocol)** in `AGENTS.md`.
 
+---
+
+## Track 61: Spec Delta: Workspace Boundary Guards for Lifecycle Hooks (In Progress)
+
+- **Living Spec**: [`.scratch/workspace-boundary-guards/spec.md`](./.scratch/workspace-boundary-guards/spec.md)
+- **Task Graph**: [`.scratch/workspace-boundary-guards/task-graph.md`](./.scratch/workspace-boundary-guards/task-graph.md) (7/10 Tickets Resolved)
+- **Feature Branch**: `feat/workspace-boundary-guards`
+
+### Implementation Progress (7 / 10 Tickets Resolved)
+- [x] [**`01-hooks-shell-precheck.md`**](./.scratch/workspace-boundary-guards/issues/01-hooks-shell-precheck.md) *(Resolved in `bbd143d`)*: Hooks Manifest Shell Pre-Check Wrapper (`[HOOK-SHELL-01]`, `[HOOK-EXEC-01]`).
+- [x] [**`02-hooks-error-passthrough.md`**](./.scratch/workspace-boundary-guards/issues/02-hooks-error-passthrough.md) *(Resolved in `1201fa0`)*: Hooks Shell Pre-Check Error Passthrough & Fallback Safety (`[HOOK-EXITCODE-01]`, `[ERR-HOOK-NONEXEC-01]`).
+- [x] [**`03-hooks-timeout-and-whitespace.md`**](./.scratch/workspace-boundary-guards/issues/03-hooks-timeout-and-whitespace.md) *(Resolved in `fab121d`)*: Hooks Timeout Contracts & Whitespace Path Resilience (`[EDGE-HOOK-TIMEOUT-01]`, `[EDGE-HOOK-WHITESPACE-01]`).
+- [x] [**`04-gate-workspace-qualification.md`**](./.scratch/workspace-boundary-guards/issues/04-gate-workspace-qualification.md) *(Resolved in `9d60cdc`)*: Adaptive Gate 3-Marker Workspace Qualification Heuristic (`[GATE-QUAL-01]`, `[GATE-UNQUAL-01]`).
+- [x] [**`05-gate-marker-error-and-foreign-plugin.md`**](./.scratch/workspace-boundary-guards/issues/05-gate-marker-error-and-foreign-plugin.md) *(Resolved in `37ef207`)*: Corrupted Marker Fault Tolerance & Foreign Plugin Filtering (`[ERR-GATE-MARKER-01]`, `[EDGE-GATE-FOREIGN-01]`).
+- [ ] [**`06-gate-root-override-and-symlinks.md`**](./.scratch/workspace-boundary-guards/issues/06-gate-root-override-and-symlinks.md): Explicit Root Override & Canonical Symlink Resolution.
+- [ ] [**`07-gate-dual-scope-github-contract.md`**](./.scratch/workspace-boundary-guards/issues/07-gate-dual-scope-github-contract.md): Dual-Scope GitHub Global Installation Gating Contract Alignment.
+- [x] [**`08-cache-non-polluting-isolation.md`**](./.scratch/workspace-boundary-guards/issues/08-cache-non-polluting-isolation.md) *(Resolved in `e7fd3d4`)*: Research Cache Non-Polluting Workspace Isolation (`[CACHE-QUAL-01]`, `[CACHE-UNQUAL-01]`).
+- [x] [**`09-cache-readonly-fs-and-malformed-input.md`**](./.scratch/workspace-boundary-guards/issues/09-cache-readonly-fs-and-malformed-input.md) *(Resolved in `aa9e1f8`)*: Research Cache Read-Only Filesystem & Malformed Input Handling (`[ERR-CACHE-READONLY-01]`, `[ERR-CACHE-MALFORMED-01]`).
+- [ ] [**`10-cache-existing-scratch-and-corrupt-entry.md`**](./.scratch/workspace-boundary-guards/issues/10-cache-existing-scratch-and-corrupt-entry.md): Research Cache Pre-Existing Scratch Qualification & Corrupt Cache Recovery.
+
+
 
 
 
