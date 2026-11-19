@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -158,26 +159,131 @@ class TestHooksQualityGate(unittest.TestCase):
 
         quality_gate = data.get("matt-quality-gate", {})
         stop_hooks = quality_gate.get("Stop", [])
+        expected_gate_cmd = "bash -c '[ -f \"./scripts/adaptive-gate.sh\" ] && exec ./scripts/adaptive-gate.sh || exit 0'"
 
-        # Look for command containing adaptive-gate.sh
-        found = False
-        timeout_ok = False
+        found_gate = False
         for hook in stop_hooks:
-            cmd = hook.get("command", "")
-            if "./scripts/adaptive-gate.sh" in cmd:
-                found = True
-                if hook.get("timeout") == 60:
-                    timeout_ok = True
+            if hook.get("command") == expected_gate_cmd and hook.get("timeout") == 60:
+                found_gate = True
                 break
 
         self.assertTrue(
-            found,
-            "hooks.json must contain a Stop hook running ./scripts/adaptive-gate.sh",
+            found_gate,
+            f"hooks.json must contain a Stop hook running exact command '{expected_gate_cmd}' with 60-second timeout",
         )
+
+        research_cache = data.get("matt-research-cache", {})
+        pre_tool_hooks = research_cache.get("PreToolUse", [])
+        expected_cache_cmd = "bash -c '[ -f \"./hooks/research-cache.sh\" ] && exec ./hooks/research-cache.sh || exit 0'"
+
+        found_cache = False
+        for entry in pre_tool_hooks:
+            if entry.get("matcher") == "read_url_content":
+                for hook in entry.get("hooks", []):
+                    if hook.get("command") == expected_cache_cmd and hook.get("timeout") == 30:
+                        found_cache = True
+                        break
+
         self.assertTrue(
-            timeout_ok,
-            "hooks.json Stop hook running ./scripts/adaptive-gate.sh must specify a 60-second timeout",
+            found_cache,
+            f"hooks.json must contain a PreToolUse hook running exact command '{expected_cache_cmd}' with 30-second timeout",
         )
+
+    def test_hooks_json_precheck_absent_in_foreign_workspace(self):
+        """[HOOK-PRECHECK-01] Missing local script in foreign workspace PWD exits 0 immediately without error."""
+        hooks_path = REPO_ROOT / "hooks.json"
+        data = json.loads(hooks_path.read_text(encoding="utf-8"))
+
+        gate_cmd = data["matt-quality-gate"]["Stop"][0]["command"]
+        cache_cmd = data["matt-research-cache"]["PreToolUse"][0]["hooks"][0]["command"]
+
+        with tempfile.TemporaryDirectory() as foreign_dir:
+            for label, cmd in [("quality-gate", gate_cmd), ("research-cache", cache_cmd)]:
+                t0 = time.perf_counter()
+                res = subprocess.run(
+                    ["bash", "-c", cmd],
+                    cwd=foreign_dir,
+                    input='{"terminationReason": "NO_TOOL_CALL"}',
+                    capture_output=True,
+                    text=True,
+                )
+                duration = time.perf_counter() - t0
+
+                self.assertEqual(
+                    res.returncode,
+                    0,
+                    f"Hook {label} in foreign dir failed with code {res.returncode}: {res.stderr}",
+                )
+                self.assertEqual(
+                    res.stderr,
+                    "",
+                    f"Hook {label} emitted shell errors in foreign workspace: {res.stderr}",
+                )
+                self.assertEqual(
+                    res.stdout,
+                    "",
+                    f"Hook {label} emitted unexpected stdout in foreign workspace: {res.stdout}",
+                )
+                self.assertLess(
+                    duration,
+                    1.0,
+                    f"Hook {label} took too long to exit when script is absent: {duration:.4f}s",
+                )
+
+    def test_hooks_json_precheck_existing_script_exec_and_stdin(self):
+        """[HOOK-PRECHECK-02] Existing local script executes via exec and inherits stdin payload intact."""
+        hooks_path = REPO_ROOT / "hooks.json"
+        data = json.loads(hooks_path.read_text(encoding="utf-8"))
+
+        gate_cmd = data["matt-quality-gate"]["Stop"][0]["command"]
+        cache_cmd = data["matt-research-cache"]["PreToolUse"][0]["hooks"][0]["command"]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            scripts_dir = tmppath / "scripts"
+            scripts_dir.mkdir(parents=True)
+            hooks_dir = tmppath / "hooks"
+            hooks_dir.mkdir(parents=True)
+
+            mock_gate = scripts_dir / "adaptive-gate.sh"
+            mock_gate.write_text(
+                "#!/usr/bin/env bash\n"
+                "read -r input_line\n"
+                "echo \"GATE_ECHO: $input_line\"\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            mock_gate.chmod(0o755)
+
+            mock_cache = hooks_dir / "research-cache.sh"
+            mock_cache.write_text(
+                "#!/usr/bin/env bash\n"
+                "read -r input_line\n"
+                "echo \"CACHE_ECHO: $input_line\"\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            mock_cache.chmod(0o755)
+
+            gate_res = subprocess.run(
+                ["bash", "-c", gate_cmd],
+                cwd=tmpdir,
+                input='{"test_key": "gate_value"}\n',
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(gate_res.returncode, 0)
+            self.assertIn('GATE_ECHO: {"test_key": "gate_value"}', gate_res.stdout)
+
+            cache_res = subprocess.run(
+                ["bash", "-c", cache_cmd],
+                cwd=tmpdir,
+                input='{"test_key": "cache_value"}\n',
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(cache_res.returncode, 0)
+            self.assertIn('CACHE_ECHO: {"test_key": "cache_value"}', cache_res.stdout)
 
     def test_hooks_quality_gate_stop_behavior(self):
         """Simulate execution of the adaptive quality gate Stop hook on clean repository."""

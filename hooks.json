@@ -4,7 +4,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "./scripts/adaptive-gate.sh",
+        "command": "bash -c '[ -f \"./scripts/adaptive-gate.sh\" ] && exec ./scripts/adaptive-gate.sh || exit 0'",
         "timeout": 60
       }
     ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "./hooks/research-cache.sh",
+            "command": "bash -c '[ -f \"./hooks/research-cache.sh\" ] && exec ./hooks/research-cache.sh || exit 0'",
             "timeout": 30
           }
         ]
