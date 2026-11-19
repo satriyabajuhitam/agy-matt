@@ -170,6 +170,75 @@ def is_installed_plugin_dir(path: Path) -> bool:
     return False
 
 
+def is_qualified_workspace(candidate: Path) -> bool:
+    """
+    Validate whether a candidate directory is a qualified agy-matt workspace
+    using the 3 Canonical Workspace Markers:
+    1. Source Repository Marker: contains scripts/adaptive-gate.sh and plugin.json declaring "name": "agy-matt".
+    2. Workspace-Scoped Plugin Marker: contains .agents/plugins/agy-matt/ directory.
+    3. Declarative Quality Configuration Marker: contains CONSTRAINTS.md or .agents/matt-gate.json.
+
+    All filesystem operations and JSON parsing are caught safely so corrupt markers or unreadable
+    directories fail safe (return False) without raising uncaught exceptions ([ERR-GATE-UNQUAL-BOUNDARY-01]).
+    """
+    try:
+        if isinstance(candidate, str):
+            candidate = Path(candidate)
+        root = candidate.resolve()
+        if not root.is_dir():
+            return False
+        if not os.access(root, os.R_OK | os.X_OK):
+            return False
+    except (OSError, ValueError, TypeError):
+        return False
+
+    # Marker 1: Source Repository Marker
+    # Must contain scripts/adaptive-gate.sh and plugin.json declaring "name": "agy-matt"
+    try:
+        gate_script = root / "scripts" / "adaptive-gate.sh"
+        plugin_file = root / "plugin.json"
+        if gate_script.is_file() and plugin_file.is_file() and os.access(plugin_file, os.R_OK):
+            with open(plugin_file, "r", encoding="utf-8") as f:
+                plugin_data = json.load(f)
+            if isinstance(plugin_data, dict) and plugin_data.get("name") == "agy-matt":
+                return True
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError, ValueError):
+        pass
+
+    # Marker 2: Workspace-Scoped Plugin Marker
+    # Must contain .agents/plugins/agy-matt/ directory
+    try:
+        ws_plugin_dir = root / ".agents" / "plugins" / "agy-matt"
+        if ws_plugin_dir.is_dir() and os.access(ws_plugin_dir, os.R_OK | os.X_OK):
+            return True
+    except (OSError, ValueError):
+        pass
+
+    # Marker 3: Declarative Quality Configuration Marker
+    # 3a: CONSTRAINTS.md
+    try:
+        constraints_file = root / "CONSTRAINTS.md"
+        if constraints_file.is_file() and os.access(constraints_file, os.R_OK):
+            with open(constraints_file, "r", encoding="utf-8") as f:
+                f.read(1)
+            return True
+    except (OSError, UnicodeDecodeError, ValueError):
+        pass
+
+    # 3b: .agents/matt-gate.json
+    try:
+        matt_gate_file = root / ".agents" / "matt-gate.json"
+        if matt_gate_file.is_file() and os.access(matt_gate_file, os.R_OK):
+            with open(matt_gate_file, "r", encoding="utf-8") as f:
+                gate_data = json.load(f)
+            if isinstance(gate_data, dict):
+                return True
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError, ValueError):
+        pass
+
+    return False
+
+
 def resolve_target_repo(repo_dir: Optional[Union[Path, str]], payload: Dict[str, Any]) -> Optional[Path]:
     """
     Resolve the authoritative target repository directory.
@@ -184,6 +253,11 @@ def resolve_target_repo(repo_dir: Optional[Union[Path, str]], payload: Dict[str,
     points to an installed plugin directory (under */.gemini/config/plugins/* or */.agents/plugins/*
     matched by contiguous path segments, or matching REPO_ROOT when REPO_ROOT resides in a plugin install root),
     return None immediately to disarm without running verification against the plugin bundle.
+
+    Workspace Qualification Guard (Ticket 04 / [GATE-QUAL-01], [GATE-UNQUAL-01]):
+    When repo_dir is None, candidate workspace resolved from workspacePaths[0] must satisfy
+    at least one of the 3 Canonical Workspace Markers via is_qualified_workspace(). If unqualified,
+    return None immediately to disarm without running verification checks against foreign projects.
     """
     if repo_dir is not None:
         return Path(repo_dir).resolve()
@@ -218,6 +292,10 @@ def resolve_target_repo(repo_dir: Optional[Union[Path, str]], payload: Dict[str,
         if is_installed_plugin_dir(candidate) or is_installed_plugin_dir(resolved):
             return None
         if is_installed_plugin_dir(REPO_ROOT) and (candidate == REPO_ROOT or resolved == REPO_ROOT):
+            return None
+
+        # Workspace Qualification Guard [GATE-QUAL-01] / [GATE-UNQUAL-01]
+        if not is_qualified_workspace(resolved):
             return None
 
         return resolved

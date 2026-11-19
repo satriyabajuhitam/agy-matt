@@ -21,6 +21,7 @@ try:
         check_unsignaled_ticket_commits,
         format_gate_response,
         handle_stop,
+        is_qualified_workspace,
         load_constraints,
         parse_constraints,
         parse_hook_input,
@@ -34,6 +35,7 @@ except ImportError:
     check_unsignaled_ticket_commits = None
     format_gate_response = None
     handle_stop = None
+    is_qualified_workspace = None
     load_constraints = None
     parse_constraints = None
     parse_hook_input = None
@@ -1561,6 +1563,7 @@ class TestNoProjectGateBypass(unittest.TestCase):
         """Active project workspace in workspacePaths resolves to directory without disarming."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir).resolve()
+            (tmppath / "CONSTRAINTS.md").write_text("# Constraints\n")
             payload = {
                 "terminationReason": "NO_TOOL_CALL",
                 "workspacePaths": [str(tmppath)],
@@ -1724,6 +1727,10 @@ class TestPluginSelfTargetGuard(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             dev_root = Path(tmpdir) / "agy-matt-source"
             dev_root.mkdir()
+            scripts_dir = dev_root / "scripts"
+            scripts_dir.mkdir(parents=True)
+            (scripts_dir / "adaptive-gate.sh").write_text("#!/bin/bash\nexit 0\n")
+            (dev_root / "plugin.json").write_text(json.dumps({"name": "agy-matt"}))
             payload = {
                 "terminationReason": "NO_TOOL_CALL",
                 "workspacePaths": [str(dev_root)],
@@ -2025,6 +2032,7 @@ class TestIdempotentDisarmAndCliAlignment(unittest.TestCase):
             ticket_file.write_text("# 02: Piped Task\n**Status:** in-progress\n")
 
             (tmppath / "bar.txt").write_text("hello")
+            (tmppath / "CONSTRAINTS.md").write_text("# Constraints\n")
             subprocess.run(["git", "add", "."], cwd=str(tmppath), check=True)
             subprocess.run(["git", "commit", "-m", "feat(test): task (#02)"], cwd=str(tmppath), check=True)
 
@@ -2045,6 +2053,208 @@ class TestIdempotentDisarmAndCliAlignment(unittest.TestCase):
             data = json.loads(proc.stdout.strip())
             self.assertEqual(data.get("ticket_id"), "02")
             self.assertFalse(data.get("disarmed", False))
+
+
+class TestWorkspaceQualification(unittest.TestCase):
+    """
+    Acceptance tests for Ticket 04:
+    - [GATE-QUAL-01]: Qualified candidate workspace with at least one marker resolves and executes normally.
+    - [GATE-UNQUAL-01]: Unqualified foreign project workspace lacking all 3 markers returns None and disarms to {}.
+    - [ERR-GATE-UNQUAL-BOUNDARY-01]: Corrupted marker file or unreadable directory fails safe without uncaught exceptions.
+    - [EDGE-GATE-QUAL-OVERRIDE-01]: Explicit --root CLI override bypasses qualification heuristic.
+    - [ERR-GATE-FOREIGN-PLUGIN-01]: Foreign plugin or non-agy-matt plugin.json is rejected.
+    - [EDGE-GATE-SYMLINK-TRAILING-01]: Candidate path with trailing slashes or symlinks resolves and qualifies deterministically.
+    """
+
+    def setUp(self) -> None:
+        if is_qualified_workspace is None:
+            self.fail("is_qualified_workspace could not be imported from scripts.internal.adaptive_gate")
+        if resolve_target_repo is None or run_adaptive_gate is None:
+            self.fail("resolve_target_repo or run_adaptive_gate could not be imported")
+
+    def test_workspace_qualification_marker1_source_repo(self) -> None:
+        """[GATE-QUAL-01] Marker 1: agy-matt source checkout (adaptive-gate.sh + plugin.json with name: agy-matt)."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_path = Path(tmpdir).resolve()
+            scripts_dir = repo_path / "scripts"
+            scripts_dir.mkdir(parents=True)
+            (scripts_dir / "adaptive-gate.sh").write_text("#!/bin/bash\nexit 0\n")
+            (repo_path / "plugin.json").write_text(json.dumps({"name": "agy-matt", "version": "1.0.0"}))
+
+            self.assertTrue(is_qualified_workspace(repo_path))
+
+            payload = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(repo_path)],
+            }
+            target = resolve_target_repo(None, payload)
+            self.assertEqual(target, repo_path)
+
+            res = run_adaptive_gate(None, json.dumps(payload))
+            self.assertEqual(res, {})
+
+    def test_workspace_qualification_marker2_workspace_plugin(self) -> None:
+        """[GATE-QUAL-01] Marker 2: project containing .agents/plugins/agy-matt/."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_path = Path(tmpdir).resolve()
+            plugin_dir = repo_path / ".agents" / "plugins" / "agy-matt"
+            plugin_dir.mkdir(parents=True)
+
+            self.assertTrue(is_qualified_workspace(repo_path))
+
+            payload = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(repo_path)],
+            }
+            target = resolve_target_repo(None, payload)
+            self.assertEqual(target, repo_path)
+
+    def test_workspace_qualification_marker3_constraints_md(self) -> None:
+        """[GATE-QUAL-01] Marker 3a: project containing readable CONSTRAINTS.md."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_path = Path(tmpdir).resolve()
+            (repo_path / "CONSTRAINTS.md").write_text("# Project Constraints\n* Rule 1\n")
+
+            self.assertTrue(is_qualified_workspace(repo_path))
+
+            payload = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(repo_path)],
+            }
+            target = resolve_target_repo(None, payload)
+            self.assertEqual(target, repo_path)
+
+    def test_workspace_qualification_marker3_matt_gate_json(self) -> None:
+        """[GATE-QUAL-01] Marker 3b: project containing valid .agents/matt-gate.json."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_path = Path(tmpdir).resolve()
+            agents_dir = repo_path / ".agents"
+            agents_dir.mkdir(parents=True)
+            (agents_dir / "matt-gate.json").write_text(json.dumps({"command": "echo test"}))
+
+            self.assertTrue(is_qualified_workspace(repo_path))
+
+            payload = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(repo_path)],
+            }
+            target = resolve_target_repo(None, payload)
+            self.assertEqual(target, repo_path)
+
+    def test_workspace_qualification_unqualified_foreign_project_disarms(self) -> None:
+        """[GATE-UNQUAL-01] Foreign project lacking all 3 markers with failing verification disarms to {} and exits 0."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            foreign_dir = Path(tmpdir).resolve()
+            scripts_dir = foreign_dir / "scripts"
+            scripts_dir.mkdir(parents=True)
+            fail_sh = scripts_dir / "verify-build.sh"
+            fail_sh.write_text("#!/bin/bash\necho 'foreign build failure' >&2\nexit 1\n")
+            fail_sh.chmod(fail_sh.stat().st_mode | stat.S_IEXEC)
+
+            self.assertFalse(is_qualified_workspace(foreign_dir))
+
+            payload = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(foreign_dir)],
+            }
+            target = resolve_target_repo(None, payload)
+            self.assertIsNone(target, "resolve_target_repo must return None for unqualified foreign project")
+
+            res = run_adaptive_gate(None, json.dumps(payload))
+            self.assertEqual(res, {}, "run_adaptive_gate must disarm immediately to {} without running failing checks")
+
+    def test_workspace_qualification_corrupted_marker_fails_safe(self) -> None:
+        """[ERR-GATE-UNQUAL-BOUNDARY-01] Corrupted marker files and unreadable directories fail safe without exceptions."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base_dir = Path(tmpdir).resolve()
+
+            # Corrupted plugin.json
+            corrupt_plugin_dir = base_dir / "corrupt_plugin"
+            corrupt_plugin_dir.mkdir()
+            (corrupt_plugin_dir / "scripts").mkdir()
+            (corrupt_plugin_dir / "scripts" / "adaptive-gate.sh").write_text("#!/bin/bash\n")
+            (corrupt_plugin_dir / "plugin.json").write_text("NOT_VALID_JSON{:::}")
+
+            self.assertFalse(is_qualified_workspace(corrupt_plugin_dir))
+            target = resolve_target_repo(None, {"terminationReason": "NO_TOOL_CALL", "workspacePaths": [str(corrupt_plugin_dir)]})
+            self.assertIsNone(target)
+
+            # Corrupted matt-gate.json
+            corrupt_gate_dir = base_dir / "corrupt_gate"
+            (corrupt_gate_dir / ".agents").mkdir(parents=True)
+            (corrupt_gate_dir / ".agents" / "matt-gate.json").write_text("{malformed json")
+
+            self.assertFalse(is_qualified_workspace(corrupt_gate_dir))
+            target = resolve_target_repo(None, {"terminationReason": "NO_TOOL_CALL", "workspacePaths": [str(corrupt_gate_dir)]})
+            self.assertIsNone(target)
+
+            # Unreadable CONSTRAINTS.md (chmod 000)
+            unreadable_dir = base_dir / "unreadable_constraints"
+            unreadable_dir.mkdir()
+            constraints_file = unreadable_dir / "CONSTRAINTS.md"
+            constraints_file.write_text("# Hidden")
+            try:
+                constraints_file.chmod(000)
+                if not os.access(constraints_file, os.R_OK):
+                    self.assertFalse(is_qualified_workspace(unreadable_dir))
+                    target = resolve_target_repo(None, {"terminationReason": "NO_TOOL_CALL", "workspacePaths": [str(unreadable_dir)]})
+                    self.assertIsNone(target)
+            finally:
+                constraints_file.chmod(stat.S_IRUSR | stat.S_IWUSR)
+
+    def test_workspace_qualification_explicit_root_cli_override(self) -> None:
+        """[EDGE-GATE-QUAL-OVERRIDE-01] Explicit --root CLI override bypasses qualification heuristic."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            foreign_dir = Path(tmpdir).resolve()
+            scripts_dir = foreign_dir / "scripts"
+            scripts_dir.mkdir(parents=True)
+            fail_sh = scripts_dir / "verify-build.sh"
+            fail_sh.write_text("#!/bin/bash\necho 'explicit failure' >&2\nexit 1\n")
+            fail_sh.chmod(fail_sh.stat().st_mode | stat.S_IEXEC)
+
+            # Qualification check should report False for this bare foreign dir
+            self.assertFalse(is_qualified_workspace(foreign_dir))
+
+            # But explicit repo_dir passes through
+            target = resolve_target_repo(foreign_dir, {})
+            self.assertEqual(target, foreign_dir)
+
+            # And run_adaptive_gate evaluates the check rather than disarming
+            res = run_adaptive_gate(foreign_dir, json.dumps({"terminationReason": "NO_TOOL_CALL"}))
+            self.assertEqual(res.get("decision"), "continue")
+            self.assertIn("explicit failure", str(res.get("reason", "")))
+
+    def test_workspace_qualification_foreign_plugin_rejected(self) -> None:
+        """[ERR-GATE-FOREIGN-PLUGIN-01] Foreign plugin with non-agy-matt plugin.json is rejected."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            foreign_plugin = Path(tmpdir).resolve()
+            scripts_dir = foreign_plugin / "scripts"
+            scripts_dir.mkdir(parents=True)
+            (scripts_dir / "adaptive-gate.sh").write_text("#!/bin/bash\nexit 0\n")
+            (foreign_plugin / "plugin.json").write_text(json.dumps({"name": "other-vendor-plugin"}))
+
+            self.assertFalse(is_qualified_workspace(foreign_plugin))
+            target = resolve_target_repo(None, {"terminationReason": "NO_TOOL_CALL", "workspacePaths": [str(foreign_plugin)]})
+            self.assertIsNone(target)
+
+    def test_workspace_qualification_trailing_slash_and_symlink_resolves(self) -> None:
+        """[EDGE-GATE-SYMLINK-TRAILING-01] Trailing slashes and symlinks resolve and qualify deterministically."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base_dir = Path(tmpdir).resolve()
+            real_project = base_dir / "real_project"
+            real_project.mkdir()
+            (real_project / "CONSTRAINTS.md").write_text("# Real Project Constraints\n")
+
+            symlink_project = base_dir / "symlink_project"
+            symlink_project.symlink_to(real_project)
+
+            # Test trailing slash
+            target_trailing = resolve_target_repo(None, {"terminationReason": "NO_TOOL_CALL", "workspacePaths": [f"{real_project}/"]})
+            self.assertEqual(target_trailing, real_project)
+
+            # Test symlink
+            target_symlink = resolve_target_repo(None, {"terminationReason": "NO_TOOL_CALL", "workspacePaths": [str(symlink_project)]})
+            self.assertEqual(target_symlink, real_project)
 
 
 if __name__ == "__main__":
