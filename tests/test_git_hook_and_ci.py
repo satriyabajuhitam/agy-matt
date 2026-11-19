@@ -159,7 +159,7 @@ class TestHooksQualityGate(unittest.TestCase):
 
         quality_gate = data.get("matt-quality-gate", {})
         stop_hooks = quality_gate.get("Stop", [])
-        expected_gate_cmd = "bash -c '[ -f \"./scripts/adaptive-gate.sh\" ] && exec ./scripts/adaptive-gate.sh || exit 0'"
+        expected_gate_cmd = "bash -c '[ -f \"./scripts/adaptive-gate.sh\" ] && [ -x \"./scripts/adaptive-gate.sh\" ] && exec ./scripts/adaptive-gate.sh || exit 0'"
 
         found_gate = False
         for hook in stop_hooks:
@@ -174,7 +174,7 @@ class TestHooksQualityGate(unittest.TestCase):
 
         research_cache = data.get("matt-research-cache", {})
         pre_tool_hooks = research_cache.get("PreToolUse", [])
-        expected_cache_cmd = "bash -c '[ -f \"./hooks/research-cache.sh\" ] && exec ./hooks/research-cache.sh || exit 0'"
+        expected_cache_cmd = "bash -c '[ -f \"./hooks/research-cache.sh\" ] && [ -x \"./hooks/research-cache.sh\" ] && exec ./hooks/research-cache.sh || exit 0'"
 
         found_cache = False
         for entry in pre_tool_hooks:
@@ -284,6 +284,139 @@ class TestHooksQualityGate(unittest.TestCase):
             )
             self.assertEqual(cache_res.returncode, 0)
             self.assertIn('CACHE_ECHO: {"test_key": "cache_value"}', cache_res.stdout)
+
+    def test_hooks_quality_gate_error_passthrough(self):
+        """[ERR-HOOK-MALFORMED-01] Non-zero script failures, stderr, and stdout pass through transparently via exec."""
+        hooks_path = REPO_ROOT / "hooks.json"
+        data = json.loads(hooks_path.read_text(encoding="utf-8"))
+
+        gate_cmd = data["matt-quality-gate"]["Stop"][0]["command"]
+        cache_cmd = data["matt-research-cache"]["PreToolUse"][0]["hooks"][0]["command"]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            scripts_dir = tmppath / "scripts"
+            scripts_dir.mkdir(parents=True)
+            hooks_dir = tmppath / "hooks"
+            hooks_dir.mkdir(parents=True)
+
+            mock_gate = scripts_dir / "adaptive-gate.sh"
+            mock_gate.write_text(
+                "#!/usr/bin/env bash\n"
+                "echo 'GATE_STDOUT_ERROR_PAYLOAD'\n"
+                "echo 'GATE_STDERR_FATAL_ERROR' >&2\n"
+                "exit 42\n",
+                encoding="utf-8",
+            )
+            mock_gate.chmod(0o755)
+
+            mock_cache = hooks_dir / "research-cache.sh"
+            mock_cache.write_text(
+                "#!/usr/bin/env bash\n"
+                "echo 'CACHE_STDOUT_ERROR_PAYLOAD'\n"
+                "echo 'CACHE_STDERR_FATAL_ERROR' >&2\n"
+                "exit 99\n",
+                encoding="utf-8",
+            )
+            mock_cache.chmod(0o755)
+
+            gate_res = subprocess.run(
+                ["bash", "-c", gate_cmd],
+                cwd=tmpdir,
+                input='{"test": 1}\n',
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(gate_res.returncode, 42)
+            self.assertIn("GATE_STDOUT_ERROR_PAYLOAD", gate_res.stdout)
+            self.assertIn("GATE_STDERR_FATAL_ERROR", gate_res.stderr)
+
+            cache_res = subprocess.run(
+                ["bash", "-c", cache_cmd],
+                cwd=tmpdir,
+                input='{"test": 2}\n',
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(cache_res.returncode, 99)
+            self.assertIn("CACHE_STDOUT_ERROR_PAYLOAD", cache_res.stdout)
+            self.assertIn("CACHE_STDERR_FATAL_ERROR", cache_res.stderr)
+
+    def test_hooks_quality_gate_non_executable_fallback(self):
+        """[ERR-HOOK-NONEXEC-01] Non-executable script file in PWD fails safe with exit code 0 via fallback."""
+        hooks_path = REPO_ROOT / "hooks.json"
+        data = json.loads(hooks_path.read_text(encoding="utf-8"))
+
+        gate_cmd = data["matt-quality-gate"]["Stop"][0]["command"]
+        cache_cmd = data["matt-research-cache"]["PreToolUse"][0]["hooks"][0]["command"]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            scripts_dir = tmppath / "scripts"
+            scripts_dir.mkdir(parents=True)
+            hooks_dir = tmppath / "hooks"
+            hooks_dir.mkdir(parents=True)
+
+            mock_gate = scripts_dir / "adaptive-gate.sh"
+            mock_gate.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+            mock_gate.chmod(0o644)  # non-executable
+
+            mock_cache = hooks_dir / "research-cache.sh"
+            mock_cache.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+            mock_cache.chmod(0o644)  # non-executable
+
+            gate_res = subprocess.run(
+                ["bash", "-c", gate_cmd],
+                cwd=tmpdir,
+                input='{"terminationReason": "NO_TOOL_CALL"}\n',
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                gate_res.returncode,
+                0,
+                f"Non-executable adaptive-gate.sh failed to exit 0: code={gate_res.returncode}, stderr={gate_res.stderr}",
+            )
+            self.assertEqual(
+                gate_res.stderr,
+                "",
+                f"Non-executable adaptive-gate.sh emitted unexpected stderr: {gate_res.stderr}",
+            )
+
+            cache_res = subprocess.run(
+                ["bash", "-c", cache_cmd],
+                cwd=tmpdir,
+                input='{"test": 1}\n',
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                cache_res.returncode,
+                0,
+                f"Non-executable research-cache.sh failed to exit 0: code={cache_res.returncode}, stderr={cache_res.stderr}",
+            )
+            self.assertEqual(
+                cache_res.stderr,
+                "",
+                f"Non-executable research-cache.sh emitted unexpected stderr: {cache_res.stderr}",
+            )
+
+    def test_hooks_quality_gate_timeout_contracts(self):
+        """[EDGE-HOOK-TIMEOUT-01] 60s and 30s timeout contracts preserved in hooks.json."""
+        hooks_path = REPO_ROOT / "hooks.json"
+        data = json.loads(hooks_path.read_text(encoding="utf-8"))
+
+        quality_gate = data.get("matt-quality-gate", {})
+        stop_hooks = quality_gate.get("Stop", [])
+        self.assertTrue(len(stop_hooks) > 0, "No Stop hook found in matt-quality-gate")
+        self.assertEqual(stop_hooks[0].get("timeout"), 60, "matt-quality-gate Stop timeout must be 60")
+
+        research_cache = data.get("matt-research-cache", {})
+        pre_tool_hooks = research_cache.get("PreToolUse", [])
+        self.assertTrue(len(pre_tool_hooks) > 0, "No PreToolUse entry found in matt-research-cache")
+        cache_hooks = pre_tool_hooks[0].get("hooks", [])
+        self.assertTrue(len(cache_hooks) > 0, "No hooks under PreToolUse found in matt-research-cache")
+        self.assertEqual(cache_hooks[0].get("timeout"), 30, "matt-research-cache timeout must be 30")
 
     def test_hooks_quality_gate_stop_behavior(self):
         """Simulate execution of the adaptive quality gate Stop hook on clean repository."""
