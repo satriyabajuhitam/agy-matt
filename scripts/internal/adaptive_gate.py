@@ -280,6 +280,13 @@ def resolve_target_repo(repo_dir: Optional[Union[Path, str]], payload: Dict[str,
     canonicalizing and normalizing the target via .resolve(). When evaluating candidate paths from
     workspacePaths[0], trailing slashes and symbolic links are normalized and canonicalized via .resolve()
     prior to marker inspection, qualifying or disarming deterministically.
+
+    Dual-Scope GitHub Global Installation Gating Contract (Ticket 07 / [DUAL-02]):
+    When agy-matt is installed globally at ~/.gemini/config/plugins/agy-matt, workspace-scoped
+    at <project>/.agents/plugins/agy-matt, or concurrently in both locations, resolve_target_repo()
+    resolves and gates <project> if and only if <project> satisfies at least one of the 3 Canonical
+    Workspace Markers. Unqualified foreign projects resolve to None, causing run_adaptive_gate()
+    to disarm immediately to {} with exit code 0 without evaluating project verification commands.
     """
     if repo_dir is not None:
         try:
@@ -1278,6 +1285,13 @@ def run_adaptive_gate(
     Returns dictionary payload conforming to Stop hook schema:
     - {} on pass or bypass
     - {"decision": "continue", "reason": "..."} on failure or timeout
+
+    Dual-Scope GitHub & Qualification Gating Contract (Ticket 07 / [DUAL-02], [GATE-QUAL-01], [GATE-UNQUAL-01]):
+    When agy-matt is installed globally at ~/.gemini/config/plugins/agy-matt, workspace-scoped
+    at <project>/.agents/plugins/agy-matt, or concurrently in both locations, run_adaptive_gate()
+    gates <project> if and only if <project> is qualified via the 3 canonical markers (source checkout,
+    .agents/plugins/agy-matt/, or declarative CONSTRAINTS.md / .agents/matt-gate.json). Unqualified
+    foreign projects disarm immediately to {} with exit code 0 without evaluating project verification commands.
     """
     payload = parse_hook_input(stdin_text)
     if should_bypass(payload):
