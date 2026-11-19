@@ -15,6 +15,35 @@ HOOK_SCRIPT="${REPO_ROOT}/hooks/research-cache.sh"
 PASSED_COUNT=0
 FAILED_COUNT=0
 
+FILTER_TAG=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -t|--tag)
+      FILTER_TAG="${2:-}"
+      shift 2
+      ;;
+    -h|--help)
+      echo "Usage: $0 [-t <tag>]"
+      exit 0
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+
+should_run() {
+  local tag="$1"
+  if [[ -z "${FILTER_TAG}" || "${FILTER_TAG}" == "all" ]]; then
+    return 0
+  fi
+  if [[ "${tag}" == *"${FILTER_TAG}"* || "${FILTER_TAG}" == *"${tag}"* ]]; then
+    return 0
+  fi
+  return 1
+}
+
 pass() {
   local msg="$1"
   echo "  ✓ PASS: ${msg}"
@@ -184,6 +213,7 @@ echo "Mock server running on port ${MOCK_PORT}. Target URL: ${TARGET_URL}"
 echo "Expected cache file: ${EXPECTED_CACHE_FILE}"
 
 # Test 2: Cache miss on initial fetch (CLI argument)
+if should_run "core"; then
 echo "Test 2: Cache miss on initial fetch"
 if [[ -x "${HOOK_SCRIPT}" ]]; then
   EXIT_CODE=0
@@ -304,6 +334,168 @@ if [[ -x "${HOOK_SCRIPT}" ]]; then
     pass "Empty input exits 0 without error"
   else
     fail "Empty input exited with code ${EXIT_CODE_EMPTY}, expected 0"
+  fi
+fi
+fi
+
+# Test 7: Workspace Isolation & Non-Pollution ([CACHE-ISOL-01], [CACHE-NOPOLL-01])
+if should_run "isolation"; then
+  echo "============================================================"
+  echo "Test 7: Workspace Isolation & Non-Pollution ([CACHE-ISOL-01], [CACHE-NOPOLL-01])"
+  echo "============================================================"
+
+  # 7.1 [CACHE-NOPOLL-01]: Unqualified foreign repository with stdin toolCall
+  echo "Scenario 7.1: [CACHE-NOPOLL-01] Unqualified foreign repository with stdin toolCall exits 0 without creating .scratch"
+  FOREIGN_DIR="${TEST_TMP_DIR}/foreign_repo_stdin"
+  mkdir -p "${FOREIGN_DIR}"
+  STDIN_JSON="{\"toolCall\": {\"name\": \"read_url_content\", \"args\": {\"Url\": \"${TARGET_URL}\"}}}"
+  EXIT_CODE=0
+  echo "${STDIN_JSON}" | REPO_ROOT="${FOREIGN_DIR}" "${HOOK_SCRIPT}" >/dev/null 2>&1 || EXIT_CODE=$?
+  if [[ "${EXIT_CODE}" -eq 0 ]]; then
+    pass "Unqualified foreign repository with stdin exits code 0"
+  else
+    fail "Unqualified foreign repository with stdin exited with code ${EXIT_CODE}, expected 0"
+  fi
+  if [[ ! -d "${FOREIGN_DIR}/.scratch" ]]; then
+    pass "No .scratch directory created in unqualified foreign repository"
+  else
+    fail "Unqualified foreign repository was polluted with .scratch directory!"
+  fi
+
+  # 7.2 [CACHE-NOPOLL-01]: Unqualified foreign repository with CLI argument
+  echo "Scenario 7.2: [CACHE-NOPOLL-01] Unqualified foreign repository with CLI argument exits 0 without creating .scratch"
+  FOREIGN_DIR_CLI="${TEST_TMP_DIR}/foreign_repo_cli"
+  mkdir -p "${FOREIGN_DIR_CLI}"
+  EXIT_CODE=0
+  REPO_ROOT="${FOREIGN_DIR_CLI}" "${HOOK_SCRIPT}" "${TARGET_URL}" >/dev/null 2>&1 || EXIT_CODE=$?
+  if [[ "${EXIT_CODE}" -eq 0 ]]; then
+    pass "Unqualified foreign repository with CLI argument exits code 0"
+  else
+    fail "Unqualified foreign repository with CLI argument exited with code ${EXIT_CODE}, expected 0"
+  fi
+  if [[ ! -d "${FOREIGN_DIR_CLI}/.scratch" ]]; then
+    pass "No .scratch directory created in unqualified foreign repository (CLI)"
+  else
+    fail "Unqualified foreign repository (CLI) was polluted with .scratch directory!"
+  fi
+
+  # 7.3 [CACHE-NOPOLL-01]: Unqualified foreign repository with non-agy-matt plugin.json
+  echo "Scenario 7.3: Foreign plugin.json (name != agy-matt) exits 0 without creating .scratch"
+  FOREIGN_PLUGIN_DIR="${TEST_TMP_DIR}/foreign_plugin"
+  mkdir -p "${FOREIGN_PLUGIN_DIR}"
+  echo '{"name": "unrelated-plugin", "version": "1.0.0"}' > "${FOREIGN_PLUGIN_DIR}/plugin.json"
+  EXIT_CODE=0
+  REPO_ROOT="${FOREIGN_PLUGIN_DIR}" "${HOOK_SCRIPT}" "${TARGET_URL}" >/dev/null 2>&1 || EXIT_CODE=$?
+  if [[ "${EXIT_CODE}" -eq 0 ]]; then
+    pass "Foreign plugin repository exits code 0"
+  else
+    fail "Foreign plugin repository exited with code ${EXIT_CODE}, expected 0"
+  fi
+  if [[ ! -d "${FOREIGN_PLUGIN_DIR}/.scratch" ]]; then
+    pass "No .scratch directory created in foreign plugin repository"
+  else
+    fail "Foreign plugin repository was polluted with .scratch directory!"
+  fi
+
+  # 7.4 [CACHE-ISOL-01]: Qualified workspace via plugin.json declaring "name": "agy-matt"
+  echo "Scenario 7.4: [CACHE-ISOL-01] Qualified workspace with plugin.json creates cache and handles HTTP 304"
+  # Set isolated mock server content
+  curl -s -X POST "http://127.0.0.1:${MOCK_PORT}/update" \
+    -d '{"etag": "\"etag-isol\"", "body": "<html>Isolation Body</html>"}' >/dev/null
+
+  QUAL_PLUGIN_DIR="${TEST_TMP_DIR}/qual_plugin"
+  mkdir -p "${QUAL_PLUGIN_DIR}"
+  echo '{"name": "agy-matt", "version": "1.0.0"}' > "${QUAL_PLUGIN_DIR}/plugin.json"
+  EXIT_CODE=0
+  REPO_ROOT="${QUAL_PLUGIN_DIR}" "${HOOK_SCRIPT}" "${TARGET_URL}" >/dev/null 2>&1 || EXIT_CODE=$?
+  if [[ "${EXIT_CODE}" -eq 0 ]]; then
+    pass "Initial fetch in plugin.json qualified workspace exits code 0"
+  else
+    fail "Initial fetch in plugin.json qualified workspace exited with code ${EXIT_CODE}, expected 0"
+  fi
+  EXPECTED_CACHE_FILE_PLUGIN="${QUAL_PLUGIN_DIR}/.scratch/cache/${EXPECTED_HASH}.json"
+  if [[ -f "${EXPECTED_CACHE_FILE_PLUGIN}" ]]; then
+    pass "Cache file created in qualified workspace: ${EXPECTED_CACHE_FILE_PLUGIN}"
+  else
+    fail "Cache file not created in qualified workspace: ${EXPECTED_CACHE_FILE_PLUGIN}"
+  fi
+  # Second fetch should hit 304 and exit code 2
+  EXIT_CODE_304=0
+  OUT_304=$(REPO_ROOT="${QUAL_PLUGIN_DIR}" "${HOOK_SCRIPT}" "${TARGET_URL}" 2>/dev/null) || EXIT_CODE_304=$?
+  if [[ "${EXIT_CODE_304}" -eq 2 ]]; then
+    pass "HTTP 304 Not Modified in qualified workspace exits with code 2"
+  else
+    fail "HTTP 304 in qualified workspace returned exit code ${EXIT_CODE_304}, expected 2"
+  fi
+  if echo "${OUT_304}" | grep -q "Isolation Body"; then
+    pass "HTTP 304 in qualified workspace streamed cached body"
+  else
+    fail "HTTP 304 in qualified workspace did not stream cached body: '${OUT_304}'"
+  fi
+
+  # 7.5 [CACHE-ISOL-01]: Qualified workspace via .agents/plugins/agy-matt/ directory
+  echo "Scenario 7.5: [CACHE-ISOL-01] Qualified workspace with .agents/plugins/agy-matt/ directory creates cache"
+  QUAL_AGENTS_DIR="${TEST_TMP_DIR}/qual_agents"
+  mkdir -p "${QUAL_AGENTS_DIR}/.agents/plugins/agy-matt"
+  EXIT_CODE=0
+  REPO_ROOT="${QUAL_AGENTS_DIR}" "${HOOK_SCRIPT}" "${TARGET_URL}" >/dev/null 2>&1 || EXIT_CODE=$?
+  if [[ "${EXIT_CODE}" -eq 0 && -d "${QUAL_AGENTS_DIR}/.scratch/cache" ]]; then
+    pass "Qualified workspace with .agents/plugins/agy-matt/ creates .scratch/cache"
+  else
+    fail "Failed qualification via .agents/plugins/agy-matt/ (exit: ${EXIT_CODE})"
+  fi
+
+  # 7.6 [CACHE-ISOL-01]: Qualified workspace via CONSTRAINTS.md
+  echo "Scenario 7.6: [CACHE-ISOL-01] Qualified workspace with CONSTRAINTS.md creates cache"
+  QUAL_CONSTRAINTS_DIR="${TEST_TMP_DIR}/qual_constraints"
+  mkdir -p "${QUAL_CONSTRAINTS_DIR}"
+  echo "# Quality Constraints" > "${QUAL_CONSTRAINTS_DIR}/CONSTRAINTS.md"
+  EXIT_CODE=0
+  REPO_ROOT="${QUAL_CONSTRAINTS_DIR}" "${HOOK_SCRIPT}" "${TARGET_URL}" >/dev/null 2>&1 || EXIT_CODE=$?
+  if [[ "${EXIT_CODE}" -eq 0 && -d "${QUAL_CONSTRAINTS_DIR}/.scratch/cache" ]]; then
+    pass "Qualified workspace with CONSTRAINTS.md creates .scratch/cache"
+  else
+    fail "Failed qualification via CONSTRAINTS.md (exit: ${EXIT_CODE})"
+  fi
+
+  # 7.7 [CACHE-ISOL-01]: Qualified workspace via .agents/matt-gate.json
+  echo "Scenario 7.7: [CACHE-ISOL-01] Qualified workspace with .agents/matt-gate.json creates cache"
+  QUAL_GATE_DIR="${TEST_TMP_DIR}/qual_gate"
+  mkdir -p "${QUAL_GATE_DIR}/.agents"
+  echo '{"version": 1}' > "${QUAL_GATE_DIR}/.agents/matt-gate.json"
+  EXIT_CODE=0
+  REPO_ROOT="${QUAL_GATE_DIR}" "${HOOK_SCRIPT}" "${TARGET_URL}" >/dev/null 2>&1 || EXIT_CODE=$?
+  if [[ "${EXIT_CODE}" -eq 0 && -d "${QUAL_GATE_DIR}/.scratch/cache" ]]; then
+    pass "Qualified workspace with .agents/matt-gate.json creates .scratch/cache"
+  else
+    fail "Failed qualification via .agents/matt-gate.json (exit: ${EXIT_CODE})"
+  fi
+
+  # 7.8 [CACHE-ISOL-01]: Qualified workspace via pre-existing .scratch/ directory
+  echo "Scenario 7.8: [CACHE-ISOL-01] Qualified workspace with existing .scratch/ directory creates cache"
+  QUAL_SCRATCH_DIR="${TEST_TMP_DIR}/qual_scratch"
+  mkdir -p "${QUAL_SCRATCH_DIR}/.scratch"
+  EXIT_CODE=0
+  REPO_ROOT="${QUAL_SCRATCH_DIR}" "${HOOK_SCRIPT}" "${TARGET_URL}" >/dev/null 2>&1 || EXIT_CODE=$?
+  if [[ "${EXIT_CODE}" -eq 0 && -d "${QUAL_SCRATCH_DIR}/.scratch/cache" ]]; then
+    pass "Qualified workspace with existing .scratch/ directory creates .scratch/cache"
+  else
+    fail "Failed qualification via existing .scratch/ directory (exit: ${EXIT_CODE})"
+  fi
+
+  # 7.9: Trailing slashes and symlinked workspace roots qualify cleanly
+  echo "Scenario 7.9: Symlinked root and trailing slashes qualify and create cache"
+  QUAL_REAL_DIR="${TEST_TMP_DIR}/qual_real"
+  mkdir -p "${QUAL_REAL_DIR}"
+  echo '{"name": "agy-matt"}' > "${QUAL_REAL_DIR}/plugin.json"
+  QUAL_SYMLINK_DIR="${TEST_TMP_DIR}/qual_symlink"
+  ln -s "${QUAL_REAL_DIR}" "${QUAL_SYMLINK_DIR}"
+  EXIT_CODE=0
+  REPO_ROOT="${QUAL_SYMLINK_DIR}/" "${HOOK_SCRIPT}" "${TARGET_URL}" >/dev/null 2>&1 || EXIT_CODE=$?
+  if [[ "${EXIT_CODE}" -eq 0 && -d "${QUAL_REAL_DIR}/.scratch/cache" ]]; then
+    pass "Symlinked workspace root with trailing slash qualifies and creates cache"
+  else
+    fail "Failed qualification on symlinked workspace root with trailing slash (exit: ${EXIT_CODE})"
   fi
 fi
 

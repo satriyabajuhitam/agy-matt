@@ -58,7 +58,42 @@ if [[ ! "${TARGET_URL}" =~ ^https?:// ]]; then
 fi
 
 # 2. Determine Cache Directory and SHA-256 Hash
-BASE_DIR="${REPO_ROOT:-$(pwd)}"
+BASE_DIR=$(cd "${REPO_ROOT:-$(pwd)}" 2>/dev/null && pwd -P || echo "${REPO_ROOT:-$(pwd)}")
+
+# Workspace qualification check ([CACHE-ISOL-01], [CACHE-NOPOLL-01])
+# Must satisfy at least one canonical marker or existing .scratch/ directory:
+# 1. plugin.json declaring "name": "agy-matt"
+# 2. .agents/plugins/agy-matt/ directory
+# 3. CONSTRAINTS.md or .agents/matt-gate.json
+# OR
+# 4. An existing .scratch/ directory
+IS_QUALIFIED=0
+if [[ -d "${BASE_DIR}/.scratch" ]]; then
+  IS_QUALIFIED=1
+elif [[ -d "${BASE_DIR}/.agents/plugins/agy-matt" ]]; then
+  IS_QUALIFIED=1
+elif [[ -f "${BASE_DIR}/CONSTRAINTS.md" || -f "${BASE_DIR}/.agents/matt-gate.json" ]]; then
+  IS_QUALIFIED=1
+elif [[ -f "${BASE_DIR}/plugin.json" ]]; then
+  if python3 -c '
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if isinstance(data, dict) and data.get("name") == "agy-matt":
+        sys.exit(0)
+except Exception:
+    pass
+sys.exit(1)
+' "${BASE_DIR}/plugin.json" 2>/dev/null; then
+    IS_QUALIFIED=1
+  fi
+fi
+
+if [[ "${IS_QUALIFIED}" -eq 0 ]]; then
+  exit 0
+fi
+
 CACHE_DIR="${BASE_DIR}/.scratch/cache"
 mkdir -p "${CACHE_DIR}"
 
