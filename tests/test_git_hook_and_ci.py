@@ -409,6 +409,7 @@ class TestHooksQualityGate(unittest.TestCase):
         quality_gate = data.get("matt-quality-gate", {})
         stop_hooks = quality_gate.get("Stop", [])
         self.assertTrue(len(stop_hooks) > 0, "No Stop hook found in matt-quality-gate")
+        self.assertIsInstance(stop_hooks[0].get("timeout"), int)
         self.assertEqual(stop_hooks[0].get("timeout"), 60, "matt-quality-gate Stop timeout must be 60")
 
         research_cache = data.get("matt-research-cache", {})
@@ -416,7 +417,151 @@ class TestHooksQualityGate(unittest.TestCase):
         self.assertTrue(len(pre_tool_hooks) > 0, "No PreToolUse entry found in matt-research-cache")
         cache_hooks = pre_tool_hooks[0].get("hooks", [])
         self.assertTrue(len(cache_hooks) > 0, "No hooks under PreToolUse found in matt-research-cache")
+        self.assertIsInstance(cache_hooks[0].get("timeout"), int)
         self.assertEqual(cache_hooks[0].get("timeout"), 30, "matt-research-cache timeout must be 30")
+
+    def test_hooks_quality_gate_whitespace_and_symlink_resilience(self):
+        """[EDGE-HOOK-WHITESPACE-01] Working directory with spaces, special characters, or symlinks evaluates safely."""
+        hooks_path = REPO_ROOT / "hooks.json"
+        data = json.loads(hooks_path.read_text(encoding="utf-8"))
+
+        gate_cmd = data["matt-quality-gate"]["Stop"][0]["command"]
+        cache_cmd = data["matt-research-cache"]["PreToolUse"][0]["hooks"][0]["command"]
+
+        # Structural validation: shell test expressions must quote target script paths to prevent word-splitting
+        self.assertIn('[ -f "./scripts/adaptive-gate.sh" ]', gate_cmd)
+        self.assertIn('[ -x "./scripts/adaptive-gate.sh" ]', gate_cmd)
+        self.assertIn('[ -f "./hooks/research-cache.sh" ]', cache_cmd)
+        self.assertIn('[ -x "./hooks/research-cache.sh" ]', cache_cmd)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base_path = Path(tmpdir)
+
+            whitespace_paths = [
+                base_path / "workspace with spaces",
+                base_path / "workspace with spaces & (special) [chars] #1",
+            ]
+
+            for ws_dir in whitespace_paths:
+                ws_dir.mkdir(parents=True, exist_ok=True)
+
+                # Foreign workspace: absent script in working directory with spaces and special characters
+                for label, cmd in [("quality-gate", gate_cmd), ("research-cache", cache_cmd)]:
+                    res = subprocess.run(
+                        ["bash", "-c", cmd],
+                        cwd=str(ws_dir),
+                        input='{"terminationReason": "NO_TOOL_CALL"}\n',
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(
+                        res.returncode,
+                        0,
+                        f"Hook {label} failed in whitespace directory {ws_dir}: exit={res.returncode}, stderr={res.stderr}",
+                    )
+                    self.assertEqual(
+                        res.stderr,
+                        "",
+                        f"Hook {label} emitted stderr in whitespace directory {ws_dir}: {res.stderr}",
+                    )
+                    self.assertEqual(
+                        res.stdout,
+                        "",
+                        f"Hook {label} emitted unexpected stdout in whitespace directory {ws_dir}: {res.stdout}",
+                    )
+
+                # Qualified workspace: executable script exists in working directory with spaces and special characters
+                scripts_dir = ws_dir / "scripts"
+                scripts_dir.mkdir(parents=True, exist_ok=True)
+                hooks_dir = ws_dir / "hooks"
+                hooks_dir.mkdir(parents=True, exist_ok=True)
+
+                mock_gate = scripts_dir / "adaptive-gate.sh"
+                mock_gate.write_text(
+                    "#!/usr/bin/env bash\n"
+                    "read -r line\n"
+                    "echo \"GATE_ECHO: $line\"\n"
+                    "exit 0\n",
+                    encoding="utf-8",
+                )
+                mock_gate.chmod(0o755)
+
+                mock_cache = hooks_dir / "research-cache.sh"
+                mock_cache.write_text(
+                    "#!/usr/bin/env bash\n"
+                    "read -r line\n"
+                    "echo \"CACHE_ECHO: $line\"\n"
+                    "exit 0\n",
+                    encoding="utf-8",
+                )
+                mock_cache.chmod(0o755)
+
+                gate_res = subprocess.run(
+                    ["bash", "-c", gate_cmd],
+                    cwd=str(ws_dir),
+                    input='{"workspace_test": "gate_spaces"}\n',
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(gate_res.returncode, 0)
+                self.assertIn('GATE_ECHO: {"workspace_test": "gate_spaces"}', gate_res.stdout)
+                self.assertEqual(gate_res.stderr, "")
+
+                cache_res = subprocess.run(
+                    ["bash", "-c", cache_cmd],
+                    cwd=str(ws_dir),
+                    input='{"workspace_test": "cache_spaces"}\n',
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(cache_res.returncode, 0)
+                self.assertIn('CACHE_ECHO: {"workspace_test": "cache_spaces"}', cache_res.stdout)
+                self.assertEqual(cache_res.stderr, "")
+
+            # Symbolic link resilience: symlink pointing to workspace directory with spaces
+            symlink_ws = base_path / "symlink to workspace with spaces"
+            target_ws = whitespace_paths[1]
+            os.symlink(target_ws, symlink_ws)
+
+            gate_symlink_res = subprocess.run(
+                ["bash", "-c", gate_cmd],
+                cwd=str(symlink_ws),
+                input='{"symlink": true}\n',
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(gate_symlink_res.returncode, 0)
+            self.assertIn('GATE_ECHO: {"symlink": true}', gate_symlink_res.stdout)
+            self.assertEqual(gate_symlink_res.stderr, "")
+
+            cache_symlink_res = subprocess.run(
+                ["bash", "-c", cache_cmd],
+                cwd=str(symlink_ws),
+                input='{"symlink": true}\n',
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(cache_symlink_res.returncode, 0)
+            self.assertIn('CACHE_ECHO: {"symlink": true}', cache_symlink_res.stdout)
+            self.assertEqual(cache_symlink_res.stderr, "")
+
+            # Symbolic link resilience: symlink pointing to empty foreign directory (script absent)
+            foreign_target = base_path / "empty target with spaces"
+            foreign_target.mkdir(parents=True, exist_ok=True)
+            symlink_foreign = base_path / "symlink to empty foreign"
+            os.symlink(foreign_target, symlink_foreign)
+
+            for label, cmd in [("quality-gate", gate_cmd), ("research-cache", cache_cmd)]:
+                res_sym_foreign = subprocess.run(
+                    ["bash", "-c", cmd],
+                    cwd=str(symlink_foreign),
+                    input='{"test": 1}\n',
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res_sym_foreign.returncode, 0)
+                self.assertEqual(res_sym_foreign.stderr, "")
+                self.assertEqual(res_sym_foreign.stdout, "")
 
     def test_hooks_quality_gate_stop_behavior(self):
         """Simulate execution of the adaptive quality gate Stop hook on clean repository."""
