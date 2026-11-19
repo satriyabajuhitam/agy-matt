@@ -21,30 +21,33 @@ TARGET_URL=""
 if [[ -n "${1:-}" ]]; then
   TARGET_URL="$1"
 else
-  INPUT=$(cat || true)
-  if [[ -n "${INPUT}" ]]; then
-    # Extract URL using python stdlib json parser
-    TARGET_URL=$(python3 -c '
+  # Extract URL using python stdlib json parser from stdin
+  TARGET_URL=$(python3 -c '
 import json, sys
-data = sys.argv[1].strip()
-if not data:
-    sys.exit(0)
+
 try:
-    obj = json.loads(data)
-    if isinstance(obj, dict):
-        url = (
-            obj.get("toolCall", {}).get("args", {}).get("Url")
-            or obj.get("toolCall", {}).get("args", {}).get("url")
-            or obj.get("Url")
-            or obj.get("url")
-            or ""
-        )
-        print(url)
+    data = sys.stdin.read().strip()
+    if not data:
+        sys.exit(0)
+    try:
+        obj = json.loads(data)
+        url = ""
+        if isinstance(obj, dict):
+            tc = obj.get("toolCall")
+            if isinstance(tc, dict):
+                args = tc.get("args")
+                if isinstance(args, dict):
+                    url = args.get("Url") or args.get("url") or ""
+            if not url:
+                url = obj.get("Url") or obj.get("url") or ""
+        if isinstance(url, str) and url.strip():
+            print(url.strip())
+    except Exception:
+        if data.startswith("http://") or data.startswith("https://"):
+            print(data)
 except Exception:
-    if data.startswith("http://") or data.startswith("https://"):
-        print(data)
-' "${INPUT}" 2>/dev/null || true)
-  fi
+    pass
+' 2>/dev/null || true)
 fi
 
 if [[ -z "${TARGET_URL}" ]]; then
@@ -53,7 +56,7 @@ if [[ -z "${TARGET_URL}" ]]; then
 fi
 
 # Only cache HTTP/HTTPS requests
-if [[ ! "${TARGET_URL}" =~ ^https?:// ]]; then
+if [[ ! "${TARGET_URL}" =~ ^https?://[^[:space:]]+ ]]; then
   exit 0
 fi
 
@@ -95,14 +98,27 @@ if [[ "${IS_QUALIFIED}" -eq 0 ]]; then
 fi
 
 CACHE_DIR="${BASE_DIR}/.scratch/cache"
-mkdir -p "${CACHE_DIR}"
+if ! mkdir -p "${CACHE_DIR}" 2>/dev/null; then
+  # Fail safe on read-only filesystem or revoked permissions
+  exit 0
+fi
 
-URL_HASH=$(echo -n "${TARGET_URL}" | sha256sum | awk '{print $1}')
+URL_HASH=$(echo -n "${TARGET_URL}" | sha256sum 2>/dev/null | awk '{print $1}' || true)
+if [[ -z "${URL_HASH}" ]]; then
+  exit 0
+fi
+
 CACHE_FILE="${CACHE_DIR}/${URL_HASH}.json"
 
-TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/research-cache-XXXXXX")
+TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/research-cache-XXXXXX" 2>/dev/null || true)
+if [[ -z "${TMP_DIR}" || ! -d "${TMP_DIR}" ]]; then
+  exit 0
+fi
+
 cleanup() {
-  rm -rf "${TMP_DIR}"
+  if [[ -n "${TMP_DIR:-}" && -d "${TMP_DIR}" ]]; then
+    rm -rf "${TMP_DIR}" 2>/dev/null || true
+  fi
 }
 trap cleanup EXIT
 

@@ -499,6 +499,206 @@ if should_run "isolation"; then
   fi
 fi
 
+# Test 8: Fault Tolerance & Hardening ([ERR-CACHE-IO-01], [EDGE-CACHE-MALFORMED-INPUT-01])
+if should_run "fault_tolerance"; then
+  echo "============================================================"
+  echo "Test 8: Fault Tolerance & Hardening ([ERR-CACHE-IO-01], [EDGE-CACHE-MALFORMED-INPUT-01])"
+  echo "============================================================"
+
+  # 8.1 [ERR-CACHE-IO-01]: Qualified workspace with read-only .scratch directory (chmod 555)
+  echo "Scenario 8.1: [ERR-CACHE-IO-01] Qualified workspace with chmod 555 .scratch exits 0 without fatal error"
+  RO_SCRATCH_DIR="${TEST_TMP_DIR}/ro_scratch"
+  mkdir -p "${RO_SCRATCH_DIR}/.scratch"
+  echo '{"name": "agy-matt"}' > "${RO_SCRATCH_DIR}/plugin.json"
+  chmod 555 "${RO_SCRATCH_DIR}/.scratch"
+  EXIT_CODE=0
+  ERR_OUT=$(REPO_ROOT="${RO_SCRATCH_DIR}" "${HOOK_SCRIPT}" "${TARGET_URL}" 2>&1) || EXIT_CODE=$?
+  chmod 755 "${RO_SCRATCH_DIR}/.scratch" 2>/dev/null || true
+  if [[ "${EXIT_CODE}" -eq 0 ]]; then
+    pass "Read-only .scratch directory fails safe with exit code 0"
+  else
+    fail "Read-only .scratch directory terminated with fatal exit code ${EXIT_CODE}: ${ERR_OUT}"
+  fi
+
+  # 8.2 [ERR-CACHE-IO-01]: Qualified workspace where .scratch/cache directory exists with chmod 555
+  echo "Scenario 8.2: [ERR-CACHE-IO-01] Existing chmod 555 .scratch/cache exits 0 without fatal error"
+  RO_CACHE_DIR="${TEST_TMP_DIR}/ro_cache"
+  mkdir -p "${RO_CACHE_DIR}/.scratch/cache"
+  echo '{"name": "agy-matt"}' > "${RO_CACHE_DIR}/plugin.json"
+  chmod 555 "${RO_CACHE_DIR}/.scratch/cache"
+  EXIT_CODE=0
+  ERR_OUT=$(REPO_ROOT="${RO_CACHE_DIR}" "${HOOK_SCRIPT}" "${TARGET_URL}" 2>&1) || EXIT_CODE=$?
+  chmod 755 "${RO_CACHE_DIR}/.scratch/cache" 2>/dev/null || true
+  if [[ "${EXIT_CODE}" -eq 0 ]]; then
+    pass "Read-only .scratch/cache directory fails safe with exit code 0"
+  else
+    fail "Read-only .scratch/cache directory terminated with fatal exit code ${EXIT_CODE}: ${ERR_OUT}"
+  fi
+
+  # 8.3 [ERR-CACHE-IO-01]: Qualified workspace situated on read-only root directory (chmod 555)
+  echo "Scenario 8.3: [ERR-CACHE-IO-01] Read-only workspace root (chmod 555) fails safe with exit code 0"
+  RO_ROOT_DIR="${TEST_TMP_DIR}/ro_root"
+  mkdir -p "${RO_ROOT_DIR}"
+  echo '{"name": "agy-matt"}' > "${RO_ROOT_DIR}/plugin.json"
+  chmod 555 "${RO_ROOT_DIR}"
+  EXIT_CODE=0
+  ERR_OUT=$(REPO_ROOT="${RO_ROOT_DIR}" "${HOOK_SCRIPT}" "${TARGET_URL}" 2>&1) || EXIT_CODE=$?
+  chmod 755 "${RO_ROOT_DIR}" 2>/dev/null || true
+  if [[ "${EXIT_CODE}" -eq 0 ]]; then
+    pass "Read-only workspace root fails safe with exit code 0"
+  else
+    fail "Read-only workspace root terminated with fatal exit code ${EXIT_CODE}: ${ERR_OUT}"
+  fi
+
+  # 8.4 [EDGE-CACHE-MALFORMED-INPUT-01]: Empty stdin input exits 0 immediately without cache creation
+  echo "Scenario 8.4: [EDGE-CACHE-MALFORMED-INPUT-01] Empty stdin input exits 0 without cache creation"
+  MALFORMED_DIR="${TEST_TMP_DIR}/malformed_tests"
+  mkdir -p "${MALFORMED_DIR}"
+  echo '{"name": "agy-matt"}' > "${MALFORMED_DIR}/plugin.json"
+  EXIT_CODE=0
+  echo -n "" | REPO_ROOT="${MALFORMED_DIR}" "${HOOK_SCRIPT}" >/dev/null 2>&1 || EXIT_CODE=$?
+  if [[ "${EXIT_CODE}" -eq 0 ]]; then
+    pass "Empty stdin input exits code 0"
+  else
+    fail "Empty stdin input exited with code ${EXIT_CODE}, expected 0"
+  fi
+  if [[ ! -d "${MALFORMED_DIR}/.scratch" ]]; then
+    pass "Empty stdin input did not create .scratch directory"
+  else
+    fail "Empty stdin input created .scratch directory"
+  fi
+
+  # 8.5 [EDGE-CACHE-MALFORMED-INPUT-01]: Whitespace-only stdin input
+  echo "Scenario 8.5: [EDGE-CACHE-MALFORMED-INPUT-01] Whitespace-only stdin input exits 0 without cache creation"
+  WS_DIR="${TEST_TMP_DIR}/whitespace_tests"
+  mkdir -p "${WS_DIR}"
+  echo '{"name": "agy-matt"}' > "${WS_DIR}/plugin.json"
+  EXIT_CODE=0
+  printf "   \n\t  \r\n" | REPO_ROOT="${WS_DIR}" "${HOOK_SCRIPT}" >/dev/null 2>&1 || EXIT_CODE=$?
+  if [[ "${EXIT_CODE}" -eq 0 ]]; then
+    pass "Whitespace stdin input exits code 0"
+  else
+    fail "Whitespace stdin input exited with code ${EXIT_CODE}, expected 0"
+  fi
+  if [[ ! -d "${WS_DIR}/.scratch" ]]; then
+    pass "Whitespace stdin input did not create .scratch directory"
+  else
+    fail "Whitespace stdin input created .scratch directory"
+  fi
+
+  # 8.6 [EDGE-CACHE-MALFORMED-INPUT-01]: Non-JSON plain text input
+  echo "Scenario 8.6: [EDGE-CACHE-MALFORMED-INPUT-01] Non-JSON plain text input exits 0 without tracebacks"
+  NONJSON_DIR="${TEST_TMP_DIR}/nonjson_tests"
+  mkdir -p "${NONJSON_DIR}"
+  echo '{"name": "agy-matt"}' > "${NONJSON_DIR}/plugin.json"
+  EXIT_CODE=0
+  OUT=$(printf "not valid json at all\nrandom line 2" | REPO_ROOT="${NONJSON_DIR}" "${HOOK_SCRIPT}" 2>&1) || EXIT_CODE=$?
+  if [[ "${EXIT_CODE}" -eq 0 ]]; then
+    pass "Non-JSON text input exits code 0"
+  else
+    fail "Non-JSON text input exited with code ${EXIT_CODE}, expected 0"
+  fi
+  if [[ ! -d "${NONJSON_DIR}/.scratch" ]]; then
+    pass "Non-JSON text input did not create .scratch directory"
+  else
+    fail "Non-JSON text input created .scratch directory"
+  fi
+  if echo "${OUT}" | grep -q "Traceback"; then
+    fail "Non-JSON text input dumped Python traceback: ${OUT}"
+  else
+    pass "Non-JSON text input produced no unhandled Python exceptions"
+  fi
+
+  # 8.7 [EDGE-CACHE-MALFORMED-INPUT-01]: Truncated JSON input
+  echo "Scenario 8.7: [EDGE-CACHE-MALFORMED-INPUT-01] Truncated JSON input exits 0 without tracebacks"
+  TRUNC_DIR="${TEST_TMP_DIR}/trunc_tests"
+  mkdir -p "${TRUNC_DIR}"
+  echo '{"name": "agy-matt"}' > "${TRUNC_DIR}/plugin.json"
+  EXIT_CODE=0
+  OUT=$(printf '{"toolCall": {"name": "read_url_content", "args": {"Url": "https://' | REPO_ROOT="${TRUNC_DIR}" "${HOOK_SCRIPT}" 2>&1) || EXIT_CODE=$?
+  if [[ "${EXIT_CODE}" -eq 0 ]]; then
+    pass "Truncated JSON input exits code 0"
+  else
+    fail "Truncated JSON input exited with code ${EXIT_CODE}, expected 0"
+  fi
+  if [[ ! -d "${TRUNC_DIR}/.scratch" ]]; then
+    pass "Truncated JSON input did not create .scratch directory"
+  else
+    fail "Truncated JSON input created .scratch directory"
+  fi
+  if echo "${OUT}" | grep -q "Traceback"; then
+    fail "Truncated JSON input dumped Python traceback: ${OUT}"
+  else
+    pass "Truncated JSON input produced no unhandled Python exceptions"
+  fi
+
+  # 8.8 [EDGE-CACHE-MALFORMED-INPUT-01]: toolCall missing Url arguments (empty, null, non-dict)
+  echo "Scenario 8.8: [EDGE-CACHE-MALFORMED-INPUT-01] toolCall missing Url arguments exits 0 without cache creation"
+  MISSING_DIR="${TEST_TMP_DIR}/missing_tests"
+  mkdir -p "${MISSING_DIR}"
+  echo '{"name": "agy-matt"}' > "${MISSING_DIR}/plugin.json"
+  PAYLOADS=(
+    '{"toolCall": {}}'
+    '{"toolCall": {"name": "read_url_content"}}'
+    '{"toolCall": {"name": "read_url_content", "args": {}}}'
+    '{"toolCall": {"name": "read_url_content", "args": {"Url": null}}}'
+    '{"toolCall": {"name": "read_url_content", "args": {"Url": ""}}}'
+    '{"toolCall": {"name": "read_url_content", "args": {"other": "value"}}}'
+    '{"toolCall": null}'
+    '{"toolCall": "not-a-dict"}'
+    '{"toolCall": 123}'
+    '{"somethingElse": 42}'
+    '[]'
+  )
+  ALL_MISSING_PASSED=1
+  for payload in "${PAYLOADS[@]}"; do
+    SUB_EXIT=0
+    SUB_OUT=$(echo "${payload}" | REPO_ROOT="${MISSING_DIR}" "${HOOK_SCRIPT}" 2>&1) || SUB_EXIT=$?
+    if [[ "${SUB_EXIT}" -ne 0 || -d "${MISSING_DIR}/.scratch" ]]; then
+      ALL_MISSING_PASSED=0
+      fail "Missing/null Url payload '${payload}' failed (exit: ${SUB_EXIT}, out: ${SUB_OUT})"
+    fi
+  done
+  if [[ "${ALL_MISSING_PASSED}" -eq 1 ]]; then
+    pass "All malformed/missing Url payloads exit code 0 without creating .scratch"
+  fi
+
+  # 8.9 [EDGE-CACHE-MALFORMED-INPUT-01]: Non-HTTP URIs exit 0 without cache creation
+  echo "Scenario 8.9: [EDGE-CACHE-MALFORMED-INPUT-01] Non-HTTP URIs exit 0 without cache creation"
+  NONHTTP_DIR="${TEST_TMP_DIR}/nonhttp_tests"
+  mkdir -p "${NONHTTP_DIR}"
+  echo '{"name": "agy-matt"}' > "${NONHTTP_DIR}/plugin.json"
+  NON_HTTP_URIS=(
+    "file:///etc/hosts"
+    "data:text/html;base64,PGgxPkhlbGxvPC9oMT4="
+    "ftp://ftp.example.com/file.txt"
+    "javascript:void(0)"
+    "urn:isbn:0451450523"
+  )
+  ALL_NONHTTP_PASSED=1
+  for uri in "${NON_HTTP_URIS[@]}"; do
+    # Test via CLI argument
+    CLI_EXIT=0
+    REPO_ROOT="${NONHTTP_DIR}" "${HOOK_SCRIPT}" "${uri}" >/dev/null 2>&1 || CLI_EXIT=$?
+    if [[ "${CLI_EXIT}" -ne 0 || -d "${NONHTTP_DIR}/.scratch" ]]; then
+      ALL_NONHTTP_PASSED=0
+      fail "Non-HTTP URI via CLI '${uri}' failed (exit: ${CLI_EXIT})"
+    fi
+
+    # Test via stdin JSON
+    STDIN_EXIT=0
+    JSON_PAYLOAD="{\"toolCall\": {\"name\": \"read_url_content\", \"args\": {\"Url\": \"${uri}\"}}}"
+    echo "${JSON_PAYLOAD}" | REPO_ROOT="${NONHTTP_DIR}" "${HOOK_SCRIPT}" >/dev/null 2>&1 || STDIN_EXIT=$?
+    if [[ "${STDIN_EXIT}" -ne 0 || -d "${NONHTTP_DIR}/.scratch" ]]; then
+      ALL_NONHTTP_PASSED=0
+      fail "Non-HTTP URI via stdin '${uri}' failed (exit: ${STDIN_EXIT})"
+    fi
+  done
+  if [[ "${ALL_NONHTTP_PASSED}" -eq 1 ]]; then
+    pass "All non-HTTP URIs exit code 0 without creating .scratch via CLI and stdin"
+  fi
+fi
+
 echo "============================================================"
 echo "Behavioral Test Summary: ${PASSED_COUNT} passed, ${FAILED_COUNT} failed"
 echo "============================================================"
