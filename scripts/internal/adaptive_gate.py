@@ -170,6 +170,29 @@ def is_installed_plugin_dir(path: Path) -> bool:
     return False
 
 
+def _normalize_path(target: Optional[Union[Path, str]]) -> Optional[Path]:
+    """
+    Safely expand user and resolve a Path or string candidate into a canonical Path.
+    Returns None if target is None, empty/whitespace, invalid type, or fails resolution.
+    """
+    if target is None:
+        return None
+    try:
+        if isinstance(target, str):
+            cleaned = target.strip()
+            if not cleaned:
+                return None
+            return Path(os.path.expanduser(cleaned)).resolve()
+        elif isinstance(target, Path):
+            cleaned_str = str(target).strip()
+            if not cleaned_str:
+                return None
+            return Path(os.path.expanduser(cleaned_str)).resolve()
+        return None
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        return None
+
+
 def is_qualified_workspace(candidate: Optional[Union[Path, str]]) -> bool:
     """
     Validate whether a candidate directory is a qualified agy-matt workspace
@@ -183,23 +206,11 @@ def is_qualified_workspace(candidate: Optional[Union[Path, str]]) -> bool:
     Candidate paths with trailing slashes or pointing through symbolic links are canonicalized
     via .resolve() prior to marker evaluation ([EDGE-GATE-SYMLINK-TRAILING-01]).
     """
-    if candidate is None:
+    root = _normalize_path(candidate)
+    if root is None:
         return False
 
     try:
-        if isinstance(candidate, str):
-            cleaned = candidate.strip()
-            if not cleaned:
-                return False
-            candidate_path = Path(os.path.expanduser(cleaned))
-        elif isinstance(candidate, Path):
-            cleaned_str = str(candidate).strip()
-            if not cleaned_str:
-                return False
-            candidate_path = Path(os.path.expanduser(cleaned_str))
-        else:
-            return False
-        root = candidate_path.resolve()
         if not root.is_dir():
             return False
         if not os.access(root, os.R_OK | os.X_OK):
@@ -289,20 +300,7 @@ def resolve_target_repo(repo_dir: Optional[Union[Path, str]], payload: Dict[str,
     to disarm immediately to {} with exit code 0 without evaluating project verification commands.
     """
     if repo_dir is not None:
-        try:
-            if isinstance(repo_dir, str):
-                cleaned = repo_dir.strip()
-                if not cleaned:
-                    return None
-                return Path(os.path.expanduser(cleaned)).resolve()
-            elif isinstance(repo_dir, Path):
-                cleaned_str = str(repo_dir).strip()
-                if not cleaned_str:
-                    return None
-                return Path(os.path.expanduser(cleaned_str)).resolve()
-            return None
-        except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
-            return None
+        return _normalize_path(repo_dir)
 
     workspace_paths = payload.get("workspacePaths")
     if not isinstance(workspace_paths, list) or not workspace_paths:

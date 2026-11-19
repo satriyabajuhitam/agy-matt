@@ -189,7 +189,7 @@ class TestHooksQualityGate(unittest.TestCase):
             f"hooks.json must contain a PreToolUse hook running exact command '{expected_cache_cmd}' with 30-second timeout",
         )
 
-    def test_hooks_json_precheck_absent_in_foreign_workspace(self):
+    def test_hooks_json_precheck_absent_in_foreign_workspace(self) -> None:
         """[HOOK-PRECHECK-01] Missing local script in foreign workspace PWD exits 0 immediately without error."""
         hooks_path = REPO_ROOT / "hooks.json"
         data = json.loads(hooks_path.read_text(encoding="utf-8"))
@@ -230,7 +230,7 @@ class TestHooksQualityGate(unittest.TestCase):
                     f"Hook {label} took too long to exit when script is absent: {duration:.4f}s",
                 )
 
-    def test_hooks_json_precheck_existing_script_exec_and_stdin(self):
+    def test_hooks_json_precheck_existing_script_exec_and_stdin(self) -> None:
         """[HOOK-PRECHECK-02] Existing local script executes via exec and inherits stdin payload intact."""
         hooks_path = REPO_ROOT / "hooks.json"
         data = json.loads(hooks_path.read_text(encoding="utf-8"))
@@ -285,7 +285,7 @@ class TestHooksQualityGate(unittest.TestCase):
             self.assertEqual(cache_res.returncode, 0)
             self.assertIn('CACHE_ECHO: {"test_key": "cache_value"}', cache_res.stdout)
 
-    def test_hooks_quality_gate_error_passthrough(self):
+    def test_hooks_quality_gate_error_passthrough(self) -> None:
         """[ERR-HOOK-MALFORMED-01] Non-zero script failures, stderr, and stdout pass through transparently via exec."""
         hooks_path = REPO_ROOT / "hooks.json"
         data = json.loads(hooks_path.read_text(encoding="utf-8"))
@@ -342,7 +342,7 @@ class TestHooksQualityGate(unittest.TestCase):
             self.assertIn("CACHE_STDOUT_ERROR_PAYLOAD", cache_res.stdout)
             self.assertIn("CACHE_STDERR_FATAL_ERROR", cache_res.stderr)
 
-    def test_hooks_quality_gate_non_executable_fallback(self):
+    def test_hooks_quality_gate_non_executable_fallback(self) -> None:
         """[ERR-HOOK-NONEXEC-01] Non-executable script file in PWD fails safe with exit code 0 via fallback."""
         hooks_path = REPO_ROOT / "hooks.json"
         data = json.loads(hooks_path.read_text(encoding="utf-8"))
@@ -401,7 +401,7 @@ class TestHooksQualityGate(unittest.TestCase):
                 f"Non-executable research-cache.sh emitted unexpected stderr: {cache_res.stderr}",
             )
 
-    def test_hooks_quality_gate_timeout_contracts(self):
+    def test_hooks_quality_gate_timeout_contracts(self) -> None:
         """[EDGE-HOOK-TIMEOUT-01] 60s and 30s timeout contracts preserved in hooks.json."""
         hooks_path = REPO_ROOT / "hooks.json"
         data = json.loads(hooks_path.read_text(encoding="utf-8"))
@@ -420,7 +420,7 @@ class TestHooksQualityGate(unittest.TestCase):
         self.assertIsInstance(cache_hooks[0].get("timeout"), int)
         self.assertEqual(cache_hooks[0].get("timeout"), 30, "matt-research-cache timeout must be 30")
 
-    def test_hooks_quality_gate_whitespace_and_symlink_resilience(self):
+    def test_hooks_quality_gate_whitespace_and_symlink_resilience(self) -> None:
         """[EDGE-HOOK-WHITESPACE-01] Working directory with spaces, special characters, or symlinks evaluates safely."""
         hooks_path = REPO_ROOT / "hooks.json"
         data = json.loads(hooks_path.read_text(encoding="utf-8"))

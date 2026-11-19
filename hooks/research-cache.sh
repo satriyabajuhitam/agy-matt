@@ -21,7 +21,6 @@ TARGET_URL=""
 if [[ -n "${1:-}" ]]; then
   TARGET_URL="$1"
 else
-  # Extract URL using python stdlib json parser from stdin
   TARGET_URL=$(python3 -c '
 import json, sys
 
@@ -167,7 +166,6 @@ sys.exit(1)
   if curl -s --connect-timeout 3 --max-time 10 -I --header "If-None-Match: ${cached_etag}" "${target_url}" > "${head_output}" 2>/dev/null; then
     if grep -qiE '^HTTP/[0-9.]+ 304|304 Not Modified' "${head_output}"; then
       # HTTP 304 Not Modified: Cache hit!
-      # Stream cached body and return exit code 2 immediately if body extraction succeeds.
       if python3 -c '
 import json, sys
 try:
