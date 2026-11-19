@@ -170,7 +170,7 @@ def is_installed_plugin_dir(path: Path) -> bool:
     return False
 
 
-def is_qualified_workspace(candidate: Path) -> bool:
+def is_qualified_workspace(candidate: Optional[Union[Path, str]]) -> bool:
     """
     Validate whether a candidate directory is a qualified agy-matt workspace
     using the 3 Canonical Workspace Markers:
@@ -181,15 +181,22 @@ def is_qualified_workspace(candidate: Path) -> bool:
     All filesystem operations and JSON parsing are caught safely so corrupt markers or unreadable
     directories fail safe (return False) without raising uncaught exceptions ([ERR-GATE-UNQUAL-BOUNDARY-01]).
     """
+    if candidate is None:
+        return False
+
     try:
         if isinstance(candidate, str):
+            if not candidate.strip():
+                return False
             candidate = Path(candidate)
+        elif not isinstance(candidate, Path):
+            return False
         root = candidate.resolve()
         if not root.is_dir():
             return False
         if not os.access(root, os.R_OK | os.X_OK):
             return False
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, AttributeError):
         return False
 
     # Marker 1: Source Repository Marker
@@ -202,7 +209,7 @@ def is_qualified_workspace(candidate: Path) -> bool:
                 plugin_data = json.load(f)
             if isinstance(plugin_data, dict) and plugin_data.get("name") == "agy-matt":
                 return True
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError, ValueError):
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError, ValueError, AttributeError):
         pass
 
     # Marker 2: Workspace-Scoped Plugin Marker
@@ -211,7 +218,7 @@ def is_qualified_workspace(candidate: Path) -> bool:
         ws_plugin_dir = root / ".agents" / "plugins" / "agy-matt"
         if ws_plugin_dir.is_dir() and os.access(ws_plugin_dir, os.R_OK | os.X_OK):
             return True
-    except (OSError, ValueError):
+    except (OSError, ValueError, AttributeError):
         pass
 
     # Marker 3: Declarative Quality Configuration Marker
@@ -222,7 +229,7 @@ def is_qualified_workspace(candidate: Path) -> bool:
             with open(constraints_file, "r", encoding="utf-8") as f:
                 f.read(1)
             return True
-    except (OSError, UnicodeDecodeError, ValueError):
+    except (OSError, UnicodeDecodeError, ValueError, AttributeError):
         pass
 
     # 3b: .agents/matt-gate.json
@@ -233,7 +240,7 @@ def is_qualified_workspace(candidate: Path) -> bool:
                 gate_data = json.load(f)
             if isinstance(gate_data, dict):
                 return True
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError, ValueError):
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError, ValueError, AttributeError):
         pass
 
     return False
@@ -299,7 +306,7 @@ def resolve_target_repo(repo_dir: Optional[Union[Path, str]], payload: Dict[str,
             return None
 
         return resolved
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, AttributeError):
         return None
 
 
