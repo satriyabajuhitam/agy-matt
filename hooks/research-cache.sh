@@ -21,30 +21,32 @@ TARGET_URL=""
 if [[ -n "${1:-}" ]]; then
   TARGET_URL="$1"
 else
-  INPUT=$(cat || true)
-  if [[ -n "${INPUT}" ]]; then
-    # Extract URL using python stdlib json parser
-    TARGET_URL=$(python3 -c '
+  TARGET_URL=$(python3 -c '
 import json, sys
-data = sys.argv[1].strip()
-if not data:
-    sys.exit(0)
+
 try:
-    obj = json.loads(data)
-    if isinstance(obj, dict):
-        url = (
-            obj.get("toolCall", {}).get("args", {}).get("Url")
-            or obj.get("toolCall", {}).get("args", {}).get("url")
-            or obj.get("Url")
-            or obj.get("url")
-            or ""
-        )
-        print(url)
+    data = sys.stdin.read().strip()
+    if not data:
+        sys.exit(0)
+    try:
+        obj = json.loads(data)
+        url = ""
+        if isinstance(obj, dict):
+            tc = obj.get("toolCall")
+            if isinstance(tc, dict):
+                args = tc.get("args")
+                if isinstance(args, dict):
+                    url = args.get("Url") or args.get("url") or ""
+            if not url:
+                url = obj.get("Url") or obj.get("url") or ""
+        if isinstance(url, str) and url.strip():
+            print(url.strip())
+    except Exception:
+        if data.startswith("http://") or data.startswith("https://"):
+            print(data)
 except Exception:
-    if data.startswith("http://") or data.startswith("https://"):
-        print(data)
-' "${INPUT}" 2>/dev/null || true)
-  fi
+    pass
+' 2>/dev/null || true)
 fi
 
 if [[ -z "${TARGET_URL}" ]]; then
@@ -53,55 +55,140 @@ if [[ -z "${TARGET_URL}" ]]; then
 fi
 
 # Only cache HTTP/HTTPS requests
-if [[ ! "${TARGET_URL}" =~ ^https?:// ]]; then
+if [[ ! "${TARGET_URL}" =~ ^https?://[^[:space:]]+ ]]; then
   exit 0
 fi
 
 # 2. Determine Cache Directory and SHA-256 Hash
-BASE_DIR="${REPO_ROOT:-$(pwd)}"
-CACHE_DIR="${BASE_DIR}/.scratch/cache"
-mkdir -p "${CACHE_DIR}"
+BASE_DIR=$(cd "${REPO_ROOT:-$(pwd)}" 2>/dev/null && pwd -P || echo "${REPO_ROOT:-$(pwd)}")
 
-URL_HASH=$(echo -n "${TARGET_URL}" | sha256sum | awk '{print $1}')
+# Workspace qualification check ([CACHE-ISOL-01], [CACHE-NOPOLL-01])
+# Must satisfy at least one canonical marker or existing .scratch/ directory:
+# 1. plugin.json declaring "name": "agy-matt"
+# 2. .agents/plugins/agy-matt/ directory
+# 3. CONSTRAINTS.md or .agents/matt-gate.json
+# OR
+# 4. An existing .scratch/ directory
+IS_QUALIFIED=0
+if [[ -d "${BASE_DIR}/.scratch" ]]; then
+  IS_QUALIFIED=1
+elif [[ -d "${BASE_DIR}/.agents/plugins/agy-matt" ]]; then
+  IS_QUALIFIED=1
+elif [[ -f "${BASE_DIR}/CONSTRAINTS.md" || -f "${BASE_DIR}/.agents/matt-gate.json" ]]; then
+  IS_QUALIFIED=1
+elif [[ -f "${BASE_DIR}/plugin.json" ]]; then
+  if python3 -c '
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if isinstance(data, dict) and data.get("name") == "agy-matt":
+        sys.exit(0)
+except Exception:
+    pass
+sys.exit(1)
+' "${BASE_DIR}/plugin.json" 2>/dev/null; then
+    IS_QUALIFIED=1
+  fi
+fi
+
+if [[ "${IS_QUALIFIED}" -eq 0 ]]; then
+  exit 0
+fi
+
+CACHE_DIR="${BASE_DIR}/.scratch/cache"
+if ! mkdir -p "${CACHE_DIR}" 2>/dev/null; then
+  # Fail safe on read-only filesystem or revoked permissions
+  exit 0
+fi
+
+URL_HASH=$(echo -n "${TARGET_URL}" | sha256sum 2>/dev/null | awk '{print $1}' || true)
+if [[ -z "${URL_HASH}" ]]; then
+  exit 0
+fi
+
 CACHE_FILE="${CACHE_DIR}/${URL_HASH}.json"
 
-TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/research-cache-XXXXXX")
+TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/research-cache-XXXXXX" 2>/dev/null || true)
+if [[ -z "${TMP_DIR}" || ! -d "${TMP_DIR}" ]]; then
+  exit 0
+fi
+
 cleanup() {
-  rm -rf "${TMP_DIR}"
+  if [[ -n "${TMP_DIR:-}" && -d "${TMP_DIR}" ]]; then
+    rm -rf "${TMP_DIR}" 2>/dev/null || true
+  fi
 }
 trap cleanup EXIT
 
-# 3. Check for Existing Cache Entry
-if [[ -f "${CACHE_FILE}" ]]; then
-  CACHED_ETAG=$(python3 -c '
-import json, sys
-try:
-    d = json.load(open(sys.argv[1], encoding="utf-8"))
-    print(d.get("etag", "").strip())
-except Exception:
-    pass
-' "${CACHE_FILE}" 2>/dev/null || true)
+# 3. Check for Existing Cache Entry (cache_lookup seam)
+cache_lookup() {
+  local cache_file="$1"
+  local target_url="$2"
+  local tmp_dir="$3"
 
-  if [[ -n "${CACHED_ETAG}" ]]; then
-    # Perform conditional HTTP validation using HEAD request with If-None-Match header
-    HEAD_OUTPUT="${TMP_DIR}/head_headers.txt"
-    if curl -s --connect-timeout 3 --max-time 10 -I --header "If-None-Match: ${CACHED_ETAG}" "${TARGET_URL}" > "${HEAD_OUTPUT}" 2>/dev/null; then
-      if grep -qiE '^HTTP/[0-9.]+ 304|304 Not Modified' "${HEAD_OUTPUT}"; then
-        # HTTP 304 Not Modified: Cache hit!
-        # Output cached body and return exit code 2 immediately
-        python3 -c '
+  if [[ ! -f "${cache_file}" ]]; then
+    return 0
+  fi
+
+  # Safely parse cache entry; gracefully handle corrupt, truncated, or invalid JSON.
+  # The cache entry is only usable if it is valid JSON, a dict, has a non-empty string ETag,
+  # and has a non-null string body.
+  local cached_etag
+  cached_etag=$(python3 -c '
 import json, sys
 try:
-    d = json.load(open(sys.argv[1], encoding="utf-8"))
-    sys.stdout.write(d.get("body", ""))
+    with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as f:
+        data = f.read().strip()
+    if not data:
+        sys.exit(1)
+    obj = json.loads(data)
+    if isinstance(obj, dict):
+        etag = obj.get("etag")
+        body = obj.get("body")
+        if isinstance(etag, str) and etag.strip() and isinstance(body, str):
+            print(etag.strip())
+            sys.exit(0)
 except Exception:
     pass
-' "${CACHE_FILE}"
+sys.exit(1)
+' "${cache_file}" 2>/dev/null || true)
+
+  if [[ -z "${cached_etag}" ]]; then
+    # Corrupt, truncated, or invalid cache entry.
+    # Invalidate corrupt file and proceed to fresh fetch.
+    rm -f "${cache_file}" 2>/dev/null || true
+    return 0
+  fi
+
+  # Perform conditional HTTP validation using HEAD request with If-None-Match header
+  local head_output="${tmp_dir}/head_headers.txt"
+  if curl -s --connect-timeout 3 --max-time 10 -I --header "If-None-Match: ${cached_etag}" "${target_url}" > "${head_output}" 2>/dev/null; then
+    if grep -qiE '^HTTP/[0-9.]+ 304|304 Not Modified' "${head_output}"; then
+      # HTTP 304 Not Modified: Cache hit!
+      if python3 -c '
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as f:
+        d = json.load(f)
+    if isinstance(d, dict):
+        body = d.get("body")
+        if isinstance(body, str):
+            sys.stdout.write(body)
+            sys.exit(0)
+except Exception:
+    pass
+sys.exit(1)
+' "${cache_file}" 2>/dev/null; then
         exit 2
       fi
     fi
   fi
-fi
+
+  return 0
+}
+
+cache_lookup "${CACHE_FILE}" "${TARGET_URL}" "${TMP_DIR}"
 
 # 4. Cache Miss or Resource Modified (Fetch fresh content and update cache)
 FETCH_HEADERS="${TMP_DIR}/fetch_headers.txt"

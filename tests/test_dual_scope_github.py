@@ -31,6 +31,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.internal.adaptive_gate import (
+    is_qualified_workspace,
     resolve_target_repo,
     run_adaptive_gate,
 )
@@ -94,12 +95,16 @@ class TestDualScopeGitHubCompatibility(unittest.TestCase):
 
         return target_dir
 
-    def _create_failing_project(self, project_dir: Path, tier: int = 1) -> Path:
+    def _create_failing_project(self, project_dir: Path, tier: int = 1, qualified: bool = True) -> Path:
         """
         Create a consumer project workspace outside plugin install roots
         configured with a failing verification suite for the specified tier.
+        When qualified is True (default), equips project with Marker 3 (CONSTRAINTS.md)
+        unless tier == 2 which already supplies Marker 3 (.agents/matt-gate.json).
         """
         project_dir.mkdir(parents=True, exist_ok=True)
+        if qualified and tier != 2:
+            (project_dir / "CONSTRAINTS.md").write_text("# Project Constraints\n", encoding="utf-8")
 
         if tier == 1:
             scripts_dir = project_dir / "scripts"
@@ -433,6 +438,7 @@ class TestDualScopeGitHubCompatibility(unittest.TestCase):
 
             passing_proj = temp_root / "passing-proj"
             passing_proj.mkdir(parents=True, exist_ok=True)
+            (passing_proj / "CONSTRAINTS.md").write_text("# Project Constraints\n", encoding="utf-8")
             passing_scripts = passing_proj / "scripts"
             passing_scripts.mkdir(parents=True, exist_ok=True)
             passing_build = passing_scripts / "verify-build.sh"
@@ -458,6 +464,287 @@ class TestDualScopeGitHubCompatibility(unittest.TestCase):
             self.assertEqual(target_b, passing_proj.resolve())
             res_b = run_adaptive_gate(None, json.dumps(payload_passing_first))
             self.assertEqual(res_b, {})
+
+    # =========================================================================
+    # Acceptance Scenario [DUAL-02]: Global Plugin Qualified Gating Contract
+    # =========================================================================
+
+    def test_global_plugin_qualified_gating_canonical_markers(self) -> None:
+        """
+        [DUAL-02] GIVEN agy-matt installed globally at ~/.gemini/config/plugins/agy-matt:
+        WHEN Antigravity triggers ./scripts/adaptive-gate.sh with terminationReason: NO_TOOL_CALL
+        and workspacePaths pointing to a workspace qualified via any of the 3 canonical markers:
+        - Marker 1: Source checkout (scripts/adaptive-gate.sh + plugin.json name: agy-matt)
+        - Marker 2: Workspace-scoped plugin (.agents/plugins/agy-matt/)
+        - Marker 3a: Declarative CONSTRAINTS.md
+        - Marker 3b: Declarative .agents/matt-gate.json
+        THEN run_adaptive_gate() and adaptive-gate.sh MUST gate the project and return decision: continue.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            temp_root = Path(tmpdir).resolve()
+            global_plugin = temp_root / ".gemini" / "config" / "plugins" / "agy-matt"
+            self._create_github_clone(global_plugin)
+            gate_sh = global_plugin / "scripts" / "adaptive-gate.sh"
+
+            # Marker 1: Source Repository Marker
+            marker1_src = temp_root / "qualified-source" / "agy-matt"
+            self._create_github_clone(marker1_src)
+            self._create_failing_project(marker1_src, tier=1, qualified=False)
+            payload_m1 = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(marker1_src)],
+            }
+            self.assertTrue(is_qualified_workspace(marker1_src))
+            self.assertEqual(resolve_target_repo(None, payload_m1), marker1_src.resolve())
+            res_m1 = run_adaptive_gate(None, json.dumps(payload_m1))
+            self.assertEqual(res_m1.get("decision"), "continue")
+            self.assertIn("tier 1 build failure", str(res_m1.get("reason", "")))
+
+            proc_m1 = subprocess.run(
+                [str(gate_sh)],
+                input=json.dumps(payload_m1),
+                cwd=str(global_plugin),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_m1.returncode, 0)
+            parsed_m1 = json.loads(proc_m1.stdout)
+            self.assertEqual(parsed_m1.get("decision"), "continue")
+
+            # Marker 2: Workspace-Scoped Plugin Marker
+            marker2_proj = temp_root / "qualified-ws-plugin"
+            marker2_proj.mkdir(parents=True, exist_ok=True)
+            marker2_plugin = marker2_proj / ".agents" / "plugins" / "agy-matt"
+            marker2_plugin.mkdir(parents=True, exist_ok=True)
+            self._create_failing_project(marker2_proj, tier=1, qualified=False)
+            payload_m2 = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(marker2_proj)],
+            }
+            self.assertTrue(is_qualified_workspace(marker2_proj))
+            self.assertEqual(resolve_target_repo(None, payload_m2), marker2_proj.resolve())
+            res_m2 = run_adaptive_gate(None, json.dumps(payload_m2))
+            self.assertEqual(res_m2.get("decision"), "continue")
+            self.assertIn("tier 1 build failure", str(res_m2.get("reason", "")))
+
+            proc_m2 = subprocess.run(
+                [str(gate_sh)],
+                input=json.dumps(payload_m2),
+                cwd=str(global_plugin),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_m2.returncode, 0)
+            parsed_m2 = json.loads(proc_m2.stdout)
+            self.assertEqual(parsed_m2.get("decision"), "continue")
+
+            # Marker 3a: Declarative CONSTRAINTS.md
+            marker3a_proj = temp_root / "qualified-constraints"
+            self._create_failing_project(marker3a_proj, tier=1, qualified=True)
+            payload_m3a = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(marker3a_proj)],
+            }
+            self.assertTrue(is_qualified_workspace(marker3a_proj))
+            self.assertEqual(resolve_target_repo(None, payload_m3a), marker3a_proj.resolve())
+            res_m3a = run_adaptive_gate(None, json.dumps(payload_m3a))
+            self.assertEqual(res_m3a.get("decision"), "continue")
+
+            proc_m3a = subprocess.run(
+                [str(gate_sh)],
+                input=json.dumps(payload_m3a),
+                cwd=str(global_plugin),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_m3a.returncode, 0)
+            parsed_m3a = json.loads(proc_m3a.stdout)
+            self.assertEqual(parsed_m3a.get("decision"), "continue")
+
+            # Marker 3b: Declarative .agents/matt-gate.json
+            marker3b_proj = temp_root / "qualified-matt-gate"
+            self._create_failing_project(marker3b_proj, tier=2, qualified=False)
+            payload_m3b = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(marker3b_proj)],
+            }
+            self.assertTrue(is_qualified_workspace(marker3b_proj))
+            self.assertEqual(resolve_target_repo(None, payload_m3b), marker3b_proj.resolve())
+            res_m3b = run_adaptive_gate(None, json.dumps(payload_m3b))
+            self.assertEqual(res_m3b.get("decision"), "continue")
+            self.assertIn("tier 2 gate failure", str(res_m3b.get("reason", "")))
+
+            proc_m3b = subprocess.run(
+                [str(gate_sh)],
+                input=json.dumps(payload_m3b),
+                cwd=str(global_plugin),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_m3b.returncode, 0)
+            parsed_m3b = json.loads(proc_m3b.stdout)
+            self.assertEqual(parsed_m3b.get("decision"), "continue")
+
+    def test_global_plugin_qualified_gating_unqualified_foreign_projects_disarm(self) -> None:
+        """
+        [DUAL-02] GIVEN agy-matt installed globally at ~/.gemini/config/plugins/agy-matt:
+        WHEN Antigravity triggers ./scripts/adaptive-gate.sh with terminationReason: NO_TOOL_CALL
+        and workspacePaths pointing to an unqualified foreign project (lacking all 3 canonical markers)
+        even when containing failing scripts or tests:
+        THEN run_adaptive_gate() MUST disarm immediately to {} with exit code 0
+        AND project verification commands MUST NOT be evaluated.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            temp_root = Path(tmpdir).resolve()
+            global_plugin = temp_root / ".gemini" / "config" / "plugins" / "agy-matt"
+            self._create_github_clone(global_plugin)
+            gate_sh = global_plugin / "scripts" / "adaptive-gate.sh"
+
+            # Foreign project with failing Tier 1 verify-build.sh and execution sentinel
+            foreign_t1 = temp_root / "foreign-tier1"
+            foreign_t1.mkdir(parents=True, exist_ok=True)
+            sentinel_t1 = foreign_t1 / "sentinel_t1_executed.txt"
+            scripts_dir = foreign_t1 / "scripts"
+            scripts_dir.mkdir(parents=True, exist_ok=True)
+            verify_build = scripts_dir / "verify-build.sh"
+            verify_build.write_text(
+                f"#!/bin/sh\necho 'RAN' > '{sentinel_t1}'\nexit 1\n",
+                encoding="utf-8",
+            )
+            verify_build.chmod(verify_build.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+            payload_t1 = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(foreign_t1)],
+            }
+
+            self.assertFalse(is_qualified_workspace(foreign_t1))
+            self.assertIsNone(resolve_target_repo(None, payload_t1))
+            res_t1 = run_adaptive_gate(None, json.dumps(payload_t1))
+            self.assertEqual(res_t1, {}, "Unqualified foreign project must disarm to {}")
+            self.assertFalse(sentinel_t1.exists(), "Verification command must NOT be executed on unqualified project")
+
+            proc_t1 = subprocess.run(
+                [str(gate_sh)],
+                input=json.dumps(payload_t1),
+                cwd=str(global_plugin),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_t1.returncode, 0, "adaptive-gate.sh must exit 0 on foreign project")
+            self.assertEqual(proc_t1.stdout.strip(), "{}", "adaptive-gate.sh stdout must be {}")
+            self.assertFalse(sentinel_t1.exists(), "Subprocess must NOT execute verification command on unqualified project")
+
+            # Foreign project with failing Tier 3 Python test suite and execution sentinel
+            foreign_t3 = temp_root / "foreign-tier3"
+            foreign_t3.mkdir(parents=True, exist_ok=True)
+            sentinel_t3 = foreign_t3 / "sentinel_t3_executed.txt"
+            tests_dir = foreign_t3 / "tests"
+            tests_dir.mkdir(parents=True, exist_ok=True)
+            test_file = tests_dir / "test_failing.py"
+            test_file.write_text(
+                "import unittest\nfrom pathlib import Path\n"
+                "class FailingForeignTest(unittest.TestCase):\n"
+                f"    def test_fail(self):\n"
+                f"        Path('{sentinel_t3}').write_text('RAN', encoding='utf-8')\n"
+                "        self.fail('foreign test fail')\n",
+                encoding="utf-8",
+            )
+
+            payload_t3 = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(foreign_t3)],
+            }
+
+            self.assertFalse(is_qualified_workspace(foreign_t3))
+            self.assertIsNone(resolve_target_repo(None, payload_t3))
+            res_t3 = run_adaptive_gate(None, json.dumps(payload_t3))
+            self.assertEqual(res_t3, {})
+            self.assertFalse(sentinel_t3.exists())
+
+            proc_t3 = subprocess.run(
+                [str(gate_sh)],
+                input=json.dumps(payload_t3),
+                cwd=str(global_plugin),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_t3.returncode, 0)
+            self.assertEqual(proc_t3.stdout.strip(), "{}")
+            self.assertFalse(sentinel_t3.exists())
+
+    def test_global_plugin_qualified_gating_concurrent_dual_installations(self) -> None:
+        """
+        [DUAL-02] Concurrently installed global and workspace-scoped plugins gate qualified
+        workspaces and disarm immediately on unqualified foreign projects.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            temp_root = Path(tmpdir).resolve()
+            global_plugin = temp_root / ".gemini" / "config" / "plugins" / "agy-matt"
+            self._create_github_clone(global_plugin)
+
+            # Qualified consumer project (Marker 2 + failing Tier 1 check)
+            qualified_proj = temp_root / "monorepo-qualified"
+            self._create_failing_project(qualified_proj, tier=1, qualified=False)
+            ws_plugin = qualified_proj / ".agents" / "plugins" / "agy-matt"
+            self._create_github_clone(ws_plugin)
+
+            # Unqualified foreign project (failing Tier 1 check, no markers)
+            foreign_proj = temp_root / "foreign-unqualified"
+            self._create_failing_project(foreign_proj, tier=1, qualified=False)
+
+            payload_qual = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(qualified_proj)],
+            }
+            payload_foreign = {
+                "terminationReason": "NO_TOOL_CALL",
+                "workspacePaths": [str(foreign_proj)],
+            }
+
+            # 1. Global plugin gates qualified project, disarms unqualified project
+            proc_g_qual = subprocess.run(
+                [str(global_plugin / "scripts" / "adaptive-gate.sh")],
+                input=json.dumps(payload_qual),
+                cwd=str(global_plugin),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_g_qual.returncode, 0)
+            data_g_qual = json.loads(proc_g_qual.stdout)
+            self.assertEqual(data_g_qual.get("decision"), "continue")
+
+            proc_g_foreign = subprocess.run(
+                [str(global_plugin / "scripts" / "adaptive-gate.sh")],
+                input=json.dumps(payload_foreign),
+                cwd=str(global_plugin),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_g_foreign.returncode, 0)
+            self.assertEqual(proc_g_foreign.stdout.strip(), "{}")
+
+            # 2. Workspace-scoped plugin gates qualified project, disarms unqualified project
+            proc_ws_qual = subprocess.run(
+                [str(ws_plugin / "scripts" / "adaptive-gate.sh")],
+                input=json.dumps(payload_qual),
+                cwd=str(ws_plugin),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_ws_qual.returncode, 0)
+            data_ws_qual = json.loads(proc_ws_qual.stdout)
+            self.assertEqual(data_ws_qual.get("decision"), "continue")
+
+            proc_ws_foreign = subprocess.run(
+                [str(ws_plugin / "scripts" / "adaptive-gate.sh")],
+                input=json.dumps(payload_foreign),
+                cwd=str(ws_plugin),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_ws_foreign.returncode, 0)
+            self.assertEqual(proc_ws_foreign.stdout.strip(), "{}")
 
 
 class TestDualScopeCoexistenceAndBoundaries(unittest.TestCase):

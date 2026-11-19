@@ -1151,6 +1151,33 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
   - Added `--global` and `--update-projects <DIR>` to `scripts/install.sh` so public users and agents can update global and all workspace `.agents/plugins/agy-matt` installations directly from GitHub in one command.
   - Codified **Operational Invariant #6 (Mandatory GitHub-First Release & Multi-Project Sync Protocol)** in `AGENTS.md`.
 
+---
+
+## Track 61: Spec Delta: Workspace Boundary Guards for Lifecycle Hooks (PR Published)
+
+- **Living Spec**: [`.scratch/workspace-boundary-guards/spec.md`](./.scratch/workspace-boundary-guards/spec.md)
+- **Task Graph**: [`.scratch/workspace-boundary-guards/task-graph.md`](./.scratch/workspace-boundary-guards/task-graph.md) (10/10 Tickets Resolved, Phase 5 & 6 Passed, PR Published)
+- **Feature Branch**: `feat/workspace-boundary-guards`
+- **Pull Request**: [#59](https://github.com/satriyabajuhitam/agy-matt/pull/59)
+
+### Implementation Progress (10 / 10 Tickets Resolved — 100% Complete 🎉)
+- [x] [**`01-hooks-shell-precheck.md`**](./.scratch/workspace-boundary-guards/issues/01-hooks-shell-precheck.md) *(Resolved in `bbd143d`)*: Hooks Manifest Shell Pre-Check Wrapper (`[HOOK-SHELL-01]`, `[HOOK-EXEC-01]`).
+- [x] [**`02-hooks-error-passthrough.md`**](./.scratch/workspace-boundary-guards/issues/02-hooks-error-passthrough.md) *(Resolved in `1201fa0`)*: Hooks Shell Pre-Check Error Passthrough & Fallback Safety (`[HOOK-EXITCODE-01]`, `[ERR-HOOK-NONEXEC-01]`).
+- [x] [**`03-hooks-timeout-and-whitespace.md`**](./.scratch/workspace-boundary-guards/issues/03-hooks-timeout-and-whitespace.md) *(Resolved in `fab121d`)*: Hooks Timeout Contracts & Whitespace Path Resilience (`[EDGE-HOOK-TIMEOUT-01]`, `[EDGE-HOOK-WHITESPACE-01]`).
+- [x] [**`04-gate-workspace-qualification.md`**](./.scratch/workspace-boundary-guards/issues/04-gate-workspace-qualification.md) *(Resolved in `9d60cdc`)*: Adaptive Gate 3-Marker Workspace Qualification Heuristic (`[GATE-QUAL-01]`, `[GATE-UNQUAL-01]`).
+- [x] [**`05-gate-marker-error-and-foreign-plugin.md`**](./.scratch/workspace-boundary-guards/issues/05-gate-marker-error-and-foreign-plugin.md) *(Resolved in `37ef207`)*: Corrupted Marker Fault Tolerance & Foreign Plugin Filtering (`[ERR-GATE-MARKER-01]`, `[EDGE-GATE-FOREIGN-01]`).
+- [x] [**`06-gate-root-override-and-symlinks.md`**](./.scratch/workspace-boundary-guards/issues/06-gate-root-override-and-symlinks.md) *(Resolved in `29ecf4b`)*: Explicit Root Override & Canonical Symlink Resolution (`[EDGE-GATE-ROOT-OVERRIDE-01]`, `[EDGE-GATE-SYMLINK-01]`).
+- [x] [**`07-gate-dual-scope-github-contract.md`**](./.scratch/workspace-boundary-guards/issues/07-gate-dual-scope-github-contract.md) *(Resolved in `93bfed8`)*: Dual-Scope GitHub Global Installation Gating Contract Alignment (`[GATE-DUAL-SCOPE-01]`, `[GATE-GLOBAL-CONTRACT-01]`).
+- [x] [**`08-cache-non-polluting-isolation.md`**](./.scratch/workspace-boundary-guards/issues/08-cache-non-polluting-isolation.md) *(Resolved in `e7fd3d4`)*: Research Cache Non-Polluting Workspace Isolation (`[CACHE-QUAL-01]`, `[CACHE-UNQUAL-01]`).
+- [x] [**`09-cache-readonly-fs-and-malformed-input.md`**](./.scratch/workspace-boundary-guards/issues/09-cache-readonly-fs-and-malformed-input.md) *(Resolved in `aa9e1f8`)*: Research Cache Read-Only Filesystem & Malformed Input Handling (`[ERR-CACHE-READONLY-01]`, `[ERR-CACHE-MALFORMED-01]`).
+- [x] [**`10-cache-existing-scratch-and-corrupt-entry.md`**](./.scratch/workspace-boundary-guards/issues/10-cache-existing-scratch-and-corrupt-entry.md) *(Resolved in `738443a`)*: Research Cache Pre-Existing Scratch Qualification & Corrupt Cache Recovery (`[EDGE-CACHE-EXISTING-SCRATCH-01]`, `[ERR-CACHE-CORRUPT-ENTRY-01]`).
+
+### Delivery & Verification Pipeline
+- [x] **Phase 5: Two-Axis Code Review (`/code-review`)**: PASS (`.scratch/workspace-boundary-guards/code-review.md`).
+- [x] **Phase 6: Semantic Security Audit (`/security-audit`)**: PASS — 0 Critical, 0 High findings (`.scratch/workspace-boundary-guards/security-audit.md`).
+- [x] **Phase 7: Pull Request & Spec Reconciliation (`/pr`)**: Published ([#59](https://github.com/satriyabajuhitam/agy-matt/pull/59), living spec reconciled in `d4c92b9`).
+
+
 
 
 

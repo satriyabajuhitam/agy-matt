@@ -170,6 +170,101 @@ def is_installed_plugin_dir(path: Path) -> bool:
     return False
 
 
+def _normalize_path(target: Optional[Union[Path, str]]) -> Optional[Path]:
+    """
+    Safely expand user and resolve a Path or string candidate into a canonical Path.
+    Returns None if target is None, empty/whitespace, invalid type, or fails resolution.
+    """
+    if target is None:
+        return None
+    try:
+        if isinstance(target, str):
+            cleaned = target.strip()
+            if not cleaned:
+                return None
+            return Path(os.path.expanduser(cleaned)).resolve()
+        elif isinstance(target, Path):
+            cleaned_str = str(target).strip()
+            if not cleaned_str:
+                return None
+            return Path(os.path.expanduser(cleaned_str)).resolve()
+        return None
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def is_qualified_workspace(candidate: Optional[Union[Path, str]]) -> bool:
+    """
+    Validate whether a candidate directory is a qualified agy-matt workspace
+    using the 3 Canonical Workspace Markers:
+    1. Source Repository Marker: contains scripts/adaptive-gate.sh and plugin.json declaring "name": "agy-matt".
+    2. Workspace-Scoped Plugin Marker: contains .agents/plugins/agy-matt/ directory.
+    3. Declarative Quality Configuration Marker: contains CONSTRAINTS.md or .agents/matt-gate.json.
+
+    All filesystem operations and JSON parsing are caught safely so corrupt markers or unreadable
+    directories fail safe (return False) without raising uncaught exceptions ([ERR-GATE-UNQUAL-BOUNDARY-01]).
+    Candidate paths with trailing slashes or pointing through symbolic links are canonicalized
+    via .resolve() prior to marker evaluation ([EDGE-GATE-SYMLINK-TRAILING-01]).
+    """
+    root = _normalize_path(candidate)
+    if root is None:
+        return False
+
+    try:
+        if not root.is_dir():
+            return False
+        if not os.access(root, os.R_OK | os.X_OK):
+            return False
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        return False
+
+    # Marker 1: Source Repository Marker
+    # Must contain scripts/adaptive-gate.sh and plugin.json declaring "name": "agy-matt"
+    try:
+        gate_script = root / "scripts" / "adaptive-gate.sh"
+        plugin_file = root / "plugin.json"
+        if gate_script.is_file() and plugin_file.is_file() and os.access(plugin_file, os.R_OK):
+            with open(plugin_file, "r", encoding="utf-8") as f:
+                plugin_data = json.load(f)
+            if isinstance(plugin_data, dict) and plugin_data.get("name") == "agy-matt":
+                return True
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError, ValueError, AttributeError):
+        pass
+
+    # Marker 2: Workspace-Scoped Plugin Marker
+    # Must contain .agents/plugins/agy-matt/ directory
+    try:
+        ws_plugin_dir = root / ".agents" / "plugins" / "agy-matt"
+        if ws_plugin_dir.is_dir() and os.access(ws_plugin_dir, os.R_OK | os.X_OK):
+            return True
+    except (OSError, ValueError, AttributeError):
+        pass
+
+    # Marker 3: Declarative Quality Configuration Marker
+    # 3a: CONSTRAINTS.md
+    try:
+        constraints_file = root / "CONSTRAINTS.md"
+        if constraints_file.is_file() and os.access(constraints_file, os.R_OK):
+            with open(constraints_file, "r", encoding="utf-8") as f:
+                f.read(1)
+            return True
+    except (OSError, UnicodeDecodeError, ValueError, AttributeError):
+        pass
+
+    # 3b: .agents/matt-gate.json
+    try:
+        matt_gate_file = root / ".agents" / "matt-gate.json"
+        if matt_gate_file.is_file() and os.access(matt_gate_file, os.R_OK):
+            with open(matt_gate_file, "r", encoding="utf-8") as f:
+                gate_data = json.load(f)
+            if isinstance(gate_data, dict):
+                return True
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError, ValueError, AttributeError):
+        pass
+
+    return False
+
+
 def resolve_target_repo(repo_dir: Optional[Union[Path, str]], payload: Dict[str, Any]) -> Optional[Path]:
     """
     Resolve the authoritative target repository directory.
@@ -184,9 +279,28 @@ def resolve_target_repo(repo_dir: Optional[Union[Path, str]], payload: Dict[str,
     points to an installed plugin directory (under */.gemini/config/plugins/* or */.agents/plugins/*
     matched by contiguous path segments, or matching REPO_ROOT when REPO_ROOT resides in a plugin install root),
     return None immediately to disarm without running verification against the plugin bundle.
+
+    Workspace Qualification Guard (Ticket 04 / [GATE-QUAL-01], [GATE-UNQUAL-01]):
+    When repo_dir is None, candidate workspace resolved from workspacePaths[0] must satisfy
+    at least one of the 3 Canonical Workspace Markers via is_qualified_workspace(). If unqualified,
+    return None immediately to disarm without running verification checks against foreign projects.
+
+    Explicit Root Override & Symlink Normalization Guard (Ticket 06 / [EDGE-GATE-QUAL-OVERRIDE-01], [EDGE-GATE-SYMLINK-TRAILING-01]):
+    When repo_dir is explicitly provided (and non-empty), resolve_target_repo() respects the explicit
+    repo_dir parameter and bypasses the 3-marker qualification check and plugin self-target guard,
+    canonicalizing and normalizing the target via .resolve(). When evaluating candidate paths from
+    workspacePaths[0], trailing slashes and symbolic links are normalized and canonicalized via .resolve()
+    prior to marker inspection, qualifying or disarming deterministically.
+
+    Dual-Scope GitHub Global Installation Gating Contract (Ticket 07 / [DUAL-02]):
+    When agy-matt is installed globally at ~/.gemini/config/plugins/agy-matt, workspace-scoped
+    at <project>/.agents/plugins/agy-matt, or concurrently in both locations, resolve_target_repo()
+    resolves and gates <project> if and only if <project> satisfies at least one of the 3 Canonical
+    Workspace Markers. Unqualified foreign projects resolve to None, causing run_adaptive_gate()
+    to disarm immediately to {} with exit code 0 without evaluating project verification commands.
     """
     if repo_dir is not None:
-        return Path(repo_dir).resolve()
+        return _normalize_path(repo_dir)
 
     workspace_paths = payload.get("workspacePaths")
     if not isinstance(workspace_paths, list) or not workspace_paths:
@@ -220,8 +334,12 @@ def resolve_target_repo(repo_dir: Optional[Union[Path, str]], payload: Dict[str,
         if is_installed_plugin_dir(REPO_ROOT) and (candidate == REPO_ROOT or resolved == REPO_ROOT):
             return None
 
+        # Workspace Qualification Guard [GATE-QUAL-01] / [GATE-UNQUAL-01]
+        if not is_qualified_workspace(resolved):
+            return None
+
         return resolved
-    except (OSError, ValueError, TypeError):
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
         return None
 
 
@@ -1165,6 +1283,13 @@ def run_adaptive_gate(
     Returns dictionary payload conforming to Stop hook schema:
     - {} on pass or bypass
     - {"decision": "continue", "reason": "..."} on failure or timeout
+
+    Dual-Scope GitHub & Qualification Gating Contract (Ticket 07 / [DUAL-02], [GATE-QUAL-01], [GATE-UNQUAL-01]):
+    When agy-matt is installed globally at ~/.gemini/config/plugins/agy-matt, workspace-scoped
+    at <project>/.agents/plugins/agy-matt, or concurrently in both locations, run_adaptive_gate()
+    gates <project> if and only if <project> is qualified via the 3 canonical markers (source checkout,
+    .agents/plugins/agy-matt/, or declarative CONSTRAINTS.md / .agents/matt-gate.json). Unqualified
+    foreign projects disarm immediately to {} with exit code 0 without evaluating project verification commands.
     """
     payload = parse_hook_input(stdin_text)
     if should_bypass(payload):
