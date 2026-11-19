@@ -715,7 +715,7 @@ The Adaptive Quality Gate (`scripts/internal/adaptive_gate.py`, via `resolve_tar
 - AND existing template placeholder exemptions (`*-template.md`, `templates/`, `resources/` with `./issues/`, `issues/`, `<slug>`, `<feature-slug>`) MUST remain 100% preserved
 
 ### Requirement: Dual-Scope GitHub Installation Compatibility
-The `agy-matt` distribution, integrity validation, and Stop lifecycle gate subsystems (`scripts/internal/adaptive_gate.py`, `scripts/internal/verify_integrity.py`, `install.sh`, `scripts/install.sh`, and `scripts/enable-in-project.sh`) MUST uphold **Dual-Scope GitHub Compatibility** so both global GitHub installations (`~/.gemini/config/plugins/agy-matt`, via direct `git clone` or `./install.sh --global` in symlink or copy mode) and workspace-scoped installations (`.agents/plugins/agy-matt`, via `./install.sh --project`, `./scripts/install.sh`, or `./scripts/enable-in-project.sh`) coexist and execute cleanly with zero false-positive no-project Stop blocks and 100% fresh-clone integrity compliance, while preserving Tier 1–4 Adaptive Quality Gate enforcement on real open project workspaces.
+The `agy-matt` distribution, integrity validation, and Stop lifecycle gate subsystems (`scripts/internal/adaptive_gate.py`, `scripts/internal/verify_integrity.py`, `install.sh`, `scripts/install.sh`, and `scripts/enable-in-project.sh`) MUST uphold **Dual-Scope GitHub Compatibility** so both global GitHub installations (`~/.gemini/config/plugins/agy-matt`, via direct `git clone` or `./install.sh --global` in symlink or copy mode) and workspace-scoped installations (`.agents/plugins/agy-matt`, via `./install.sh --project`, `./scripts/install.sh`, or `./scripts/enable-in-project.sh`) coexist and execute cleanly with zero false-positive no-project Stop blocks and 100% fresh-clone integrity compliance. When `agy-matt` is installed globally at `~/.gemini/config/plugins/agy-matt`, it SHALL enforce the Adaptive Quality Gate on an open project workspace if and only if that project workspace is qualified as an `agy-matt` project via the 3 canonical markers; unqualified foreign projects MUST disarm immediately to `{}` with exit code `0` without evaluating project verification commands.
 
 #### Scenario: [DUAL-01] Global GitHub clone installation passes integrity verification and bypasses unrelated no-project Stop hooks
 - GIVEN `agy-matt` freshly cloned from GitHub into `~/.gemini/config/plugins/agy-matt` with no `.scratch/`, `.worktrees/`, or `.agents/` directory present on disk
@@ -723,10 +723,11 @@ The `agy-matt` distribution, integrity validation, and Stop lifecycle gate subsy
 - THEN `./scripts/verify-plugin-integrity.sh` MUST pass with exit code `0` and zero `BROKEN_INTERNAL_LINK` errors
 - AND `./scripts/adaptive-gate.sh` MUST return `{}` with exit code `0` without blocking the no-project session
 
-#### Scenario: [DUAL-02] Global and workspace-scoped plugin installations gate active project workspaces normally
+#### Scenario: [DUAL-02] Global plugin installation gates active workspaces only when qualified as agy-matt projects
 - GIVEN `agy-matt` installed globally at `~/.gemini/config/plugins/agy-matt`, workspace-scoped at `<project>/.agents/plugins/agy-matt`, or concurrently in both locations
-- WHEN Antigravity triggers `./scripts/adaptive-gate.sh` with `"terminationReason": "NO_TOOL_CALL"` and `"workspacePaths": ["<project>"]` where `<project>` is outside plugin install roots and has a failing Tier 1–3 verification check
-- THEN `run_adaptive_gate()` MUST resolve `<project>` from `workspacePaths[0]` and return `{"decision": "continue", "reason": ...}` normally (unless `AGY_MATT_SKIP_GATE=1` is active)
+- WHEN Antigravity triggers `./scripts/adaptive-gate.sh` with `"terminationReason": "NO_TOOL_CALL"` and `"workspacePaths": ["<project>"]`
+- THEN `run_adaptive_gate()` MUST gate `<project>` if and only if `<project>` is qualified via the 3 canonical markers (source checkout, `.agents/plugins/agy-matt/`, or declarative `CONSTRAINTS.md` / `.agents/matt-gate.json`)
+- AND unqualified foreign projects MUST disarm immediately to `{}` with exit code `0` without evaluating project verification commands
 
 #### Scenario: [ERR-DUAL-01] Corrupt, missing, or dangling-symlink workspacePaths under global plugin installation fails safe without self-gating
 - GIVEN `agy-matt` installed globally at `~/.gemini/config/plugins/agy-matt` (via `git clone` or `./install.sh --global --copy`) and invoked via `./scripts/adaptive-gate.sh`
@@ -739,3 +740,129 @@ The `agy-matt` distribution, integrity validation, and Stop lifecycle gate subsy
 - WHEN Antigravity triggers `./scripts/adaptive-gate.sh` with `workspacePaths: ["/path/to/src/agy-matt"]` or `["<project>"]` versus `workspacePaths: ["~/.gemini/config/plugins/agy-matt"]`, `["<project>/.agents/plugins/agy-matt"]`, or `[]`
 - THEN opening the source checkout `/path/to/src/agy-matt` or consumer `<project>` directly MUST execute Tier 1–4 normally
 - AND opening `~/.gemini/config/plugins/agy-matt`, `<project>/.agents/plugins/agy-matt`, or a no-project session (`[]`) MUST disarm to `{}`
+
+### Requirement: Workspace Boundary Guard and Shell Pre-Check in Lifecycle Hooks
+The `hooks.json` lifecycle hook configuration MUST wrap command invocations in POSIX shell pre-checks:
+- `matt-quality-gate`: `bash -c '[ -f "./scripts/adaptive-gate.sh" ] && exec ./scripts/adaptive-gate.sh || exit 0'`
+- `matt-research-cache`: `bash -c '[ -f "./hooks/research-cache.sh" ] && exec ./hooks/research-cache.sh || exit 0'`
+
+When executed in an environment where `PWD` is set to a foreign project workspace lacking these relative scripts, the shell wrapper MUST exit with code `0` immediately in under 5 milliseconds without emitting shell error messages or blocking Antigravity lifecycle events. When the target script exists on disk, the shell wrapper MUST `exec` the target script, preserving process replacement, stdin streaming, exit code semantics, and timeout contracts (`60` seconds for `matt-quality-gate` and `30` seconds for `matt-research-cache`).
+
+#### Scenario: [HOOK-PRECHECK-01] Missing local script in foreign workspace PWD exits 0 immediately without error
+- GIVEN an active session in a foreign project workspace where `./scripts/adaptive-gate.sh` and `./hooks/research-cache.sh` do not exist in the working directory (`PWD`)
+- WHEN Antigravity lifecycle triggers `matt-quality-gate` (`Stop`) or `matt-research-cache` (`PreToolUse`)
+- THEN the shell pre-check command wrapper MUST evaluate `[ -f ... ]` to false and exit with code `0` in under 5 milliseconds
+- AND zero shell errors (`127: command not found` or `No such file or directory`) MUST be raised to the agent or Antigravity runtime
+
+#### Scenario: [HOOK-PRECHECK-02] Existing local script executes normally and inherits stdin payload
+- GIVEN an `agy-matt` authoring repository or workspace where `./scripts/adaptive-gate.sh` or `./hooks/research-cache.sh` exists in `PWD`
+- WHEN Antigravity triggers `matt-quality-gate` with a JSON payload on `stdin` or `matt-research-cache` with a tool-call payload
+- THEN the shell pre-check command wrapper MUST evaluate `[ -f ... ]` to true and execute the script via `exec`
+- AND the underlying script MUST inherit the original `stdin` stream, environment variables, and argument list intact
+
+#### Scenario: [ERR-HOOK-MALFORMED-01] Syntax errors or non-zero script failures pass through or fail safe
+- GIVEN an environment where the target script exists in `PWD` but encounters an execution error or exits with a non-zero exit code
+- WHEN the shell pre-check executes `exec ./scripts/adaptive-gate.sh` or `exec ./hooks/research-cache.sh`
+- THEN the `exec` call MUST transparently replace the subshell and propagate the script's actual exit code and stdout/stderr streams to the caller
+- AND the shell wrapper itself MUST NOT mask legitimate script failures or alter exit codes when the script is physically executed
+
+#### Scenario: [EDGE-HOOK-TIMEOUT-01] 60s and 30s timeout contracts preserved in hooks.json
+- GIVEN the lifecycle hook manifest `hooks.json` configured with shell pre-check wrappers
+- WHEN inspecting the timeout attributes for `matt-quality-gate` and `matt-research-cache`
+- THEN `matt-quality-gate` MUST declare a `timeout` of `60` seconds
+- AND `matt-research-cache` MUST declare a `timeout` of `30` seconds
+
+#### Scenario: [ERR-HOOK-NONEXEC-01] Non-executable script file in PWD fails safe with exit 0
+- GIVEN an active session where `./scripts/adaptive-gate.sh` or `./hooks/research-cache.sh` exists on disk as a regular file but lacks executable permissions (`chmod -x` / `0644`)
+- WHEN Antigravity triggers `matt-quality-gate` or `matt-research-cache`
+- THEN the `exec` command failure MUST be caught by the `|| exit 0` shell fallback
+- AND the subshell wrapper MUST exit with code `0` without throwing uncaught shell exceptions to Antigravity
+
+#### Scenario: [EDGE-HOOK-WHITESPACE-01] Working directory with spaces, special characters, or symlinks evaluates safely
+- GIVEN a foreign or qualified workspace whose working directory path (`PWD`) contains spaces, special characters, or symlinks
+- WHEN Antigravity invokes the `hooks.json` shell pre-check wrapper in `PWD`
+- THEN the test expression `[ -f "./scripts/adaptive-gate.sh" ]` MUST evaluate cleanly without shell quoting or word-splitting errors
+- AND the subshell MUST proceed to `exec` the script or exit `0` cleanly
+
+### Requirement: Workspace Qualification Heuristic in Adaptive Quality Gate
+The Adaptive Quality Gate engine (`scripts/internal/adaptive_gate.py`, via `resolve_target_repo()`, `is_qualified_workspace()`, `run_adaptive_gate()`, and `check_unsignaled_ticket_commits()`) MUST validate any candidate target workspace against the **3 Canonical Workspace Markers**:
+1. **Source Repository Marker**: The candidate workspace contains `scripts/adaptive-gate.sh` and a `plugin.json` declaring `"name": "agy-matt"`.
+2. **Workspace-Scoped Plugin Marker**: The candidate workspace contains the `.agents/plugins/agy-matt/` directory.
+3. **Declarative Quality Configuration Marker**: The candidate workspace contains `CONSTRAINTS.md` or `.agents/matt-gate.json`.
+
+When `resolve_target_repo(repo_dir=None, payload=...)` processes an Antigravity hook payload, if the resolved candidate path from `workspacePaths[0]` does not satisfy at least one of these 3 canonical markers, `resolve_target_repo()` MUST return `None`. In response, `run_adaptive_gate()` and `check_unsignaled_ticket_commits()` MUST disarm immediately, output `{}` to `stdout`, and exit with code `0`, ensuring unrelated foreign projects are never subjected to test runs, typecheck evaluations, or gate-blocking stops. Explicit `--root <path>` CLI invocations (`repo_dir is not None`) MUST bypass the qualification heuristic to allow manual diagnostics and operator overrides.
+
+#### Scenario: [GATE-QUAL-01] Qualified source checkout, workspace plugin, or declarative constraints execute Tier 1-4 normally
+- GIVEN a candidate workspace that satisfies at least one qualification marker: an `agy-matt` source checkout (with `scripts/adaptive-gate.sh` and `plugin.json`), a project containing `.agents/plugins/agy-matt/`, or a project containing `CONSTRAINTS.md` or `.agents/matt-gate.json`
+- WHEN `run_adaptive_gate()` is triggered with `workspacePaths` pointing to the qualified workspace
+- THEN `resolve_target_repo()` MUST return the resolved `Path` of the workspace
+- AND `run_adaptive_gate()` MUST proceed to evaluate Tier 1–4 quality checks normally
+
+#### Scenario: [GATE-UNQUAL-01] Unqualified foreign project workspace disarms to empty JSON object and exits 0
+- GIVEN a foreign project workspace lacking all 3 markers (no `plugin.json` declaring `agy-matt`, no `.agents/plugins/agy-matt/`, no `CONSTRAINTS.md`, and no `.agents/matt-gate.json`), containing failing tests or typecheck errors
+- WHEN Antigravity triggers `scripts/adaptive-gate.sh` with `"terminationReason": "NO_TOOL_CALL"` and `workspacePaths` pointing to the foreign project
+- THEN `resolve_target_repo()` MUST determine the workspace is unqualified and return `None`
+- AND `run_adaptive_gate()` MUST immediately disarm, return `{}` on stdout, and exit with code `0` without running any verification suites or blocking session termination
+
+#### Scenario: [ERR-GATE-UNQUAL-BOUNDARY-01] Corrupted marker file or unreadable directory in candidate workspace handled safely
+- GIVEN a candidate workspace containing a corrupted `plugin.json` (invalid JSON), an unreadable `CONSTRAINTS.md` (`chmod 000`), or permission-denied directory traversal
+- WHEN `is_qualified_workspace()` and `resolve_target_repo()` evaluate the directory
+- THEN filesystem and JSON parsing errors MUST be caught gracefully without raising uncaught exceptions
+- AND unreadable or malformed marker files MUST NOT qualify the workspace, causing the gate to fail safe and disarm to `{}`
+
+#### Scenario: [EDGE-GATE-QUAL-OVERRIDE-01] Explicit --root CLI override bypasses qualification heuristic for manual diagnosis
+- GIVEN an arbitrary directory or unqualified foreign workspace
+- WHEN an engineer or test suite explicitly invokes `scripts/adaptive-gate.sh --root <path>` (or `python3 scripts/internal/adaptive_gate.py --root <path>`)
+- THEN `resolve_target_repo()` MUST respect the explicit `repo_dir` parameter and bypass the 3-marker qualification check
+- AND the Adaptive Quality Gate MUST execute verification checks directly against the specified root directory
+
+#### Scenario: [ERR-GATE-FOREIGN-PLUGIN-01] Foreign plugin or non-agy-matt plugin.json is rejected by source marker check
+- GIVEN a candidate workspace containing `scripts/adaptive-gate.sh` but containing a `plugin.json` whose `"name"` field is not `"agy-matt"` (e.g. `"name": "third-party-plugin"`), or lacking `plugin.json` entirely
+- WHEN `is_qualified_workspace()` evaluates Marker 1 (Source Repository Marker)
+- THEN Marker 1 MUST evaluate to false
+- AND if Markers 2 and 3 are also absent, `resolve_target_repo()` MUST return `None` and disarm to `{}` with exit code `0`
+
+#### Scenario: [EDGE-GATE-SYMLINK-TRAILING-01] Candidate workspace path with trailing slashes or symlinked roots resolves and qualifies deterministically
+- GIVEN a candidate workspace directory specified via `workspacePaths[0]` with trailing slashes (e.g. `/path/to/project/`) or pointing through a symbolic link
+- WHEN `resolve_target_repo()` and `is_qualified_workspace()` evaluate the candidate path
+- THEN the path MUST be normalized and canonicalized via `.resolve()`
+- AND marker detection MUST inspect the canonical target directory to qualify or disarm the workspace deterministically
+
+### Requirement: Non-Polluting Cache Isolation in Research Cache Hook
+The web research cache hook (`hooks/research-cache.sh`) MUST enforce non-polluting cache isolation. Before executing `mkdir -p "${CACHE_DIR}"`, reading cache files, or writing HTTP response payloads to disk, the hook MUST verify that the target repository (`BASE_DIR="${REPO_ROOT:-$(pwd)}"`) is a qualified `agy-matt` workspace (satisfying at least one of the 3 canonical markers or containing an existing `.scratch/` directory). If the active workspace is an unqualified foreign project, the hook MUST immediately exit with code `0` without creating `.scratch/cache` or any filesystem artifacts. When the workspace is qualified, the hook MUST manage the cache directory normally, handling SHA-256 URL hashing, HTTP 304 conditional revalidation with ETag headers (returning exit code 2 on hit), and fresh HTTP 200 payload storage (exiting with code 0).
+
+#### Scenario: [CACHE-ISOL-01] Qualified agy-matt workspace creates cache directory and handles HTTP 304 revalidation
+- GIVEN a qualified `agy-matt` workspace (source repo, `.agents/plugins/agy-matt/`, `CONSTRAINTS.md`, or existing `.scratch/`)
+- WHEN `hooks/research-cache.sh` is invoked with a valid HTTP/HTTPS URL
+- THEN the hook MUST ensure `${BASE_DIR}/.scratch/cache` exists, compute the SHA-256 URL hash, and perform HTTP conditional revalidation
+- AND on HTTP 304 Not Modified, it MUST output cached content and exit with code `2`
+
+#### Scenario: [CACHE-NOPOLL-01] Unqualified foreign workspace exits 0 immediately without creating .scratch/cache
+- GIVEN an unqualified foreign repository where none of the canonical `agy-matt` markers or `.scratch/` directories exist
+- WHEN `hooks/research-cache.sh` is invoked with a tool-call payload for `read_url_content`
+- THEN the hook MUST evaluate workspace qualification and exit with code `0` immediately
+- AND no `.scratch/` or `.scratch/cache/` directory MUST be created on disk
+
+#### Scenario: [ERR-CACHE-IO-01] Read-only filesystem or permission-denied cache directory fails safe with exit 0
+- GIVEN a qualified workspace situated on a read-only filesystem or possessing a `.scratch/` directory with revoked write permissions (`chmod 555`)
+- WHEN `hooks/research-cache.sh` attempts cache directory creation or file writing
+- THEN any `mkdir` or write failures MUST fail safe without terminating with a fatal script error
+- AND the hook MUST exit with code `0`, allowing the web fetch tool to proceed without cache acceleration
+
+#### Scenario: [EDGE-CACHE-MALFORMED-INPUT-01] Malformed stdin JSON, non-HTTP URLs, or missing toolCall arguments exit 0 without cache creation
+- GIVEN an active session in a qualified or unqualified workspace where `hooks/research-cache.sh` receives empty input, non-JSON text, truncated JSON, toolCall missing `Url` arguments, or a non-HTTP protocol URI (such as `file:///etc/hosts` or `data:...`)
+- WHEN `hooks/research-cache.sh` processes the input
+- THEN the script MUST parse the input safely without throwing shell or Python exceptions
+- AND the hook MUST exit with code `0` immediately without creating cache directories or writing cache files
+
+#### Scenario: [EDGE-CACHE-EXISTING-SCRATCH-01] Pre-existing .scratch directory in consumer project qualifies workspace for caching
+- GIVEN a project workspace that does not contain `plugin.json` or `.agents/plugins/agy-matt/`, but contains an existing `.scratch/` directory from active agent execution
+- WHEN `hooks/research-cache.sh` is invoked with a valid HTTP URL
+- THEN the hook MUST recognize the existing `.scratch/` directory as an authorized cache root
+- AND it MUST create `${BASE_DIR}/.scratch/cache` and store the HTTP response payload without polluting outside `.scratch/`
+
+#### Scenario: [ERR-CACHE-CORRUPT-ENTRY-01] Corrupted existing cache JSON file falls back to fresh HTTP fetch without failing
+- GIVEN a qualified workspace where an existing cache entry (`.scratch/cache/<hash>.json`) contains truncated or corrupted JSON data
+- WHEN `hooks/research-cache.sh` executes conditional revalidation for the URL
+- THEN the hook MUST catch the JSON parsing failure gracefully without exiting with a fatal error
+- AND the hook MUST proceed to fetch fresh content or exit `0`, allowing the web fetch tool to complete
