@@ -1156,10 +1156,10 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 ## Track 61: Spec Delta: Workspace Boundary Guards for Lifecycle Hooks (In Progress)
 
 - **Living Spec**: [`.scratch/workspace-boundary-guards/spec.md`](./.scratch/workspace-boundary-guards/spec.md)
-- **Task Graph**: [`.scratch/workspace-boundary-guards/task-graph.md`](./.scratch/workspace-boundary-guards/task-graph.md) (7/10 Tickets Resolved)
+- **Task Graph**: [`.scratch/workspace-boundary-guards/task-graph.md`](./.scratch/workspace-boundary-guards/task-graph.md) (8/10 Tickets Resolved)
 - **Feature Branch**: `feat/workspace-boundary-guards`
 
-### Implementation Progress (7 / 10 Tickets Resolved)
+### Implementation Progress (8 / 10 Tickets Resolved)
 - [x] [**`01-hooks-shell-precheck.md`**](./.scratch/workspace-boundary-guards/issues/01-hooks-shell-precheck.md) *(Resolved in `bbd143d`)*: Hooks Manifest Shell Pre-Check Wrapper (`[HOOK-SHELL-01]`, `[HOOK-EXEC-01]`).
 - [x] [**`02-hooks-error-passthrough.md`**](./.scratch/workspace-boundary-guards/issues/02-hooks-error-passthrough.md) *(Resolved in `1201fa0`)*: Hooks Shell Pre-Check Error Passthrough & Fallback Safety (`[HOOK-EXITCODE-01]`, `[ERR-HOOK-NONEXEC-01]`).
 - [x] [**`03-hooks-timeout-and-whitespace.md`**](./.scratch/workspace-boundary-guards/issues/03-hooks-timeout-and-whitespace.md) *(Resolved in `fab121d`)*: Hooks Timeout Contracts & Whitespace Path Resilience (`[EDGE-HOOK-TIMEOUT-01]`, `[EDGE-HOOK-WHITESPACE-01]`).
@@ -1169,7 +1169,7 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - [ ] [**`07-gate-dual-scope-github-contract.md`**](./.scratch/workspace-boundary-guards/issues/07-gate-dual-scope-github-contract.md): Dual-Scope GitHub Global Installation Gating Contract Alignment.
 - [x] [**`08-cache-non-polluting-isolation.md`**](./.scratch/workspace-boundary-guards/issues/08-cache-non-polluting-isolation.md) *(Resolved in `e7fd3d4`)*: Research Cache Non-Polluting Workspace Isolation (`[CACHE-QUAL-01]`, `[CACHE-UNQUAL-01]`).
 - [x] [**`09-cache-readonly-fs-and-malformed-input.md`**](./.scratch/workspace-boundary-guards/issues/09-cache-readonly-fs-and-malformed-input.md) *(Resolved in `aa9e1f8`)*: Research Cache Read-Only Filesystem & Malformed Input Handling (`[ERR-CACHE-READONLY-01]`, `[ERR-CACHE-MALFORMED-01]`).
-- [ ] [**`10-cache-existing-scratch-and-corrupt-entry.md`**](./.scratch/workspace-boundary-guards/issues/10-cache-existing-scratch-and-corrupt-entry.md): Research Cache Pre-Existing Scratch Qualification & Corrupt Cache Recovery.
+- [x] [**`10-cache-existing-scratch-and-corrupt-entry.md`**](./.scratch/workspace-boundary-guards/issues/10-cache-existing-scratch-and-corrupt-entry.md) *(Resolved in `738443a`)*: Research Cache Pre-Existing Scratch Qualification & Corrupt Cache Recovery (`[EDGE-CACHE-EXISTING-SCRATCH-01]`, `[ERR-CACHE-CORRUPT-ENTRY-01]`).
 
 
 
