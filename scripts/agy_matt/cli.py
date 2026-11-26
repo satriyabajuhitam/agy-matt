@@ -403,7 +403,7 @@ def _normalize_render_targets(
     feature_dir_arg: str | None,
     tracker_dir_arg: str | None,
 ) -> tuple[str | None, str | None, str | None]:
-    if target and not feature_dir_arg and not tracker_dir_arg:
+    if target and feature_arg is None and not feature_dir_arg and not tracker_dir_arg:
         t_str = str(target).strip()
         if "/" in t_str or "\\" in t_str or t_str.startswith("."):
             feature_dir_arg = t_str

@@ -35,10 +35,12 @@ from scripts.agy_matt.state import (
     load_state,
     migrate_legacy_session,
     normalize_commit_sha,
+    resolve_feature_dir,
     resolve_ticket,
     save_state,
     short_commit_sha,
     unclaim_ticket,
+    validate_feature_slug,
 )
 
 
@@ -1010,6 +1012,189 @@ class TestFeatureStateStore(unittest.TestCase):
             )
             with self.assertRaises(PathConfinementError):
                 migrate_legacy_session(feat_mig_dir)
+
+    @staticmethod
+    def _init_branch_repo(repo: Path, branch: str = "main") -> str:
+        def _git(*args: str) -> str:
+            proc = subprocess.run(
+                ["git", *args],
+                cwd=str(repo),
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            return proc.stdout.strip()
+
+        _git("init", "-b", "main")
+        _git("config", "user.name", "Test User")
+        _git("config", "user.email", "test@example.com")
+        (repo / "README.md").write_text("# Test\n", encoding="utf-8")
+        _git("add", "README.md")
+        _git("commit", "-m", "chore: init")
+        if branch != "main":
+            _git("checkout", "-b", branch)
+        return _git("rev-parse", "HEAD")
+
+    @staticmethod
+    def _seed_active_feature(root: Path, slug: str) -> Path:
+        feat_dir = root / ".scratch" / slug
+        issues_dir = feat_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+        (issues_dir / "01-task.md").write_text(
+            f"# 01: Task for {slug}\n\n**Status:** ready-for-agent\n**Blocked by:** None\n",
+            encoding="utf-8",
+        )
+        return feat_dir
+
+    def test_feat_01_explicit_feature_strict_precedence(self) -> None:
+        """[FEAT-01] Explicit feature=<slug> resolves strictly to .scratch/<slug> without inspecting sibling features."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "repo"
+            root.mkdir()
+            self._init_branch_repo(root, branch="main")
+            alpha_dir = self._seed_active_feature(root, "alpha-sync")
+            beta_dir = self._seed_active_feature(root, "beta-orchestration")
+            # Corrupt sibling state.json to prove sibling is never read during explicit --feature lookup
+            (alpha_dir / "state.json").write_text("{corrupt-json", encoding="utf-8")
+
+            resolved = resolve_feature_dir(root, feature="beta-orchestration")
+            self.assertEqual(resolved.resolve(), beta_dir.resolve())
+
+            # Explicit feature takes strict precedence even if feature_dir is also passed
+            resolved_prec = resolve_feature_dir(
+                root, feature="beta-orchestration", feature_dir=alpha_dir
+            )
+            self.assertEqual(resolved_prec.resolve(), beta_dir.resolve())
+
+    def test_feat_02_auto_detection_single_feature_and_unique_branch(self) -> None:
+        """[FEAT-02] Auto-detects sole feature on main and unique branch match across multiple features."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root_single = Path(tmpdir) / "single-repo"
+            root_single.mkdir()
+            self._init_branch_repo(root_single, branch="main")
+            sole_dir = self._seed_active_feature(root_single, "sole-feature")
+
+            resolved_single = resolve_feature_dir(root_single)
+            self.assertEqual(resolved_single.resolve(), sole_dir.resolve())
+
+            root_multi = Path(tmpdir) / "multi-repo"
+            root_multi.mkdir()
+            self._init_branch_repo(root_multi, branch="feat/beta")
+            self._seed_active_feature(root_multi, "alpha")
+            beta_dir = self._seed_active_feature(root_multi, "beta")
+
+            resolved_branch = resolve_feature_dir(root_multi)
+            self.assertEqual(resolved_branch.resolve(), beta_dir.resolve())
+
+    def test_edge_feat_01_prefix_overlapping_slugs_resolve_by_exact_branch_suffix(self) -> None:
+        """[EDGE-FEAT-01] Prefix-overlapping slugs (auth vs auth-v2) resolve uniquely by exact branch suffix on feat/auth-v2."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "repo"
+            root.mkdir()
+            self._init_branch_repo(root, branch="feat/auth-v2")
+            auth_dir = self._seed_active_feature(root, "auth")
+            auth_v2_dir = self._seed_active_feature(root, "auth-v2")
+
+            resolved = resolve_feature_dir(root)
+            self.assertEqual(resolved.resolve(), auth_v2_dir.resolve())
+
+            subprocess.run(
+                ["git", "checkout", "-b", "feat/auth"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            resolved_v1 = resolve_feature_dir(root)
+            self.assertEqual(resolved_v1.resolve(), auth_dir.resolve())
+
+    def test_err_feat_01_ambiguity_traversal_and_unreadable_scratch_fail_fast(self) -> None:
+        """[ERR-FEAT-01] Ambiguous multi-feature branches, invalid/escaping slugs, and chmod 000 .scratch fail fast."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            outside = base / "outside"
+            outside.mkdir()
+
+            # (a1) Multi-feature on main, master, detached HEAD, and unrelated branch feat/other
+            repo = base / "repo"
+            repo.mkdir()
+            head_sha = self._init_branch_repo(repo, branch="main")
+            self._seed_active_feature(repo, "alpha")
+            self._seed_active_feature(repo, "beta")
+
+            for branch_cmd in (
+                [],  # main
+                ["checkout", "-b", "master"],
+                ["checkout", "-b", "feat/other"],
+                ["checkout", "--detach", head_sha],
+            ):
+                if branch_cmd:
+                    subprocess.run(
+                        ["git", *branch_cmd],
+                        cwd=str(repo),
+                        capture_output=True,
+                        text=True,
+                        check=True,
+                    )
+                with self.subTest(branch_cmd=branch_cmd):
+                    with self.assertRaises(PathConfinementError) as ctx:
+                        resolve_feature_dir(repo)
+                    msg = str(ctx.exception)
+                    self.assertIn("alpha", msg)
+                    self.assertIn("beta", msg)
+                    self.assertLess(msg.index("alpha"), msg.index("beta"))
+                    self.assertIn("--feature", msg)
+
+            # (a2) Multi-feature in non-git directory
+            non_git = base / "non-git"
+            non_git.mkdir()
+            self._seed_active_feature(non_git, "alpha")
+            self._seed_active_feature(non_git, "beta")
+            with self.assertRaises(PathConfinementError) as ctx_nongit:
+                resolve_feature_dir(non_git)
+            self.assertIn("alpha", str(ctx_nongit.exception))
+            self.assertIn("beta", str(ctx_nongit.exception))
+            self.assertIn("--feature", str(ctx_nongit.exception))
+
+            # (b) Zero active features -> PathConfinementError
+            empty_ws = base / "empty-ws"
+            (empty_ws / ".scratch").mkdir(parents=True)
+            with self.assertRaises(PathConfinementError):
+                resolve_feature_dir(empty_ws)
+
+            # (c) Invalid / traversal / NUL / missing slugs & escaping symlink
+            for bad_slug in ("../outside", "a/b", "bad\x00slug", "", ".", ".."):
+                with self.subTest(bad_slug=bad_slug):
+                    with self.assertRaises(PathConfinementError):
+                        validate_feature_slug(bad_slug)
+                    with self.assertRaises(PathConfinementError):
+                        resolve_feature_dir(repo, feature=bad_slug)
+
+            with self.assertRaises(PathConfinementError):
+                resolve_feature_dir(repo, feature="nonexistent-feature")
+
+            escape_link = repo / ".scratch" / "escape-link"
+            escape_link.symlink_to(outside)
+            with self.assertRaises(PathConfinementError):
+                resolve_feature_dir(repo, feature="escape-link")
+            escape_link.unlink()
+
+            # Regular file inside .scratch/ must not resolve as a feature directory
+            (repo / ".scratch" / "plain-file").write_text("not a dir\n", encoding="utf-8")
+            with self.assertRaises(PathConfinementError):
+                resolve_feature_dir(repo, feature="plain-file")
+
+            # (d) chmod 000 on .scratch/ -> StatePersistenceError
+            if os.geteuid() != 0:
+                scratch_dir = repo / ".scratch"
+                os.chmod(scratch_dir, 0o000)
+                try:
+                    with self.assertRaises(StatePersistenceError):
+                        resolve_feature_dir(repo)
+                    with self.assertRaises(StatePersistenceError):
+                        resolve_feature_dir(repo, feature="alpha")
+                finally:
+                    os.chmod(scratch_dir, 0o755)
 
 
 if __name__ == "__main__":
