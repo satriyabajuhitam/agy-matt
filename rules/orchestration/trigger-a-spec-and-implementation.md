@@ -30,7 +30,7 @@
 - **Single-Hop Subagent Builder Delegation & Direct Execution ([ORCH-01], [ORCH-02])**:
   The orchestrator evaluates ticket execution routing before dispatch:
   - **Single-Turn Direct Execution Escape Hatch (`--direct`) ([ORCH-02])**:
-    - For trivial 1-line maintenance tasks, simple docstrings, or minor typos where subagent dispatch introduces unnecessary overhead, the developer supplies `--direct` (`/implement <ticket-ref> --direct`).
+    - For small self-contained cohesive slices (`<= 2` files), trivial maintenance tasks, simple docstrings, or minor typos where subagent dispatch introduces unnecessary overhead, the developer supplies `--direct` (`/implement <ticket-ref> --direct`).
     - The primary agent executes the change directly within the primary session with strict TDD and compiler verification, bypassing subagent spawning, and jumps to the Double-Verification Gate.
   - **Single-Hop Subagent Builder Delegation ([ORCH-01])**:
     - The primary orchestrator transitions to the **Pipeline Coordinator** persona. Inline code editing in the primary session is prohibited (**Anti-Monolithic Invariant**).
@@ -60,10 +60,10 @@
 
      | Risk Dimension | Fast Path Criteria ([ADAPT-01]) | Escalation Path Trigger ([ADAPT-02]) |
      | :--- | :--- | :--- |
-     | **Attack Surface Exposure** | Diff touches **NO** public attack surfaces (zero modifications to `**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`, or schema mutations). | Diff touches **any** public attack surface (`**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`, schema mutations). |
+     | **Attack Surface Exposure** | Diff touches **NO** public attack surfaces or schema changes (zero modifications to `**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`, or schema mutations/migrations). | Diff touches **any** public attack surface (`**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`, schema mutations/migrations). |
      | **Verification Integrity** | 100% Deep Verification in 3-Tier Verification Record with **zero** Unverified warnings or gaps. | Builder report contains **Unverified** edge cases, mock boundaries, or third-party gaps. |
-     | **Builder Fragility** | Builder achieved green within **<= 2 test iterations** / retry cycles. | Builder required **>= 3 retry cycles** (3 or more retry cycles) or test iterations before green. |
-     | **Pipeline Action** | **Fast Path**: Automatically skip Stage 2 review; advance directly to Stage 3 Double-Verification Gate (2–3 minute turnaround). | **Escalation Path**: Automatically dispatch Stage 2 `code-reviewer` (`Workspace: "inherit"`) to break, patch in-place, and re-verify. |
+     | **Builder Fragility** | Builder achieved green within **<= 1 retry cycle** (at most 1 retry cycle). | Builder required **>= 2 retry cycles** (2 or more retry cycles) before green. |
+     | **Pipeline Action** | **Fast Path**: Automatically skip Stage 2 review; advance directly to Stage 3 Double-Verification Gate (2–3 minute turnaround). | **Escalation Path**: Automatically dispatch Stage 2 Active Improvement Worker (`TypeName: "self"`, `Workspace: "inherit"`) to break, patch in-place, and re-verify. |
 
   3. **Stage 2: Adversarial Improvement Phase & Dual-Mode Reviewer Invariant ([ADAPT-02], ADR 0025, [ADR 0031](../../docs/adr/0031-three-tier-swarm-and-ephemeral-context-hygiene.md))**:
      - **Mandatory Ephemeral Worker Context & Clean Conversation Isolation ([EPHM-01], [EPHM-02], [ADR 0031](../../docs/adr/0031-three-tier-swarm-and-ephemeral-context-hygiene.md))**:

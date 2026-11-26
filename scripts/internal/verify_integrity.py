@@ -8299,16 +8299,19 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
     def validate_upstream_ticket_standards(self, root_dir: Path) -> tuple[int, list[ValidationError]]:
         """
-        Validates Upstream Ticket Generation Standards & Tracer-Bullet Slicing Ceiling ([UP-01], [UP-02]):
+        Validates Upstream Ticket Generation Standards & Cohesive Slice Sizing ([UP-01], [UP-02], [UP-03], [CLONE-01]):
         1. skills/to-tickets/SKILL.md:
-           - Declares scenario tags [UP-01] and [UP-02]
+           - Declares scenario tags [UP-01], [UP-02], [UP-03], and [CLONE-01]
            - Mandates concrete seam anchors ('path/to/file.ts#symbol_or_handler') and prohibits broad directories
            - Mandates targeted test commands in Verification and prohibits broad repository test suites
-           - Mandates tracer-bullet slicing ceiling of maximum 2 Given/When/Then scenarios per ticket
+           - Mandates Cohesive Slice Sizing (4–6 related Given/When/Then scenarios per single seam/domain slice)
+             and prohibits legacy rigid 'maximum of 2' / '<= 2 scenarios' micro-slicing
+           - Mandates ## Completion Protocol with canonical 'agy-matt resolve' and prohibits legacy resolve-ticket.sh shell chains
         2. skills/to-tickets/resources/ (ticket-template-local.md and ticket-template-github.md):
            - Declares concrete seam anchor placeholder with '#symbol' and prohibits broad directories
            - Declares targeted test command placeholder with runner flag ('-t ' or '-k ') and prohibits broad repository test suites
-           - Restricts Acceptance Criteria to <= 2 scenarios
+           - Specifies Cohesive Slice Sizing (4–6 scenarios) and prohibits legacy 'Max 2 scenarios' / '<= 2 scenarios'
+           - Declares '## Completion Protocol' with canonical 'agy-matt resolve' and zero '[ -f "./scripts/resolve-ticket.sh" ] &&' chains
         """
         errors: list[ValidationError] = []
         invariants_scanned = 0
@@ -8320,28 +8323,35 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             invariants_scanned += 1
             try:
                 tt_content = to_tickets_skill.read_text(encoding="utf-8")
+                tt_lower = tt_content.lower()
                 if "[UP-01]" not in tt_content:
                     errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [UP-01]"))
                 if "path/to/file.ts#symbol_or_handler" not in tt_content and "#symbol_or_handler" not in tt_content:
                     errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must mandate concrete seam anchor format 'path/to/file.ts#symbol_or_handler'"))
-                if not ("broad director" in tt_content.lower() or "broad module" in tt_content.lower()):
+                if not ("broad director" in tt_lower or "broad module" in tt_lower):
                     errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must strictly prohibit broad directories or ambiguous module paths in seams"))
-                if not ("targeted test" in tt_content.lower() or "targeted verification" in tt_content.lower()):
+                if not ("targeted test" in tt_lower or "targeted verification" in tt_lower):
                     errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must require targeted test commands in Verification"))
-                if not ("broad repository test" in tt_content.lower() or "broad test suite" in tt_content.lower() or "global test" in tt_content.lower()):
+                if not ("broad repository test" in tt_lower or "broad test suite" in tt_lower or "global test" in tt_lower):
                     errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must strictly prohibit broad repository test suites in ticket contracts"))
 
                 if "[UP-02]" not in tt_content:
                     errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [UP-02]"))
-                if not ("maximum of 2" in tt_content.lower() or "<= 2" in tt_content or "1–2" in tt_content or "1-2" in tt_content):
-                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must strictly bound ticket slicing to a maximum of 2 scenarios"))
-                if not ("partition" in tt_content.lower() or "split" in tt_content.lower()):
-                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must mandate splitting or partitioning slices with 3 or more scenarios"))
+                if not ("4–6" in tt_content or "4-6" in tt_content):
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must specify Cohesive Slice Sizing (4–6 scenarios per single seam slice)"))
+                if "maximum of 2" in tt_lower or "<= 2 scenarios" in tt_lower or "at most 2 given/when/then" in tt_lower:
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must not contain legacy rigid 'maximum of 2' / '<= 2 scenarios' micro-slicing"))
+                if not ("partition" in tt_lower or "split" in tt_lower):
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must specify splitting across distinct seams, conflicting files, or context bounds"))
                 if "[UP-03]" not in tt_content:
                     errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [UP-03]"))
-                if "completion protocol" not in tt_content.lower():
+                if "completion protocol" not in tt_lower:
                     errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must mandate '## Completion Protocol' in ticket generation"))
-                if "[clone-01]" not in tt_content.lower():
+                if "agy-matt resolve" not in tt_content:
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must mandate canonical 'agy-matt resolve' in Completion Protocol"))
+                if '[ -f "./scripts/resolve-ticket.sh" ] &&' in tt_content:
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must retire legacy '[ -f \"./scripts/resolve-ticket.sh\" ] &&' fallback chain"))
+                if "[clone-01]" not in tt_lower:
                     errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must prohibit legacy ticket cloning ([CLONE-01])"))
             except Exception as exc:
                 errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
@@ -8357,18 +8367,25 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             invariants_scanned += 1
             try:
                 tmpl_content = template_path.read_text(encoding="utf-8")
+                tmpl_lower = tmpl_content.lower()
                 if "#symbol" not in tmpl_content:
                     errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} Seam key must specify concrete file#symbol anchor"))
-                if not ("broad director" in tmpl_content.lower() or "broad module" in tmpl_content.lower()):
+                if not ("broad director" in tmpl_lower or "broad module" in tmpl_lower):
                     errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} Seam key must prohibit broad directories"))
                 if not ("-t " in tmpl_content or "-k " in tmpl_content):
                     errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} Verification key must demonstrate targeted test runner flags (-t or -k)"))
-                if not ("broad repository test" in tmpl_content.lower() or "broad test suite" in tmpl_content.lower()):
+                if not ("broad repository test" in tmpl_lower or "broad test suite" in tmpl_lower):
                     errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} Verification key must prohibit broad test suites"))
-                if not ("2" in tmpl_content and ("max" in tmpl_content.lower() or "scenario" in tmpl_content.lower())):
-                    errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} must specify <= 2 scenarios ceiling in Acceptance Criteria or Sizing"))
-                if "completion protocol" not in tmpl_content.lower():
+                if not (("4–6" in tmpl_content or "4-6" in tmpl_content) and "scenario" in tmpl_lower):
+                    errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} must specify Cohesive Slice Sizing (4–6 scenarios) in Acceptance Criteria or Sizing"))
+                if "max 2 scenarios" in tmpl_lower or "maximum of 2" in tmpl_lower or "<= 2 scenarios" in tmpl_lower:
+                    errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} must not contain legacy 'Max 2 scenarios' or '<= 2 scenarios' cap"))
+                if "completion protocol" not in tmpl_lower:
                     errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} must declare '## Completion Protocol'"))
+                if "agy-matt resolve" not in tmpl_content:
+                    errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} must declare canonical 'agy-matt resolve' in Completion Protocol"))
+                if '[ -f "./scripts/resolve-ticket.sh" ] &&' in tmpl_content:
+                    errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} must retire legacy '[ -f \"./scripts/resolve-ticket.sh\" ] &&' fallback chain"))
             except Exception as exc:
                 errors.append(ValidationError(template_path, "FILE_READ_ERROR", f"Could not read {template_name}: {exc}"))
 
@@ -9037,10 +9054,14 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     s5 = step5_match.group(0)
                     if "code-review" not in s5:
                         errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document transition to code-review phase"))
-                    if "session brief" not in s5.lower():
-                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Structured Session Brief generation"))
+                    if not re.search(r"````bash\s*\n\s*/code-review --fix\s*\n\s*````", s5):
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must emit Ultra-Lean 1-line '/code-review --fix' command in a 4-backtick bash block ([LEAN-CMD-01])"))
+                    if "CODE_REVIEW_RESULT" in s5:
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must not contain multi-line CODE_REVIEW_RESULT schema dump templates"))
+                    if "strictly prohibits emitting a bare 1-line command" in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must not contain contradictory 'strictly prohibits emitting a bare 1-line command' clauses"))
                     if "recommend-and-stop" not in s5.lower():
-                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Recommend-and-Stop directives in brief"))
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Recommend-and-Stop directives"))
             except Exception as exc:
                 errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
 
@@ -9244,7 +9265,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(living_spec, "FILE_READ_ERROR", f"Could not read {living_spec.name}: {exc}"))
             return invariants_scanned, errors
 
-        # Invariant 1: [ORCH-01] Single-Hop Subagent Builder delegation and context shielding
+        # Invariant 1: [ORCH-01] Single-Hop Subagent Builder delegation, context shielding, and <= 2 files --direct
         if "[ORCH-01]" not in imp_content:
             errors.append(ValidationError(implement_skill, "SINGLE_HOP_BUILDER_VIOLATION", "skills/implement/SKILL.md must reference scenario [ORCH-01]"))
         if "Pipeline Coordinator" not in imp_content:
@@ -9255,6 +9276,10 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(implement_skill, "SINGLE_HOP_BUILDER_VIOLATION", "skills/implement/SKILL.md must specify Workspace: 'inherit' for builder"))
         if "auto-compaction" not in imp_content.lower():
             errors.append(ValidationError(implement_skill, "SINGLE_HOP_BUILDER_VIOLATION", "skills/implement/SKILL.md must reference preventing Antigravity auto-compaction"))
+        if not re.search(r"(?i)--direct.*?(?:<=|at most)\s*`?2`?\s*files", imp_content):
+            errors.append(ValidationError(implement_skill, "SINGLE_HOP_BUILDER_VIOLATION", "skills/implement/SKILL.md must authorize --direct for small self-contained cohesive slices (<= 2 files)"))
+        if not re.search(r"(?i)(?:<=|at most)\s*`?2`?\s*files.*?--direct|--direct.*?(?:<=|at most)\s*`?2`?\s*files", orch_content):
+            errors.append(ValidationError(orch_rule, "SINGLE_HOP_BUILDER_VIOLATION", "rules/subagent-orchestration.md must authorize --direct for small self-contained cohesive slices (<= 2 files)"))
 
         # Invariant 2: [GATE-01] Targeted Seam Double-Verification Gate with exit code 0
         if "[GATE-01]" not in imp_content:
@@ -9266,7 +9291,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         if "pull request creation" not in imp_content:
             errors.append(ValidationError(implement_skill, "TARGETED_SEAM_GATE_VIOLATION", "skills/implement/SKILL.md must defer full repository regression suites to pull request creation"))
 
-        # Invariant 3: [ADAPT-01] Adaptive Review Gate Fast Path bypass
+        # Invariant 3: [ADAPT-01] Adaptive Review Gate Fast Path bypass (<= 1 retry cycle)
         if "[ADAPT-01]" not in imp_content:
             errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_FAST_PATH_VIOLATION", "skills/implement/SKILL.md must reference scenario [ADAPT-01]"))
         if "[ADAPT-01]" not in orch_content:
@@ -9275,10 +9300,12 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_FAST_PATH_VIOLATION", "skills/implement/SKILL.md and rules/subagent-orchestration.md must document Fast Path"))
         if not re.search(r"(?i)100%\s+Deep\s+Verification", imp_content):
             errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_FAST_PATH_VIOLATION", "skills/implement/SKILL.md must require 100% Deep Verification for Fast Path"))
-        if not re.search(r"(?i)(?:at most 2|<= 2|\b2\b)\s+(?:test iterations|retry cycles|iterations)", imp_content):
-            errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_FAST_PATH_VIOLATION", "skills/implement/SKILL.md must specify at most 2 retry cycles for Fast Path"))
+        if not re.search(r"(?i)(?:at most 1|<= 1|\b1\b)\s+`?(?:test iterations?|retry cycles?|iterations?)`?", imp_content):
+            errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_FAST_PATH_VIOLATION", "skills/implement/SKILL.md must specify <= 1 retry cycle for Fast Path"))
+        if not re.search(r"(?i)(?:at most 1|<= 1|\b1\b)\s+`?(?:test iterations?|retry cycles?|iterations?)`?", orch_content):
+            errors.append(ValidationError(orch_rule, "ADAPTIVE_REVIEW_FAST_PATH_VIOLATION", "rules/subagent-orchestration.md must specify <= 1 retry cycle for Fast Path"))
 
-        # Invariant 4: [ADAPT-02] Adaptive Review Gate Escalation Path dispatch
+        # Invariant 4: [ADAPT-02] Adaptive Review Gate Escalation Path dispatch (>= 2 retry cycles)
         if "[ADAPT-02]" not in imp_content:
             errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", "skills/implement/SKILL.md must reference scenario [ADAPT-02]"))
         if "[ADAPT-02]" not in orch_content:
@@ -9288,8 +9315,10 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         for surface in ["**/api/**", "**/routes/**", "'use server'", "auth.ts"]:
             if surface not in imp_content or surface not in orch_content:
                 errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", f"Must document attack surface '{surface}' in implement/SKILL.md and subagent-orchestration.md"))
-        if not re.search(r"(?i)(?:3 or more|>= 3)\s+retry cycles", imp_content):
-            errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", "skills/implement/SKILL.md must specify 3 or more retry cycles as escalation trigger"))
+        if not re.search(r"(?i)(?:2 or more|>= 2)\s+`?retry cycles?`?", imp_content):
+            errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", "skills/implement/SKILL.md must specify >= 2 retry cycles as escalation trigger"))
+        if not re.search(r"(?i)(?:2 or more|>= 2)\s+`?retry cycles?`?", orch_content):
+            errors.append(ValidationError(orch_rule, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", "rules/subagent-orchestration.md must specify >= 2 retry cycles as escalation trigger"))
         if not re.search(r"(?i)dispatches\s+Stage\s+2\s+`?code-reviewer`?", imp_content):
             errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", "skills/implement/SKILL.md must specify dispatching Stage 2 code-reviewer upon escalation"))
 

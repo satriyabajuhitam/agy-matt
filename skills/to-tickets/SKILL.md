@@ -46,12 +46,12 @@ Tickets produced by `/to-tickets` are already fully specified and tagged with `r
   - **Visual Task Dashboard Artifact [DASH-01]**: Dedicated exclusively to visual progress tracking (interactive Mermaid DAG and status progress table). Prohibit raw starter prompt code blocks in artifacts.
   - **Command Center Chat Stream [DASH-02]**: Delivers conversational context, frontier progress updates, and minimal, copy-pasteable 1-line execution commands using the explicit ticket path (e.g., `/implement .scratch/<feature-slug>/issues/01-<slug>.md` rather than bare shorthand `/implement 01` to prevent ticket collisions when multiple Command Center sessions are open). Under **Multi-Frontier Handoff**, when the DAG yields multiple unblocked frontier tickets, Command Center MUST emit 1-line execution commands for ALL active frontier tickets simultaneously, enabling immediate parallel worker session execution. Prohibits multi-line prompt blocks with redundant Context, Seam, or Verification lines in chat.
 
-### 6. Upstream Ticket Generation Standards & Tracer-Bullet Slicing Ceiling ([UP-01], [UP-02])
-Every ticket produced by `/to-tickets` must declare unambiguous, binding execution contracts and strictly adhere to the tracer-bullet slicing ceiling to ensure downstream worker subagents in `/implement` execute immediately without exploratory hesitation:
+### 6. Upstream Ticket Generation Standards & Cohesive Slice Sizing ([UP-01], [UP-02])
+Every ticket produced by `/to-tickets` must declare unambiguous, binding execution contracts and strictly adhere to Cohesive Slice Sizing to ensure downstream worker subagents in `/implement` execute cohesively without artificial fragmentation or exploratory hesitation:
 - **Concrete Seam Anchors as Owned Boundaries ([UP-01], [OWN-01])**: The `**Seam:**` metadata key MUST declare an exact, concrete file path and target symbol, class, or handler anchor (format: `path/to/file.ts#symbol_or_handler`). Serves as the canonical owned-file (`Owns`) declaration, maintaining 100% backward compatibility with `detect_seam_collisions`. Specifying broad directories (e.g., `src/auth/` or `components/`) or ambiguous module paths is strictly prohibited.
 - **Must Not Touch Sibling Frontier Declarations ([OWN-01], [EDGE-OWN-01])**: The `**Must Not Touch:**` metadata key MUST declare the physical file paths owned by sibling active-frontier tickets in multi-ticket DAGs to establish strict boundary isolation during concurrent execution. In a single-ticket frontier (zero concurrent sibling frontier tickets), default to `None (sole active frontier ticket — restrict edits strictly to declared Seam and its corresponding test file)`.
 - **Targeted Verification Commands ([UP-01])**: The `**Verification:**` metadata key MUST declare a targeted test command isolating specific test files, test suites, or scenario tags (e.g., `npm test -- tests/auth.test.ts -t "valid session" --bail 1` or `pytest <file> -k "<tag>" --maxfail=1`). Specifying broad repository test suites, whole-workspace build checks, or global verification scripts (`npm test`, `./scripts/verify-build.sh`) in ticket execution contracts is strictly prohibited.
-- **Tracer-Bullet Slicing Ceiling ([UP-02])**: Every generated ticket is strictly bounded to a maximum of 2 Given/When/Then scenarios. Any requirement slice or feature specification containing 3 or more acceptance scenarios MUST be automatically partitioned and decomposed into multiple distinct sequential tracer-bullet tickets (e.g., Ticket N for scenarios 1–2, Ticket N+1 for scenarios 3–4, chained with `Blocked by: N`).
+- **Cohesive Slice Sizing ([UP-02])**: Target **4–6 related Given/When/Then scenarios** per cohesive vertical slice on a single architectural seam/domain slice fitting comfortably within 1 clean context window (~150k token smart zone). Split into sequential tickets (chained with `Blocked by: N`) ONLY across distinct seams, conflicting physical files (`[SEAM-MUTEX-01]`), or context bounds. Avoid artificially micro-slicing tightly coupled behaviors on the same seam.
 - **Physical Seam Mutual Exclusion Invariant ([SEAM-MUTEX-01])**: When establishing DAG blocking edges, the agent MUST evaluate physical file resource contention across tickets. Two or more tickets declaring the same physical source file path in their `**Seam:**` metadata (e.g. both targeting `watcher.py` or `implement_spawn.py`) MUST NEVER occupy the active unblocked frontier simultaneously. If multiple tickets touch the same source file, the downstream ticket MUST declare an explicit `Blocked by:` dependency on the upstream ticket (e.g. Ticket 03 must declare `Blocked by: 02`), serializing execution to prevent working tree contention, test pollution, and `.git/index.lock` collisions. The active unblocked frontier of a DAG MUST ONLY contain tickets targeting completely orthogonal, distinct physical files.
 
 
@@ -70,10 +70,10 @@ Every ticket produced by `/to-tickets` must declare unambiguous, binding executi
 ### Step 2: Establish the DAG & Blocking Edges
 1. Formulate tracer-bullet tickets numbered sequentially (`01`, `02`, ...).
    - If refactoring or replacing existing modules, or if the source Delta Specification defines `## REMOVED Requirements`, ensure Ticket `01` is designated `[PRUNE]` or `[SUBTRACT]`.
-2. **Apply Tracer-Bullet Slicing Ceiling ([UP-02])**:
+2. **Apply Cohesive Slice Sizing ([UP-02])**:
    - Audit the acceptance criteria of each candidate ticket.
-   - Strictly cap every ticket at a maximum of 2 Given/When/Then scenarios.
-   - If any requirement slice or user story contains 3 or more scenarios, split it into distinct sequential tickets with explicit blocking edges.
+   - Target **4–6 related Given/When/Then scenarios** per cohesive vertical slice on a single seam/domain slice fitting 1 clean session.
+   - Split into distinct sequential tickets with explicit blocking edges only across distinct seams, conflicting physical files (`[SEAM-MUTEX-01]`), or context bounds.
 3. Explicitly declare **`Blocked by`** dependencies for each ticket (downstream feature tickets are blocked by `[PRUNE]`).
 4. **Enforce Physical Seam Mutual Exclusion ([SEAM-MUTEX-01])**: Audit candidate unblocked frontier tickets for physical file overlap. If two or more unblocked tickets target the same physical file in `**Seam:**`, serialize them by adding a blocking edge (`Blocked by:`) to the downstream ticket. The resulting active frontier MUST contain only tickets with mutually exclusive, orthogonal file seams.
 5. Identify **The Frontier**: Tickets with no blockers (or whose blockers are already resolved), mathematically guaranteed free of physical file seam collisions. These are immediately executable.
@@ -152,13 +152,13 @@ Write each ticket as a separate file under `.scratch/<feature-slug>/issues/<NN>-
   - `Must Not Touch`: Physical file paths owned by sibling active-frontier tickets to prevent boundary collisions during concurrent execution, or default to `None (sole active frontier ticket — restrict edits strictly to declared Seam and its corresponding test file)` ([OWN-01], [EDGE-OWN-01]).
   - `Verification`: Targeted test runner command isolating the test file or scenario tag (`npm test -- <file> -t "<tag>" --bail 1` or `pytest <file> -k "<tag>" --maxfail=1`). Broad repository test suites strictly prohibited.
   - `Guardrails`: Core TDD, compiler, and behavioral invariants.
-- **Enforce Scenario Ceiling ([UP-02])**: Ensure the ticket contains at most 2 Given/When/Then scenarios under `## Acceptance Criteria`.
+- **Enforce Cohesive Slice Sizing ([UP-02])**: Target 4–6 related Given/When/Then scenarios per cohesive single-seam/domain slice under `## Acceptance Criteria`, splitting only across distinct seams, conflicting files, or context bounds.
 - **Enforce Completion Protocol ([UP-03])**:
   - Every generated ticket file MUST conclude with `## Completion Protocol` specifying:
     1. Targeted verification asserting clean exit code 0 (`Verification` command).
     2. Static typing and compiler integrity with zero errors.
     3. Commit verified slice to Git HEAD (`git commit -m "feat(<scope>): <description>"`).
-    4. Resolve ticket on disk by executing the resilient script resolution command cascade (`[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> || .agents/plugins/agy-matt/scripts/resolve-ticket.sh <ticket-id> <commit-sha>`), which atomically updates ticket frontmatter to `Status: resolved`, records verified commit SHA, and synchronizes `.scratch/<feature-slug>/task-graph.md` on disk (manual markdown edits strictly prohibited).
+    4. Resolve ticket on disk by executing canonical CLI resolution (`agy-matt resolve <ticket-id> <commit-sha> --feature <feature-slug>`, or `.agents/plugins/agy-matt/scripts/agy-matt resolve <ticket-id> <commit-sha> --feature <feature-slug>`), which atomically updates ticket frontmatter to `Status: resolved`, records verified commit SHA, and synchronizes `.scratch/<feature-slug>/task-graph.md` on disk (manual markdown edits strictly prohibited).
     5. Conclude turn with Recommend-and-Stop: emit a concise 2-line completion confirmation and advise the operator to report back to the Command Center (CC).
 - **Prohibition on Legacy Ticket Cloning ([CLONE-01])**:
   - The ticket synthesizer is **strictly prohibited** from reading or copying markdown structures from legacy or arbitrary issue files across `.scratch/`.
@@ -170,7 +170,7 @@ Publish each ticket as an issue using the `gh` CLI:
 - Link as a sub-issue of the parent spec issue (`gh issue create --parent <parent-number> ...`).
 - Set blocking dependencies (`gh api repos/<owner>/<repo>/issues/<child>/dependencies/blocked_by ...`).
 - Tag with `ready-for-agent`.
-- Enforce concrete seam anchors (`path/to/file.ts#symbol_or_handler`), `Must Not Touch` declarations, targeted verification commands, and the maximum 2 scenarios ceiling ([UP-01], [UP-02], [OWN-01]).
+- Enforce concrete seam anchors (`path/to/file.ts#symbol_or_handler`), `Must Not Touch` declarations, targeted verification commands, and Cohesive Slice Sizing (4–6 related scenarios per single seam) ([UP-01], [UP-02], [OWN-01]).
 
 ### Step 5: Handoff to Implementation & The Report-Back Loop
 Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by outputting minimal, copy-pasteable execution commands directly in chat at the end of your response:
@@ -194,7 +194,7 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
   - **Multi-Frontier Handoff [DASH-02]**: Format the Command Center chat handoff recommendations as minimal, copy-pasteable 1-line execution commands using the explicit ticket path for ALL unblocked frontier tickets (e.g., `/implement .scratch/<feature-slug>/issues/01-<title>.md`). Emitting explicit relative paths is mandatory to prevent ticket collisions when multiple Command Center sessions or feature tracks are concurrently open in `.scratch/`. (Shorthand `/implement 01` is retained solely as a backward-compatible single-track fallback). If multiple frontier tickets are unblocked, emit the 1-line command for each active frontier ticket simultaneously so the developer can launch parallel worker sessions immediately.
   - **Strict Prohibition on Multi-Line Prompt Blocks in Chat**: Explicitly prohibit printing multi-line prompt blocks with redundant Context, Seam, Verification, or Guardrails lines in chat. Downstream `/implement` autonomously ingests all execution metadata from ticket key-values.
   - Instruct the developer to open a fresh conversation tab (Worker Session) for isolated TDD execution of any frontier ticket.
-  - **The Report-Back Loop & Session Anchor Resolution ([ANCH-01], [STATE-01])**: Worker sessions read `.scratch/<feature-slug>/session.json` to inspect feature state, keeping individual ticket definitions completely decoupled from ephemeral session IDs. When transitioning between SDLC phases, the Command Center updates `activePhase`, `fixLoopCount`, and `reviewedCommits` in `.scratch/<feature-slug>/session.json` immediately on disk ([STATE-01]). Explicitly instruct the developer that they may also return to this Command Center session once ticket(s) are completed to report progress (e.g., *"tickets 01 and 02 completed"*). This session will update the DAG state and provide the next 1-line handoff command(s) for newly unblocked frontier tickets (or the Structured Session Brief for `/code-review` when all tickets are finished).
+  - **The Report-Back Loop & Session Anchor Resolution ([ANCH-01], [STATE-01])**: Worker sessions read `.scratch/<feature-slug>/session.json` to inspect feature state, keeping individual ticket definitions completely decoupled from ephemeral session IDs. When transitioning between SDLC phases, the Command Center updates `activePhase`, `fixLoopCount`, and `reviewedCommits` in `.scratch/<feature-slug>/session.json` immediately on disk ([STATE-01]). Explicitly instruct the developer that they may also return to this Command Center session once ticket(s) are completed to report progress (e.g., *"tickets 01 and 02 completed"*). This session will update the DAG state and provide the next 1-line handoff command(s) for newly unblocked frontier tickets (or the Ultra-Lean `/code-review --fix` 1-line command when all tickets are finished).
   - **Macro Phase Synchronization ([SYNC-01])**: The Command Center decouples micro-level ticket resolution on disk (`Status: resolved`) from macro-level feature phase progression (`implementation` $\to$ `code-review` $\to$ `security-audit` $\to$ `pr`). Individual ticket markdown files in `.scratch/<feature-slug>/issues/*.md` remain locked at `Status: resolved` without mass status mutations or resetting across downstream review phases, while the Command Center exclusively updates `activePhase` in `.scratch/<feature-slug>/session.json` to coordinate phase progression ([SYNC-01]).
   - **Command Center Autonomous Reaction, On-Disk Task Dashboard Refresh & Lean Chat Handoff ([REACT-01], [REACT-02], [REFRESH-01], [REFRESH-02], [BRIEF-01], [SUMM-01], [SUMM-02])**:
     - **In-Place On-Disk Task Graph Refresh upon Operator Input ([REACT-01], [REFRESH-01], [BAN-01])**:
@@ -217,26 +217,13 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
       - If all active frontier tickets are currently in-progress, emits the standby notification awaiting worker completion:
         `> ⏳ Standby: All active frontier tickets are currently in-progress. Awaiting worker completion before calculating downstream unblocked tickets.` ([DASH-03], [REFRESH-02]).
       - **Strict Prohibition on Transcript Diagram Dumps ([SUMM-02])**: Chat handoff and reaction outputs are strictly prohibited from dumping raw Markdown status progress tables or Mermaid graph code blocks into chat transcripts. All visual diagrams and status tables reside exclusively within `.scratch/<feature-slug>/task-graph.md` ([SUMM-02]).
-      - If all tickets in the task DAG have `Status: resolved`, updates `.scratch/<feature-slug>/task-graph.md` on disk to reflect Phase 4 as `✅ completed` and Phase 5 (`Two-Axis Code Review`) as `🟡 in-progress`, transitions `activePhase: "code-review"` in `.scratch/<feature-slug>/session.json` immediately on disk ([STATE-01], [REFRESH-02]), renders a completion milestone celebration (100% complete), and generates a complete Structured Session Brief for `/code-review` ([BRIEF-01], [REFRESH-02]):
-        - Includes target spec line references (`Spec: docs/specs/...#Lxx-Lyy`), delta spec path (`Delta: .scratch/<feature-slug>/spec.md`), reviewed commit SHAs with branch name (`Commits: <sha1> <sha2> (branch: <branch>)`), architectural seams (`Seam: <seam>`), and terminal reporting directives (`Reporting: ./scripts/report-phase.sh code-review <verdict> --summary "<summary>" (conclude with Recommend-and-Stop)`), directing the subagent or operator to conclude turn with Recommend-and-Stop without ConnectRPC signaling.
-        - Strictly prohibits emitting a bare 1-line command without context pointers ([BRIEF-01]).
-        - Example Structured Session Brief block rendered in chat:
+      - If all tickets in the task DAG have `Status: resolved`, updates `.scratch/<feature-slug>/task-graph.md` on disk to reflect Phase 4 as `✅ completed` and Phase 5 (`Two-Axis Code Review`) as `🟡 in-progress`, transitions `activePhase: "code-review"` in `.scratch/<feature-slug>/session.json` immediately on disk ([STATE-01], [REFRESH-02]), renders a completion milestone celebration (100% complete), and emits an Ultra-Lean 1-line Command Center handoff for `/code-review --fix` aligned with `[LEAN-CMD-01]`, `[BRIEF-01]`, and ADR 0047:
+        - Enforces **Recommend-and-Stop** without ConnectRPC signaling and bars multi-line narrative prompts and result schema dumps in chat; downstream `/code-review --fix` autonomously discovers merge-base, spec, and commits on disk.
+        - Ultra-Lean 1-line command rendered in a 4-backtick bash block:
           ````markdown
-          /code-review
-          Spec:       docs/specs/<domain>/spec.md#Lxx-Lyy
-          Delta:      .scratch/<feature-slug>/spec.md
-          Commits:    <sha1> <sha2> (branch: <branch-name>)
-          Seam:       <path/to/seam.md#Section>
-          Reporting:  ./scripts/report-phase.sh code-review <verdict> --summary "<summary>" (conclude with Recommend-and-Stop)
-
-          ```
-          CODE_REVIEW_RESULT
-          verdict: PASS | FAIL
-          axis_standards: PASS | FAIL
-          axis_spec: PASS | FAIL
-          findings: <bulleted summary or "none">
-          commits_reviewed: <sha1> <sha2>
-          ```
+          ````bash
+          /code-review --fix
+          ````
           ````
 
   - **Phase Routing State Machine & Dual-Domain Security Audit Gate ([ROUTE-01], [BRIEF-02], [ROUTE-03], [ROUTE-04])**:

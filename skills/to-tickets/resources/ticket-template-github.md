@@ -14,16 +14,16 @@ Part of #{parent_issue_number}
 
 ## Acceptance Criteria
 - [ ] **[SCENARIO-01]**: {Observable Given/When/Then behavior criterion 1}
-- [ ] **[SCENARIO-02]**: {Observable Given/When/Then behavior criterion 2 (Max 2 scenarios per ticket; split >= 3 scenarios into sequential tickets)}
+- [ ] **[SCENARIO-02]**: {Observable Given/When/Then behavior criterion 2 (Cohesive Slice Sizing: target 4–6 related scenarios per single-seam slice; split only across distinct seams, conflicting files, or context bounds)}
 
 ## Execution Notes
 - Target Seam: {Specify the exact concrete architectural seam (path/to/file.ts#symbol) where external behavior will be tested. Broad directories prohibited.}
-- Sizing: Must fit completely within a single fresh context window (~150k token smart zone) and strictly <= 2 scenarios.
+- Sizing: Cohesive Slice Sizing targeting 4–6 related Given/When/Then scenarios on a single seam/domain slice fitting completely within one clean context window (~150k token smart zone).
 
 ## Completion Protocol
 1. Verify behavior with targeted test suite (`Verification` command above) asserting clean exit code 0.
 2. Verify static typing and compiler integrity with zero errors.
 3. Commit verified slice to Git HEAD (`git commit -m "feat(<scope>): <description>"`).
-4. Resolve ticket on disk by executing: `[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> || .agents/plugins/agy-matt/scripts/resolve-ticket.sh <ticket-id> <commit-sha>` (atomically marks ticket as `Status: resolved`, records verified commit, and synchronizes `.scratch/<feature-slug>/task-graph.md` on disk; manual markdown edits strictly prohibited).
+4. Resolve ticket on disk by executing: `agy-matt resolve <ticket-id> <commit-sha> --feature <feature-slug>` (or `.agents/plugins/agy-matt/scripts/agy-matt resolve <ticket-id> <commit-sha> --feature <feature-slug>`) (atomically marks ticket as `Status: resolved`, records verified commit, and synchronizes `.scratch/<feature-slug>/task-graph.md` on disk; manual markdown edits strictly prohibited).
 5. Conclude turn with Recommend-and-Stop: emit a concise 2-line completion confirmation and advise the operator to report back to the Command Center (CC). Strictly prohibited from generating downstream ticket starter prompts.
 

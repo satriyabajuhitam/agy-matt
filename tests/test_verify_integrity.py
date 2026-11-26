@@ -2603,7 +2603,7 @@ class TestAdaptivePipelineIntegrityValidator(unittest.TestCase):
 
 
 class TestUpstreamTicketStandardsIntegrityValidator(unittest.TestCase):
-    """Verifies Upstream Ticket Standards & Tracer-Bullet Slicing Ceiling invariants ([UP-01], [UP-02])."""
+    """Verifies Upstream Ticket Standards, Cohesive Slice Sizing, Risk-Gated Micro-Swarm, and Ultra-Lean Brief invariants."""
 
     def setUp(self):
         self.validator = ManifestValidator()
@@ -2612,6 +2612,37 @@ class TestUpstreamTicketStandardsIntegrityValidator(unittest.TestCase):
         scanned, errors = self.validator.validate_upstream_ticket_standards(REPO_ROOT)
         self.assertEqual(scanned, 3)
         self.assertEqual(len(errors), 0, f"Expected 0 errors, got: {[e.message for e in errors]}")
+
+    def test_cohesive_slice_sizing_and_canonical_resolve_contracts(self):
+        """[SLICE-COH-01] [DAG-PARSE-03] Enforces 4-6 cohesive scenarios and canonical agy-matt resolve across templates and skill."""
+        to_tickets_text = (REPO_ROOT / "skills" / "to-tickets" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("Cohesive Slice Sizing", to_tickets_text)
+        self.assertTrue("4–6" in to_tickets_text or "4-6" in to_tickets_text)
+        self.assertIn("agy-matt resolve", to_tickets_text)
+        self.assertNotIn("maximum of 2", to_tickets_text.lower())
+        self.assertNotIn('[ -f "./scripts/resolve-ticket.sh" ] &&', to_tickets_text)
+
+        for tmpl_name in ("ticket-template-local.md", "ticket-template-github.md"):
+            tmpl_text = (REPO_ROOT / "skills" / "to-tickets" / "resources" / tmpl_name).read_text(encoding="utf-8")
+            self.assertTrue("4–6" in tmpl_text or "4-6" in tmpl_text, f"{tmpl_name} must specify 4-6 scenarios")
+            self.assertIn("agy-matt resolve", tmpl_text, f"{tmpl_name} must specify canonical agy-matt resolve")
+            self.assertNotIn('[ -f "./scripts/resolve-ticket.sh" ] &&', tmpl_text, f"{tmpl_name} must retire resolve-ticket.sh fallback chain")
+            self.assertNotIn("max 2 scenarios", tmpl_text.lower(), f"{tmpl_name} must retire Max 2 scenarios")
+            self.assertNotIn("<= 2 scenarios", tmpl_text.lower(), f"{tmpl_name} must retire <= 2 scenarios")
+
+    def test_risk_gated_micro_swarm_and_ultra_lean_brief_live(self):
+        """[MICRO-RISK-01] [LEAN-BRIEF-01] Verifies calibrated thresholds, <= 250 lines, and Ultra-Lean Step 5 handoffs."""
+        imp_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        imp_lines = imp_path.read_text(encoding="utf-8").splitlines()
+        self.assertLessEqual(len(imp_lines), 250, f"skills/implement/SKILL.md has {len(imp_lines)} lines; must be <= 250")
+
+        scanned_s, errors_s = self.validator.validate_single_hop_builder_invariants(REPO_ROOT)
+        self.assertEqual(scanned_s, 7)
+        self.assertEqual(errors_s, [], f"Expected 0 single-hop builder errors, got: {[e.message for e in errors_s]}")
+
+        scanned_a, errors_a = self.validator.validate_session_anchor_state_invariants(REPO_ROOT)
+        self.assertGreaterEqual(scanned_a, 2)
+        self.assertEqual(errors_a, [], f"Expected 0 session anchor state errors, got: {[e.message for e in errors_a]}")
 
 
 class TestInstallerAssetParityGate(unittest.TestCase):

@@ -55,7 +55,7 @@ flowchart TD
    - The primary orchestrator is strictly prohibited from calling run_command with test runners, compilers, or build scripts prior to subagent dispatch ([PRE-01]).
    - Must restrict pre-flight file reads to at most two files (ticket + spec) ([PRE-02]). Dispatch on Turn 1 or Turn 2.
 8. **Autonomous Routing & Single-Hop Builder ([ORCH-01], [ORCH-02])**:
-   - Direct Mode (`--direct`): For 1-line hotfixes, execute inline in primary session via [TDD Skill](../tdd/SKILL.md) and jump to Step 4.
+   - Direct Mode (`--direct`): For small self-contained cohesive slices (`<= 2` files) or trivial hotfixes, execute inline in primary session via [TDD Skill](../tdd/SKILL.md) and jump to Step 4.
    - Single-Hop Delegation: Dispatch `spec-implementer` (`Workspace: "inherit"`, `"Model": "inherit"`), keeping the primary chat session free from raw test runner logs and intermediate file edits, preventing Antigravity auto-compaction.
 
 ### Step 2: Milestone 1 Notification & Stage 1 Builder Subagent Dispatch ([ORCH-01])
@@ -98,8 +98,8 @@ flowchart TD
 
 1. **Stage Transition ([STATE-02])**: Transition `STAGE_2_BUILDER` to `COMPLETED` and update `execution-state.json` to `STAGE_3_ADAPTIVE_REVIEW` without premature resolution or invoking `./scripts/resolve-ticket.sh`.
 2. **Autonomous Adaptive Review Routing Protocol ([ADAPT-01], [ADAPT-02])**:
-   - **Fast Path (~80% Clean Leaf Tickets, 2 to 3 minute turnaround) ([ADAPT-01])**: Must specify at most 2 retry cycles for Fast Path, 100% Deep Verification (zero Unverified warnings), and zero public attack surfaces. Skip Stage 2; advance directly to Step 4.
-   - **Escalation Path (Risk-Triggered Active Review) ([ADAPT-02])**: Must specify 3 or more retry cycles as escalation trigger, Unverified edge cases or warnings, schema mutations, or attack surfaces: `**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`. Coordinator dispatches Stage 2 `code-reviewer` with `Workspace: "inherit"`, `"Model": "inherit"` to stress-test the implementation upon escalation.
+   - **Fast Path (~80% Clean Leaf Slices, 2 to 3 minute turnaround) ([ADAPT-01])**: Clears clean leaf slices with `<= 1` retry cycle (at most 1 retry cycle), 100% Deep Verification (zero Unverified warnings), and zero public attack surfaces or schema changes. Skips Stage 2; advances directly to Step 4.
+   - **Escalation Path (Risk-Triggered Active Review) ([ADAPT-02])**: Triggers Stage 2 Active Improvement Worker strictly on `>= 2` retry cycles (2 or more retry cycles), Unverified edge cases or warnings, schema mutations/migrations, or public attack surfaces: `**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`. Coordinator dispatches Stage 2 `code-reviewer` (`TypeName: "self"`, `Role: "Active Improvement Worker (<ticket-id>)"`, `Workspace: "inherit"`, `"Model": "inherit"`) to stress-test the implementation upon escalation.
 3. **Milestone 2 Notification (On Escalation)**:
    - Emit blockquote: `> 🔍 **Stage 2 (Improvement)**: Subagent `code-reviewer` active in background. Standing by for audit...`
 4. **Dispatch Active Improvement Worker & Dual-Mode Reviewer Invariant ([ADAPT-02], [IMPR-01], [IMPR-02], [EPHM-01], [TAG-01], [ZCOPY-01], [EDGE-ZCOPY-01], [ERR-ZCOPY-01])**:
