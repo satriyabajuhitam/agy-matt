@@ -844,6 +844,47 @@ class TestUnifiedCli(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, msg=f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
 
+    def test_sec01_cli_bootstrap_rejects_symlinked_issues_and_tickets(self) -> None:
+        """[SEC-01] CLI bootstrap rejects symlinked issues/ directory and symlinked ticket files with exit 2."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            outside_dir = root / "outside"
+            outside_dir.mkdir()
+            outside_secret = outside_dir / "01-secret.md"
+            outside_secret.write_text("# 01: SECRET_EXFIL_TITLE\n**Status:** ready-for-agent\n", encoding="utf-8")
+
+            # Case 1: Symlinked ticket file during bootstrap (no state.json)
+            ws1 = root / "ws1"
+            feat1 = ws1 / ".scratch" / "boot-file-link"
+            (feat1 / "issues").mkdir(parents=True)
+            (feat1 / "issues" / "01-secret.md").symlink_to(outside_secret)
+
+            proc1 = subprocess.run(
+                [str(AGY_MATT_BIN), "status", "--root", str(ws1), "--feature", "boot-file-link"],
+                cwd=str(ws1),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc1.returncode, 2, msg=f"STDOUT: {proc1.stdout}\nSTDERR: {proc1.stderr}")
+            self.assertNotIn("SECRET_EXFIL_TITLE", proc1.stdout)
+            self.assertFalse((feat1 / "state.json").exists())
+
+            # Case 2: Symlinked issues/ directory during bootstrap (no state.json)
+            ws2 = root / "ws2"
+            feat2 = ws2 / ".scratch" / "boot-dir-link"
+            feat2.mkdir(parents=True)
+            (feat2 / "issues").symlink_to(outside_dir)
+
+            proc2 = subprocess.run(
+                [str(AGY_MATT_BIN), "status", "--root", str(ws2), "--feature", "boot-dir-link"],
+                cwd=str(ws2),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc2.returncode, 2, msg=f"STDOUT: {proc2.stdout}\nSTDERR: {proc2.stderr}")
+            self.assertNotIn("SECRET_EXFIL_TITLE", proc2.stdout)
+            self.assertFalse((feat2 / "state.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

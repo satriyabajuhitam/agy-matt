@@ -29,6 +29,7 @@ from scripts.agy_matt.renderer import (
 )
 from scripts.agy_matt.state import (
     FeatureState,
+    PathConfinementError,
     PhaseState,
     TicketState,
     save_state,
@@ -846,6 +847,67 @@ class TestDashboardRenderer(unittest.TestCase):
 
             for row in [l for l in rendered.splitlines() if l.lstrip().startswith("|")]:
                 self.assertEqual(len(_split_unescaped_cells(row)), 5, f"Row column mismatch: {row!r}")
+
+    def test_sec01_renderer_rejects_symlinked_issues_and_tickets(self) -> None:
+        """[SEC-01] render_task_graph and write_task_graph reject symlinked issues/ dir and ticket files."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            outside_dir = root / "outside"
+            outside_dir.mkdir()
+            outside_secret = outside_dir / "01-secret.md"
+            outside_secret.write_text("# 01: TOP_SECRET_EXFIL_TITLE\n**Status:** ready-for-agent\n", encoding="utf-8")
+
+            # Case 1: Symlinked ticket file inside issues/
+            feat1 = root / "ws1" / ".scratch" / "render-sec-file"
+            (feat1 / "issues").mkdir(parents=True)
+            (feat1 / "issues" / "01-secret.md").symlink_to(outside_secret)
+            save_state(
+                feat1,
+                FeatureState(
+                    schemaVersion=2,
+                    feature="render-sec-file",
+                    title="Render Sec File",
+                    mission="Test",
+                    branch="feat/sec",
+                    createdAt="2026-11-26T12:00:00Z",
+                    updatedAt="2026-11-26T12:00:00Z",
+                    activePhase="implementation",
+                    phases=_make_phases(),
+                    tickets={"01": TicketState(file="01-secret.md", title="Placeholder")},
+                    reviewedCommits=[],
+                ),
+            )
+            with self.assertRaises(PathConfinementError):
+                render_task_graph(feat1)
+            with self.assertRaises(PathConfinementError):
+                write_task_graph(feat1)
+            self.assertFalse((feat1 / "task-graph.md").exists())
+
+            # Case 2: Symlinked issues/ directory
+            feat2 = root / "ws2" / ".scratch" / "render-sec-dir"
+            feat2.mkdir(parents=True)
+            (feat2 / "issues").symlink_to(outside_dir)
+            save_state(
+                feat2,
+                FeatureState(
+                    schemaVersion=2,
+                    feature="render-sec-dir",
+                    title="Render Sec Dir",
+                    mission="Test",
+                    branch="feat/sec",
+                    createdAt="2026-11-26T12:00:00Z",
+                    updatedAt="2026-11-26T12:00:00Z",
+                    activePhase="implementation",
+                    phases=_make_phases(),
+                    tickets={"01": TicketState(file="01-secret.md", title="Placeholder")},
+                    reviewedCommits=[],
+                ),
+            )
+            with self.assertRaises(PathConfinementError):
+                render_task_graph(feat2)
+            with self.assertRaises(PathConfinementError):
+                write_task_graph(feat2)
+            self.assertFalse((feat2 / "task-graph.md").exists())
 
 
 if __name__ == "__main__":

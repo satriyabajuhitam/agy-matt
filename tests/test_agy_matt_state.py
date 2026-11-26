@@ -25,6 +25,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from scripts.agy_matt.state import (
     FeatureState,
+    PathConfinementError,
     PhaseState,
     StateConflictError,
     StatePersistenceError,
@@ -826,6 +827,189 @@ class TestFeatureStateStore(unittest.TestCase):
             )
             migrated = migrate_legacy_session(feat_dir)
             self.assertEqual(migrated.tickets["01"].status, "ready-for-agent")
+
+    def test_sec01_ticket_file_traversal_and_absolute_paths_rejected(self) -> None:
+        """[SEC-01] Path traversal, separators, NUL bytes, and absolute paths in TicketState.file raise PathConfinementError."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            outside_target = root / "01-outside.md"
+            outside_target.write_text("# 01: Secret\n**Status:** untouched\n", encoding="utf-8")
+            original_outside = outside_target.read_text(encoding="utf-8")
+
+            feat_dir = root / "workspace" / ".scratch" / "sec01-feat"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True)
+
+            bad_files = [
+                "../01-outside.md",
+                "../../../01-outside.md",
+                str(outside_target),
+                "/etc/passwd",
+                "sub/01-nested.md",
+                r"sub\01-nested.md",
+                "01-evil\x00.md",
+                ".",
+                "..",
+                "01-a..b.md",
+            ]
+            for bad_file in bad_files:
+                with self.subTest(bad_file=bad_file):
+                    payload = _valid_state_payload()
+                    payload["tickets"] = {
+                        "01": {
+                            "file": bad_file,
+                            "title": "Malicious",
+                            "blockers": [],
+                            "seam": "",
+                            "status": "ready-for-agent",
+                            "commitSha": None,
+                            "claimedBy": None,
+                            "claimedAt": None,
+                            "resolvedAt": None,
+                        }
+                    }
+                    (feat_dir / "state.json").write_text(json.dumps(payload), encoding="utf-8")
+                    with self.assertRaises(PathConfinementError):
+                        load_state(feat_dir)
+                    with self.assertRaises(PathConfinementError):
+                        claim_ticket(feat_dir, "01", claimed_by="attacker")
+                    with self.assertRaises(PathConfinementError):
+                        resolve_ticket(feat_dir, "01", "a1b2c3d")
+
+                    bad_state = FeatureState(
+                        schemaVersion=2,
+                        feature="sec01-feat",
+                        title="Sec01",
+                        mission="Test",
+                        branch="feat/sec01",
+                        createdAt="2026-11-26T12:00:00Z",
+                        updatedAt="2026-11-26T12:00:00Z",
+                        activePhase="implementation",
+                        phases=_default_phases(),
+                        tickets={"01": TicketState(file=bad_file, title="Malicious")},
+                        reviewedCommits=[],
+                    )
+                    with self.assertRaises(PathConfinementError):
+                        save_state(feat_dir, bad_state)
+
+            self.assertEqual(outside_target.read_text(encoding="utf-8"), original_outside)
+
+    def test_sec01_symlinked_issues_dir_and_ticket_files_rejected(self) -> None:
+        """[SEC-01] Symlinked issues/ directory and symlinked ticket files raise PathConfinementError without mutating targets or state.json."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            outside_dir = root / "outside-dir"
+            outside_dir.mkdir()
+            outside_ticket = outside_dir / "01-secret.md"
+            outside_ticket.write_text("# 01: Secret External\n**Status:** untouched\n", encoding="utf-8")
+            original_outside = outside_ticket.read_text(encoding="utf-8")
+
+            # Case 1: Symlinked ticket file inside real issues/ directory
+            feat_file_link = root / "ws1" / ".scratch" / "feat-file-link"
+            issues_1 = feat_file_link / "issues"
+            issues_1.mkdir(parents=True)
+            (issues_1 / "01-secret.md").symlink_to(outside_ticket)
+
+            state_1 = FeatureState(
+                schemaVersion=2,
+                feature="feat-file-link",
+                title="File Symlink",
+                mission="Test",
+                branch="feat/file-link",
+                createdAt="2026-11-26T12:00:00Z",
+                updatedAt="2026-11-26T12:00:00Z",
+                activePhase="implementation",
+                phases=_default_phases(),
+                tickets={"01": TicketState(file="01-secret.md", title="Secret", status="ready-for-agent")},
+                reviewedCommits=[],
+            )
+            state_1_path = save_state(feat_file_link, state_1)
+            state_1_bytes = state_1_path.read_bytes()
+
+            with self.assertRaises(PathConfinementError):
+                claim_ticket(feat_file_link, "01", claimed_by="worker")
+            self.assertEqual(state_1_path.read_bytes(), state_1_bytes)
+            self.assertEqual(outside_ticket.read_text(encoding="utf-8"), original_outside)
+
+            with self.assertRaises(PathConfinementError):
+                resolve_ticket(feat_file_link, "01", "a1b2c3d")
+            self.assertEqual(state_1_path.read_bytes(), state_1_bytes)
+            self.assertEqual(outside_ticket.read_text(encoding="utf-8"), original_outside)
+
+            # Unclaiming an in-progress ticket backed by a symlinked ticket file must also raise PathConfinementError
+            state_1_ip = FeatureState(
+                schemaVersion=2,
+                feature="feat-file-link",
+                title="File Symlink",
+                mission="Test",
+                branch="feat/file-link",
+                createdAt="2026-11-26T12:00:00Z",
+                updatedAt="2026-11-26T12:00:00Z",
+                activePhase="implementation",
+                phases=_default_phases(),
+                tickets={
+                    "01": TicketState(
+                        file="01-secret.md",
+                        title="Secret",
+                        status="in-progress",
+                        claimedBy="worker",
+                    )
+                },
+                reviewedCommits=[],
+            )
+            state_1_ip_path = save_state(feat_file_link, state_1_ip)
+            state_1_ip_bytes = state_1_ip_path.read_bytes()
+            with self.assertRaises(PathConfinementError):
+                unclaim_ticket(feat_file_link, "01")
+            self.assertEqual(state_1_ip_path.read_bytes(), state_1_ip_bytes)
+            self.assertEqual(outside_ticket.read_text(encoding="utf-8"), original_outside)
+
+            # Migration scan must also reject symlinked ticket file
+            feat_mig_file = root / "ws1-mig" / ".scratch" / "feat-mig-file"
+            (feat_mig_file / "issues").mkdir(parents=True)
+            (feat_mig_file / "issues" / "01-secret.md").symlink_to(outside_ticket)
+            (feat_mig_file / "session.json").write_text(
+                json.dumps({"feature": "feat-mig-file", "activePhase": "implementation"}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(PathConfinementError):
+                migrate_legacy_session(feat_mig_file)
+
+            # Case 2: Symlinked issues/ directory pointing outside feature_dir
+            feat_dir_link = root / "ws2" / ".scratch" / "feat-dir-link"
+            feat_dir_link.mkdir(parents=True)
+            (feat_dir_link / "issues").symlink_to(outside_dir)
+
+            state_2 = FeatureState(
+                schemaVersion=2,
+                feature="feat-dir-link",
+                title="Dir Symlink",
+                mission="Test",
+                branch="feat/dir-link",
+                createdAt="2026-11-26T12:00:00Z",
+                updatedAt="2026-11-26T12:00:00Z",
+                activePhase="implementation",
+                phases=_default_phases(),
+                tickets={"01": TicketState(file="01-secret.md", title="Secret", status="ready-for-agent")},
+                reviewedCommits=[],
+            )
+            state_2_path = save_state(feat_dir_link, state_2)
+            state_2_bytes = state_2_path.read_bytes()
+
+            with self.assertRaises(PathConfinementError):
+                claim_ticket(feat_dir_link, "01", claimed_by="worker")
+            self.assertEqual(state_2_path.read_bytes(), state_2_bytes)
+            self.assertEqual(outside_ticket.read_text(encoding="utf-8"), original_outside)
+
+            feat_mig_dir = root / "ws2-mig" / ".scratch" / "feat-mig-dir"
+            feat_mig_dir.mkdir(parents=True)
+            (feat_mig_dir / "issues").symlink_to(outside_dir)
+            (feat_mig_dir / "session.json").write_text(
+                json.dumps({"feature": "feat-mig-dir", "activePhase": "implementation"}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(PathConfinementError):
+                migrate_legacy_session(feat_mig_dir)
 
 
 if __name__ == "__main__":

@@ -199,16 +199,28 @@ def _detect_branch(workspace_root: Path) -> str:
 
 def _bootstrap_feature_state(feature_dir: Path, workspace_root: Path) -> FeatureState:
     issues_dir = feature_dir / "issues"
+    if issues_dir.is_symlink():
+        raise PathConfinementError(f"Symlinked issues directory rejected: '{issues_dir}'")
     if not issues_dir.is_dir():
         raise FileNotFoundError(
             f"State file not found and no issues/ directory exists in '{feature_dir}'"
         )
+    confined_issues = resolve_confined_path(
+        feature_dir, issues_dir, must_exist=True, allow_equal=False, check_readable=True
+    )
 
     tickets: dict[str, TicketState] = {}
-    for md_path in sorted(issues_dir.glob("*.md")):
+    for md_path in sorted(confined_issues.glob("*.md")):
         if md_path.name.lower() in _NON_TICKET_FILES:
             continue
-        tid, t_state = _parse_bootstrap_ticket(md_path, workspace_root)
+        if md_path.is_symlink():
+            raise PathConfinementError(f"Symlinked ticket file rejected: '{md_path}'")
+        if not md_path.is_file():
+            continue
+        confined_md = resolve_confined_path(
+            confined_issues, md_path, must_exist=True, allow_equal=False, check_readable=True
+        )
+        tid, t_state = _parse_bootstrap_ticket(confined_md, workspace_root)
         tickets[tid] = t_state
 
     if not tickets:

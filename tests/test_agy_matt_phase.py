@@ -32,6 +32,7 @@ from scripts.agy_matt.phase import (
 from scripts.agy_matt.renderer import write_task_graph
 from scripts.agy_matt.state import (
     FeatureState,
+    PathConfinementError,
     PhaseState,
     StateConflictError,
     StateValidationError,
@@ -759,6 +760,70 @@ class TestJsonFirstStrictReconciler(unittest.TestCase):
             self.assertIn("⏭️ bypassed", res_bypass.status)
             r_pr = start_phase(feat_dir, "pr")
             self.assertEqual(r_pr.status, "🟡 in-progress")
+
+    def test_sec01_phase_scan_and_reconcile_reject_symlinked_issues_and_tickets(self) -> None:
+        """[SEC-01] scan_resolved_ticket_ids and reconcile_feature reject symlinked issues/ dir and ticket files."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            outside_dir = root / "outside"
+            outside_dir.mkdir()
+            outside_file = outside_dir / "01-outside.md"
+            outside_file.write_text("# 01: Outside\n**Status:** in-progress\n", encoding="utf-8")
+            original_outside = outside_file.read_text(encoding="utf-8")
+
+            # Case 1: Symlinked ticket file inside issues/
+            repo1 = root / "repo1"
+            repo1.mkdir()
+            _init_git_repo(repo1, branch="main")
+            _commit_file(repo1, "src/a.py", "a = 1\n", "feat(01): complete ticket 01")
+            feat1 = _setup_feature(
+                repo1,
+                branch="main",
+                tickets={
+                    "01": TicketState(
+                        file="01-outside.md",
+                        title="Outside",
+                        blockers=[],
+                        seam="",
+                        status="in-progress",
+                    )
+                },
+            )
+            (feat1 / "issues").mkdir(parents=True, exist_ok=True)
+            (feat1 / "issues" / "01-outside.md").symlink_to(outside_file)
+
+            with self.assertRaises(PathConfinementError):
+                scan_resolved_ticket_ids(feat1)
+            with self.assertRaises(PathConfinementError):
+                reconcile_feature(feat1)
+            self.assertEqual(outside_file.read_text(encoding="utf-8"), original_outside)
+
+            # Case 2: Symlinked issues/ directory
+            repo2 = root / "repo2"
+            repo2.mkdir()
+            _init_git_repo(repo2, branch="main")
+            feat2 = _setup_feature(
+                repo2,
+                branch="main",
+                tickets={
+                    "01": TicketState(
+                        file="01-outside.md",
+                        title="Outside",
+                        blockers=[],
+                        seam="",
+                        status="in-progress",
+                    )
+                },
+            )
+            if (feat2 / "issues").exists():
+                (feat2 / "issues").rmdir()
+            (feat2 / "issues").symlink_to(outside_dir)
+
+            with self.assertRaises(PathConfinementError):
+                scan_resolved_ticket_ids(feat2)
+            with self.assertRaises(PathConfinementError):
+                reconcile_feature(feat2)
+            self.assertEqual(outside_file.read_text(encoding="utf-8"), original_outside)
 
 
 if __name__ == "__main__":

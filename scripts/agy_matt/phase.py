@@ -19,6 +19,7 @@ from .dag import DagCycleError, compute_active_frontier, parse_ticket_blockers
 from .renderer import ScaffoldEmptyError, write_task_graph
 from .state import (
     FeatureState,
+    PathConfinementError,
     StateConflictError,
     StateValidationError,
     TicketState,
@@ -28,6 +29,7 @@ from .state import (
     _utc_now_iso,
     load_state,
     normalize_commit_sha,
+    resolve_confined_path,
     resolve_ticket,
     save_state,
 )
@@ -474,12 +476,24 @@ def _parse_ticket_frontmatter(ticket_path: Path) -> _DiskFrontmatter:
 
 def _scan_issues_frontmatter(issues_dir: Path) -> dict[str, _DiskFrontmatter]:
     records: dict[str, _DiskFrontmatter] = {}
+    if issues_dir.is_symlink():
+        raise PathConfinementError(f"Symlinked issues directory rejected: '{issues_dir}'")
     if not issues_dir.is_dir():
         return records
-    for path in sorted(issues_dir.glob("*.md")):
-        if not path.is_file() or path.name.lower() in _NON_TICKET_FILES:
+    confined_issues = resolve_confined_path(
+        issues_dir.parent, issues_dir, must_exist=True, allow_equal=False, check_readable=True
+    )
+    for path in sorted(confined_issues.glob("*.md")):
+        if path.name.lower() in _NON_TICKET_FILES:
             continue
-        parsed = _parse_ticket_frontmatter(path)
+        if path.is_symlink():
+            raise PathConfinementError(f"Symlinked ticket file rejected: '{path}'")
+        if not path.is_file():
+            continue
+        confined_path = resolve_confined_path(
+            confined_issues, path, must_exist=True, allow_equal=False, check_readable=True
+        )
+        parsed = _parse_ticket_frontmatter(confined_path)
         records[parsed.tid] = parsed
     return records
 
@@ -648,6 +662,8 @@ def _validate_start_prerequisites(
 
 def _render_dashboard_if_available(base_dir: Path, state: FeatureState) -> Path | None:
     issues_dir = base_dir / "issues"
+    if issues_dir.is_symlink():
+        raise PathConfinementError(f"Symlinked issues directory rejected: '{issues_dir}'")
     if not issues_dir.is_dir():
         return None
     try:
@@ -968,6 +984,8 @@ def scan_resolved_ticket_ids(
             known_ids.add(tid)
             if _is_resolved_status(t_state.status):
                 resolved.add(tid)
+    elif (base_dir / "issues").is_symlink():
+        raise PathConfinementError(f"Symlinked issues directory rejected: '{base_dir / 'issues'}'")
     elif not (base_dir / "issues").is_dir():
         raise FileNotFoundError(
             f"Neither state.json nor issues/ directory found in '{base_dir}'"

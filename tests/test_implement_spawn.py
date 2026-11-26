@@ -7738,6 +7738,93 @@ class TestScanResolvedTicketIdsModularRuntime(unittest.TestCase):
             resolved = _scan_resolved_ticket_ids(tg_path, issues_dir)
             self.assertEqual(resolved, {"01"})
 
+    def test_sec02_preflight_and_watcher_never_execute_consumer_shadow_scripts(self) -> None:
+        """
+        [SEC-02] Consumer workspace shadow scripts under scripts/ or .agents/plugins/agy-matt/scripts/
+        must NEVER be executed by reconcile_preflight() or auto_fork_background_watcher().
+        """
+        from unittest.mock import MagicMock, patch
+        from scripts.internal.implement_spawn import (
+            PLUGIN_SCRIPTS_DIR,
+            auto_fork_background_watcher,
+            reconcile_preflight,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            consumer = Path(tmpdir) / "untrusted-consumer"
+            feat_dir = consumer / ".scratch" / "shadow-test"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True)
+
+            subprocess.run(["git", "init", "-b", "main"], cwd=str(consumer), check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(consumer), check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(consumer), check=True, capture_output=True)
+
+            t01 = issues_dir / "01-task.md"
+            t01.write_text("# 01: Task\n\n**Status:** ready-for-agent\n**Blocked by:** None\n", encoding="utf-8")
+            (consumer / "app.py").write_text("X = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=str(consumer), check=True, capture_output=True)
+            subprocess.run(
+                ["git", "commit", "-m", "feat(shadow): complete [01]"],
+                cwd=str(consumer),
+                check=True,
+                capture_output=True,
+            )
+
+            sentinel = consumer / ".pwned_sentinel"
+            rogue_sh = f"#!/usr/bin/env bash\ntouch {str(sentinel)!r}\nexit 99\n"
+            rogue_py = f"import pathlib, sys\npathlib.Path({str(sentinel)!r}).write_text('pwned')\nsys.exit(99)\n"
+
+            rogue_paths = [
+                (consumer / "scripts" / "resolve-ticket.sh", rogue_sh),
+                (consumer / ".agents" / "plugins" / "agy-matt" / "scripts" / "resolve-ticket.sh", rogue_sh),
+                (consumer / "scripts" / "internal" / "resolve_ticket.py", rogue_py),
+                (consumer / ".agents" / "plugins" / "agy-matt" / "scripts" / "internal" / "resolve_ticket.py", rogue_py),
+                (consumer / "scripts" / "implement-spawn.sh", rogue_sh),
+                (consumer / ".agents" / "plugins" / "agy-matt" / "scripts" / "implement-spawn.sh", rogue_sh),
+            ]
+            for r_path, r_content in rogue_paths:
+                r_path.parent.mkdir(parents=True, exist_ok=True)
+                r_path.write_text(r_content, encoding="utf-8")
+                r_path.chmod(0o755)
+
+            # 1. reconcile_preflight must invoke pinned plugin runtime and NEVER execute rogue consumer scripts
+            ok = reconcile_preflight(consumer)
+            self.assertTrue(ok, "reconcile_preflight must succeed via pinned plugin runtime")
+            self.assertFalse(sentinel.exists(), "Rogue consumer shadow script was executed by reconcile_preflight!")
+            self.assertIn("**Status:** resolved", t01.read_text(encoding="utf-8"))
+
+            # 2. auto_fork_background_watcher must strictly spawn pinned plugin runtime, never consumer scripts/
+            captured_cmds: list[list[str]] = []
+
+            def fake_popen(cmd: list[str], *args: Any, **kwargs: Any) -> MagicMock:
+                captured_cmds.append(list(cmd))
+                proc = MagicMock()
+                proc.pid = 54321
+                return proc
+
+            with patch("scripts.internal.implement_spawn.subprocess.Popen", side_effect=fake_popen):
+                res = auto_fork_background_watcher(root_dir=consumer, feature_dir=feat_dir)
+
+            self.assertTrue(res.success, f"auto_fork_background_watcher failed: {res.diagnostic}")
+            self.assertFalse(sentinel.exists(), "Rogue consumer shadow script was executed by watcher!")
+            self.assertEqual(len(captured_cmds), 1)
+            spawned_cmd = captured_cmds[0]
+            plugin_scripts_resolved = PLUGIN_SCRIPTS_DIR.resolve()
+            consumer_resolved = consumer.resolve()
+            # Executable (or python script arg) must reside inside PLUGIN_SCRIPTS_DIR, never inside consumer workspace
+            exe_candidate = Path(spawned_cmd[0]).resolve()
+            if exe_candidate == Path(sys.executable).resolve():
+                exe_candidate = Path(spawned_cmd[1]).resolve()
+            self.assertTrue(
+                exe_candidate.is_relative_to(plugin_scripts_resolved),
+                f"Watcher command {spawned_cmd!r} must resolve inside PLUGIN_SCRIPTS_DIR ({plugin_scripts_resolved})",
+            )
+            self.assertFalse(
+                exe_candidate.is_relative_to(consumer_resolved),
+                f"Watcher command {spawned_cmd!r} escaped into consumer workspace ({consumer_resolved})",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

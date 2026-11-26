@@ -18,11 +18,13 @@ import tempfile
 from .dag import DagCycleError, compute_active_frontier, parse_ticket_blockers
 from .state import (
     FeatureState,
+    PathConfinementError,
     PhaseState,
     StateError,
     StatePersistenceError,
     TicketState,
     load_state,
+    resolve_confined_path,
     short_commit_sha,
 )
 
@@ -226,17 +228,30 @@ def _parse_single_ticket_md(ticket_path: Path) -> _DiskTicket:
 
 def _scan_issue_tickets(base_dir: Path) -> dict[str, _DiskTicket]:
     issues_dir = base_dir / "issues"
+    if issues_dir.is_symlink():
+        raise PathConfinementError(f"Symlinked issues directory rejected: '{issues_dir}'")
     if not issues_dir.is_dir():
         raise ScaffoldEmptyError(
             f"[ERR-SCAFFOLD-EMPTY] No ticket files found in .scratch/{base_dir.name}/issues/. "
             "Deconstruct spec before rendering dashboard."
         )
+    confined_issues = resolve_confined_path(
+        base_dir, issues_dir, must_exist=True, allow_equal=False, check_readable=True
+    )
 
-    ticket_files = [
-        p
-        for p in sorted(issues_dir.glob("*.md"))
-        if p.is_file() and p.name.lower() not in _NON_TICKET_FILES
-    ]
+    ticket_files: list[Path] = []
+    for p in sorted(confined_issues.glob("*.md")):
+        if p.name.lower() in _NON_TICKET_FILES:
+            continue
+        if p.is_symlink():
+            raise PathConfinementError(f"Symlinked ticket file rejected: '{p}'")
+        if not p.is_file():
+            continue
+        ticket_files.append(
+            resolve_confined_path(
+                confined_issues, p, must_exist=True, allow_equal=False, check_readable=True
+            )
+        )
     if not ticket_files:
         raise ScaffoldEmptyError(
             f"[ERR-SCAFFOLD-EMPTY] No ticket files found in .scratch/{base_dir.name}/issues/. "

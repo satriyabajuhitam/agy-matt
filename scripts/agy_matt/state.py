@@ -362,6 +362,18 @@ def _validate_ticket_key_and_file(tid: str, file_name: str, source: Path) -> Non
         raise StateValidationError(
             f"{source}: field 'tickets' has invalid ticket ID {tid!r} (expected canonical 2-digit ID)"
         )
+    if (
+        "\x00" in file_name
+        or "/" in file_name
+        or "\\" in file_name
+        or ".." in file_name
+        or file_name in (".", "..")
+        or Path(file_name).is_absolute()
+        or Path(file_name).name != file_name
+    ):
+        raise PathConfinementError(
+            f"{source}: field 'tickets.{tid}.file' ({file_name!r}) must be a single confined filename without path separators or traversal"
+        )
     stem_match = re.match(r"^([0-9]{1,3})(?:[-_.]|$)", Path(file_name).stem)
     if stem_match:
         file_tid = f"{int(stem_match.group(1)):02d}"
@@ -613,12 +625,24 @@ def _normalize_ticket_status(raw_status: str) -> str:
 
 def _scan_issues_dir(issues_dir: Path) -> dict[str, TicketState]:
     tickets: dict[str, TicketState] = {}
+    if issues_dir.is_symlink():
+        raise PathConfinementError(f"Symlinked issues directory rejected: '{issues_dir}'")
     if not issues_dir.is_dir():
         return tickets
+    confined_issues = resolve_confined_path(
+        issues_dir.parent, issues_dir, must_exist=True, allow_equal=False, check_readable=True
+    )
 
-    for ticket_path in sorted(issues_dir.glob("*.md")):
+    for ticket_path in sorted(confined_issues.glob("*.md")):
         if ticket_path.name.lower() in ("readme.md", "index.md", "task-graph.md", "spec.md"):
             continue
+        if ticket_path.is_symlink():
+            raise PathConfinementError(f"Symlinked ticket file rejected: '{ticket_path}'")
+        if not ticket_path.is_file():
+            continue
+        ticket_path = resolve_confined_path(
+            confined_issues, ticket_path, must_exist=True, allow_equal=False, check_readable=True
+        )
         content = ticket_path.read_text(encoding="utf-8").replace("\r\n", "\n")
 
         m_id = re.match(r"^([0-9]{1,3})", ticket_path.stem)
@@ -1419,11 +1443,27 @@ def _persist_state_with_frontmatter(
     new_status: str,
     commit_sha: str | None = None,
 ) -> None:
+    issues_raw = base_dir / "issues"
+    ticket_path: Path | None = None
+    if issues_raw.exists() or issues_raw.is_symlink():
+        if issues_raw.is_symlink():
+            raise PathConfinementError(f"Symlinked issues directory rejected: '{issues_raw}'")
+        confined_issues = resolve_confined_path(
+            base_dir, issues_raw, must_exist=True, allow_equal=False, check_readable=True
+        )
+        resolved_ticket = resolve_confined_path(
+            confined_issues, ticket_file, must_exist=False, allow_equal=False
+        )
+        raw_ticket = confined_issues / ticket_file
+        if raw_ticket.is_symlink():
+            raise PathConfinementError(f"Symlinked ticket file rejected: '{raw_ticket}'")
+        if resolved_ticket.is_file():
+            ticket_path = resolved_ticket
+
     state_path = base_dir / "state.json"
     prior_bytes = state_path.read_bytes() if state_path.is_file() else None
     save_state(base_dir, state)
-    ticket_path = base_dir / "issues" / ticket_file
-    if ticket_path.is_file():
+    if ticket_path is not None:
         try:
             _update_ticket_frontmatter(ticket_path, new_status, commit_sha=commit_sha)
         except StatePersistenceError:

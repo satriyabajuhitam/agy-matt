@@ -1703,36 +1703,28 @@ def reconcile_preflight(
 ) -> bool:
     """
     [GATE-01] Autonomous commit and disk state reconciliation pre-flight gate.
-    Executes ./scripts/resolve-ticket.sh --reconcile (or resolve_ticket.py --reconcile)
-    to synchronize uncommitted Git commits before computing candidate tickets.
+    Strictly invokes the pinned plugin runtime entrypoint to synchronize Git commits
+    without ever executing scripts from an untrusted consumer workspace.
     """
     root_path = Path(root_dir).resolve() if root_dir else find_workspace_root()
 
-    candidates = [
-        root_path / "scripts" / "resolve-ticket.sh",
-        root_path / ".agents" / "plugins" / "agy-matt" / "scripts" / "resolve-ticket.sh",
-        REPO_ROOT / "scripts" / "resolve-ticket.sh",
-    ]
-    script_path = next((c for c in candidates if c.is_file() and os.access(c, os.X_OK)), None)
-    if not script_path:
-        script_path = next((c for c in candidates if c.is_file()), None)
-
     cmd: list[str] = []
-    if script_path:
-        cmd = [str(script_path), "--reconcile", f"--root={root_path}"]
+    plugin_cli = PLUGIN_SCRIPTS_DIR / "agy-matt"
+    plugin_resolve_sh = PLUGIN_SCRIPTS_DIR / "resolve-ticket.sh"
+    plugin_resolve_py = PLUGIN_SCRIPTS_DIR / "internal" / "resolve_ticket.py"
+
+    if plugin_cli.is_file() and os.access(plugin_cli, os.X_OK):
+        cmd = [str(plugin_cli), "reconcile", "--root", str(root_path)]
+        if tracker_dir:
+            cmd.extend(["--tracker-dir", str(tracker_dir)])
+    elif plugin_resolve_sh.is_file() and os.access(plugin_resolve_sh, os.X_OK):
+        cmd = [str(plugin_resolve_sh), "--reconcile", f"--root={root_path}"]
         if tracker_dir:
             cmd.append(f"--tracker-dir={tracker_dir}")
-    else:
-        py_candidates = [
-            root_path / "scripts" / "internal" / "resolve_ticket.py",
-            root_path / ".agents" / "plugins" / "agy-matt" / "scripts" / "internal" / "resolve_ticket.py",
-            REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py",
-        ]
-        py_path = next((c for c in py_candidates if c.is_file()), None)
-        if py_path:
-            cmd = [sys.executable, str(py_path), "--reconcile", f"--root={root_path}"]
-            if tracker_dir:
-                cmd.append(f"--tracker-dir={tracker_dir}")
+    elif plugin_resolve_py.is_file():
+        cmd = [sys.executable, str(plugin_resolve_py), "--reconcile", f"--root={root_path}"]
+        if tracker_dir:
+            cmd.append(f"--tracker-dir={tracker_dir}")
 
     if not cmd:
         return False
@@ -4164,16 +4156,17 @@ def auto_fork_background_watcher(
         if command is not None:
             cmd = list(command)
         else:
-            sh_script = resolved_root / "scripts" / "implement-spawn.sh"
-            if not sh_script.is_file():
-                sh_script = REPO_ROOT / "scripts" / "implement-spawn.sh"
+            # Strictly spawn the pinned plugin runtime watcher; never execute consumer workspace scripts/
+            plugin_cli = PLUGIN_SCRIPTS_DIR / "agy-matt"
+            plugin_sh = PLUGIN_SCRIPTS_DIR / "implement-spawn.sh"
+            plugin_py = PLUGIN_SCRIPTS_DIR / "internal" / "implement_spawn.py"
 
-            if sys.platform != "win32" and sh_script.is_file() and os.access(sh_script, os.X_OK):
-                cmd = [str(sh_script), "--watch", "--root", str(resolved_root)]
+            if sys.platform != "win32" and plugin_cli.is_file() and os.access(plugin_cli, os.X_OK):
+                cmd = [str(plugin_cli), "spawn", "--watch", "--root", str(resolved_root)]
+            elif sys.platform != "win32" and plugin_sh.is_file() and os.access(plugin_sh, os.X_OK):
+                cmd = [str(plugin_sh), "--watch", "--root", str(resolved_root)]
             else:
-                py_impl = REPO_ROOT / "scripts" / "internal" / "implement_spawn.py"
-                if not py_impl.is_file():
-                    py_impl = Path(__file__).resolve()
+                py_impl = plugin_py if plugin_py.is_file() else Path(__file__).resolve()
                 cmd = [sys.executable, str(py_impl), "--watch", "--root", str(resolved_root)]
 
             if safe_timeout != 3600:
