@@ -820,6 +820,30 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertEqual(rc_spec_help, 0)
             self.assertIn("validate", stdout_buf.getvalue())
 
+    def test_resolve_accepts_suppressed_artifact_path_flag(self) -> None:
+        """agy-matt resolve accepts legacy --artifact-path compatibility flag and exits 0."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "workspace"
+            root.mkdir()
+            _feat_dir, sha_01 = _seed_feature_workspace(root, with_git=True, with_initial_state=True)
+
+            proc = subprocess.run(
+                [
+                    str(REPO_ROOT / "scripts" / "agy-matt"),
+                    "resolve",
+                    "01",
+                    sha_01,
+                    "--artifact-path",
+                    "/tmp/ignored",
+                    "--root",
+                    str(root),
+                ],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3906,21 +3906,11 @@ def render_task_dashboard(
     else:
         scanned_tickets = [tickets_or_tracker]
 
-    lifecycle_phase_overrides: dict[int | str, str] = {}
     if tg_disk_file and tg_disk_file.is_file():
         try:
             tg_raw = tg_disk_file.read_text(encoding="utf-8")
             if not include_mermaid and re.search(r"```mermaid|subgraph\s+S_", tg_raw):
                 include_mermaid = True
-            for raw_l in tg_raw.splitlines():
-                ls = raw_l.strip()
-                if ls.startswith("|"):
-                    cols = [c.strip() for c in ls.split("|")]
-                    if len(cols) >= 7 and re.match(r"^[1-8]$", cols[1]):
-                        p_num = int(cols[1])
-                        p_status = cols[3]
-                        if p_status and any(k in p_status.lower() for k in ("bypassed", "fix-loop", "escalated", "skipped")):
-                            lifecycle_phase_overrides[p_num] = p_status
             is_tg_valid, tg_errors = validate_task_graph_schema(tg_raw, validator=v)
             if not is_tg_valid:
                 tg_display = _normalize_ticket_display_path(tg_disk_file, root_dir=base_root)
@@ -4002,6 +3992,17 @@ def render_task_dashboard(
     all_resolved = total_tickets > 0 and resolved_count >= total_tickets
 
     anchor_data: dict[str, Any] = {}
+    state_dir_cand = (
+        tg_disk_file.parent
+        if tg_disk_file
+        else (
+            (base_root / ".scratch" / detected_slug)
+            if (detected_slug and base_root)
+            else (Path(".scratch") / detected_slug if detected_slug else None)
+        )
+    )
+    has_state_json = bool(state_dir_cand and (state_dir_cand / "state.json").is_file())
+
     if session_anchor:
         if isinstance(session_anchor, dict):
             anchor_data = dict(session_anchor)
@@ -4012,9 +4013,13 @@ def render_task_dashboard(
                     anchor_data = l_data
             except Exception:
                 pass
-    elif detected_slug:
+    elif detected_slug and not has_state_json:
         try:
-            cand = Path(".scratch") / detected_slug / "session.json"
+            cand = (
+                (base_root / ".scratch" / detected_slug / "session.json")
+                if base_root
+                else (Path(".scratch") / detected_slug / "session.json")
+            )
             if cand.is_file():
                 l_data = v.read_session_anchor(cand.parent)
                 if isinstance(l_data, dict):
@@ -4022,7 +4027,15 @@ def render_task_dashboard(
         except Exception:
             pass
 
-    merged_phase_overrides: dict[int | str, str] = dict(lifecycle_phase_overrides)
+    merged_phase_overrides: dict[int | str, str] = {}
+    if has_state_json and state_dir_cand is not None:
+        try:
+            persisted_state = agy_load_state(state_dir_cand)
+            for p_key, p_obj in persisted_state.phases.items():
+                if p_key != "4" and p_obj.status and p_obj.status != "⬜ pending":
+                    merged_phase_overrides[int(p_key)] = p_obj.status
+        except Exception:
+            pass
     if anchor_data:
         anc_overrides = anchor_data.get("phaseOverrides") or anchor_data.get("phase_overrides")
         if anc_overrides and isinstance(anc_overrides, dict):

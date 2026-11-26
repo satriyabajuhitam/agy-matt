@@ -17,6 +17,8 @@ import re
 import subprocess
 import tempfile
 
+from .dag import strip_fenced_code_blocks
+
 SCHEMA_VERSION: int = 2
 PHASE_KEYS: tuple[str, ...] = ("1", "2", "3", "4", "5", "6", "7", "8")
 
@@ -672,7 +674,8 @@ def _scan_issues_dir(issues_dir: Path) -> dict[str, TicketState]:
             idx += 1
 
         if "status" not in meta:
-            m_plain_status = re.search(r"(?im)^[ \t]*Status:[ \t]*(.+)$", content)
+            unfenced = strip_fenced_code_blocks(content)
+            m_plain_status = re.search(r"(?im)^[ \t]*Status:[ \t]*(.+)$", unfenced)
             if m_plain_status:
                 meta["status"] = re.sub(r"<!--.*?-->", "", m_plain_status.group(1)).strip()
 

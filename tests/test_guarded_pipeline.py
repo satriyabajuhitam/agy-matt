@@ -4311,7 +4311,7 @@ class TestFilesystemIoResilience(unittest.TestCase):
         from unittest.mock import patch
         import errno
 
-        with patch("scripts.internal.resolve_ticket.update_task_graph_progress") as mock_tg:
+        with patch("scripts.internal.resolve_ticket._sync_task_graph_via_agy_matt") as mock_tg:
             mock_tg.side_effect = OSError(errno.ENOSPC, "No space left on device", str(self.task_graph_file))
 
             with self.assertRaises(FilesystemSyncError) as ctx:

@@ -871,23 +871,39 @@ def _load_plugin_internal_module(module_filename: str, module_alias: str) -> Mod
         sys.path.insert(0, plugin_root_str)
 
     # Pin `scripts` and `scripts.internal` package namespaces strictly to PLUGIN_ROOT
-    # so a consumer repo's `scripts/__init__.py` can never shadow plugin internals.
-    for mod_name in list(sys.modules):
-        if mod_name == "scripts" or mod_name.startswith("scripts.internal"):
-            sys.modules.pop(mod_name, None)
+    # so a consumer repo's `scripts/__init__.py` can never shadow plugin internals,
+    # without evicting already-pinned plugin modules in the same Python process.
+    expected_scripts_dir = str((PLUGIN_ROOT / "scripts").resolve())
+    expected_internal_dir = str((PLUGIN_ROOT / "scripts" / "internal").resolve())
+    existing_scripts = sys.modules.get("scripts")
+    existing_internal = sys.modules.get("scripts.internal")
+    scripts_paths = [
+        str(Path(p).resolve())
+        for p in (getattr(existing_scripts, "__path__", None) or [])
+    ]
+    internal_paths = [
+        str(Path(p).resolve())
+        for p in (getattr(existing_internal, "__path__", None) or [])
+    ]
+    scripts_pinned = existing_scripts is not None and expected_scripts_dir in scripts_paths
+    internal_pinned = existing_internal is None or expected_internal_dir in internal_paths
+    if not (scripts_pinned and internal_pinned):
+        for mod_name in list(sys.modules):
+            if mod_name == "scripts" or mod_name.startswith("scripts.internal"):
+                sys.modules.pop(mod_name, None)
 
-    scripts_pkg = ModuleType("scripts")
-    scripts_pkg.__path__ = [str(PLUGIN_ROOT / "scripts")]
-    scripts_pkg.__package__ = "scripts"
-    sys.modules["scripts"] = scripts_pkg
+        scripts_pkg = ModuleType("scripts")
+        scripts_pkg.__path__ = [str(PLUGIN_ROOT / "scripts")]
+        scripts_pkg.__package__ = "scripts"
+        sys.modules["scripts"] = scripts_pkg
 
-    internal_pkg = ModuleType("scripts.internal")
-    internal_pkg.__path__ = [str(PLUGIN_ROOT / "scripts" / "internal")]
-    internal_pkg.__package__ = "scripts.internal"
-    internal_init = PLUGIN_ROOT / "scripts" / "internal" / "__init__.py"
-    if internal_init.is_file():
-        internal_pkg.__file__ = str(internal_init)
-    sys.modules["scripts.internal"] = internal_pkg
+        internal_pkg = ModuleType("scripts.internal")
+        internal_pkg.__path__ = [str(PLUGIN_ROOT / "scripts" / "internal")]
+        internal_pkg.__package__ = "scripts.internal"
+        internal_init = PLUGIN_ROOT / "scripts" / "internal" / "__init__.py"
+        if internal_init.is_file():
+            internal_pkg.__file__ = str(internal_init)
+        sys.modules["scripts.internal"] = internal_pkg
 
     target_path = resolve_confined_path(
         PLUGIN_ROOT,
@@ -966,7 +982,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command", help="Canonical subcommand")
 
-    # 1. claim
     p_claim = subparsers.add_parser("claim", help="Atomically claim or unclaim a ticket")
     p_claim.add_argument("ticket_id", nargs="?", default="", help="Ticket identifier (e.g. 01)")
     p_claim.add_argument("--unclaim", "--reset", dest="unclaim", action="store_true", help="Release claim")
@@ -974,7 +989,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_claim.add_argument("--branch", default="", help="Active git branch")
     _add_workspace_flags(p_claim)
 
-    # 2. resolve
     p_resolve = subparsers.add_parser("resolve", help="Atomically resolve a ticket with verified commit SHA")
     p_resolve.add_argument("ticket_id", nargs="?", default="", help="Ticket identifier (e.g. 01)")
     p_resolve.add_argument("commit_sha", nargs="?", default="", help="Commit SHA or ref")
@@ -1016,11 +1030,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Validate ticket concurrency status",
     )
-    parser.add_argument("--artifact-path", dest="artifact_path", default=None, help=argparse.SUPPRESS)
+    p_resolve.add_argument("--artifact-path", dest="artifact_path", default=None, help=argparse.SUPPRESS)
     _add_legacy_suppressed_flags(p_resolve)
     _add_workspace_flags(p_resolve)
 
-    # 3. report
     p_report = subparsers.add_parser("report", help="Report evaluation phase start or PASS/FAIL verdict")
     p_report.add_argument("phase", nargs="?", default="", help="Evaluation phase (code-review, security-audit, pr, retro)")
     p_report.add_argument("verdict", nargs="?", default="", help="Evaluation verdict (PASS or FAIL)")
@@ -1042,14 +1055,12 @@ def build_parser() -> argparse.ArgumentParser:
     _add_legacy_suppressed_flags(p_report)
     _add_workspace_flags(p_report)
 
-    # 4. render
     p_render = subparsers.add_parser("render", help="Render task-graph.md unidirectionally from state.json")
     p_render.add_argument("target", nargs="?", default=None, help="Optional feature slug or directory")
     p_render.add_argument("--mermaid", action="store_true", help="Include Mermaid dependency DAG")
     p_render.add_argument("--lean", action="store_true", help=argparse.SUPPRESS)
     _add_workspace_flags(p_render)
 
-    # 5. reconcile
     p_reconcile = subparsers.add_parser("reconcile", help="Reconcile ticket states against Git commit history")
     p_reconcile.add_argument("tickets", nargs="*", default=[], help="Optional ticket IDs or feature/tracker directory")
     p_reconcile.add_argument("--base-branch", dest="base_branch", default=None, help="Base branch for git log scope")
@@ -1060,15 +1071,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_reconcile.add_argument("--stream", action="store_true", help=argparse.SUPPRESS)
     _add_workspace_flags(p_reconcile)
 
-    # 6. status
     p_status = subparsers.add_parser("status", help="Display active phase, progress, and frontier state")
     p_status.add_argument("--json", action="store_true", help="Emit machine-readable JSON status")
     _add_workspace_flags(p_status)
 
-    # 7. spec (documented for --help; dispatched directly in main)
+    # Dispatched directly in main() before argparse; registered here for --help.
     subparsers.add_parser("spec", add_help=False, help="Run living specification validator & delta reconciler")
-
-    # 8. spawn (documented for --help; dispatched directly in main)
     subparsers.add_parser("spawn", add_help=False, help="Run single-wave Command Center tab spawner")
 
     return parser

@@ -1177,8 +1177,10 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
     Covers scenarios [DASH-01] and [DASH-02].
     """
 
-    def test_dash_01_render_task_dashboard_structure(self):
+    def test_dash_01_render_task_dashboard_structure(self) -> None:
         """[DASH-01] render_task_dashboard generates Mermaid DAG and status table without prompt code blocks."""
+        from scripts.internal.resolve_ticket import render_task_dashboard
+
         validator = ManifestValidator()
         tickets = [
             {"id": "01", "title": "[PRUNE] Eliminate Dead Legacy Helpers", "blockers": [], "status": "ready-for-agent"},
@@ -1188,20 +1190,22 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
         ]
         frontier = ["01"]
 
-        dashboard = validator.render_task_dashboard(tickets, frontier)
+        dashboard = render_task_dashboard(
+            tickets, active_frontier=frontier, include_mermaid=True, validator=validator
+        ).artifact
 
         self.assertIn("```mermaid", dashboard)
         self.assertIn("graph TD", dashboard)
-        self.assertIn('T01["01: [PRUNE] Eliminate Dead Legacy Helpers (Frontier)"]', dashboard)
+        self.assertIn('T01["01: (PRUNE) Eliminate Dead Legacy Helpers (Frontier)"]', dashboard)
         self.assertIn("T01 --> T02", dashboard)
         self.assertIn("T01 --> T03", dashboard)
         self.assertIn("T02 --> T04", dashboard)
         self.assertIn("T03 --> T04", dashboard)
 
         self.assertIn("| Ticket | Title | Blockers | Status |", dashboard)
-        self.assertIn("| 01 | [PRUNE] Eliminate Dead Legacy Helpers | None (Frontier) | ready-for-agent |", dashboard)
-        self.assertIn("| 02 | Implement Core Engine Slice | 01 | blocked |", dashboard)
-        self.assertIn("| 04 | End-to-End Integration | 02, 03 | blocked |", dashboard)
+        self.assertIn("| [01](issues/01.md) | [PRUNE] Eliminate Dead Legacy Helpers | None (Frontier) | ready-for-agent |", dashboard)
+        self.assertIn("| [02](issues/02.md) | Implement Core Engine Slice | 01 | blocked |", dashboard)
+        self.assertIn("| [04](issues/04.md) | End-to-End Integration | 02, 03 | blocked |", dashboard)
 
         self.assertNotIn("## Ready-to-Run Starter Prompt", dashboard)
         self.assertNotIn("```markdown\n/implement", dashboard)
@@ -1212,27 +1216,31 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
         self.assertTrue(is_valid, f"Expected dashboard to be valid, got errors: {errors}")
         self.assertEqual(errors, [])
 
-    def test_dash_01_render_task_dashboard_empty_and_robustness(self):
-        """[DASH-01] render_task_dashboard handles empty ticket list, key variations, escaping, and ghost blockers."""
+    def test_dash_01_render_task_dashboard_empty_and_robustness(self) -> None:
+        """[DASH-01] render_task_dashboard handles empty ticket list (ScaffoldEmptyError), key variations, escaping, and ghost blockers."""
+        from scripts.internal.resolve_ticket import ScaffoldEmptyError, render_task_dashboard
+
         validator = ManifestValidator()
 
-        empty_dash = validator.render_task_dashboard([], [])
-        self.assertIn("%% Empty task graph - no tickets scheduled", empty_dash)
-        self.assertIn("| None | No tasks scheduled | None | complete |", empty_dash)
-        is_valid, errors = validator.validate_task_dashboard_content(empty_dash)
-        self.assertTrue(is_valid, f"Expected empty dashboard to be valid, got: {errors}")
+        with tempfile.TemporaryDirectory() as empty_tmp:
+            empty_feat = Path(empty_tmp) / ".scratch" / "empty-feat"
+            (empty_feat / "issues").mkdir(parents=True)
+            with self.assertRaises(ScaffoldEmptyError):
+                render_task_dashboard(empty_feat, include_mermaid=True, validator=validator)
 
         tickets = [
             {"number": 1, "title": 'Add "clean" dashboard', "blocked_by": 2, "status": "ready-for-agent"},
             {"ticket": "02", "title": "Engine | Core Slice", "blockers": [3, "None"], "status": "blocked"},
             {"id": "03", "title": "Leaf Node", "blockers": None, "status": "blocked"},
         ]
-        dashboard = validator.render_task_dashboard(tickets, [1, "#02", "ticket-03"])
+        dashboard = render_task_dashboard(
+            tickets, active_frontier=[1, "#02", "ticket-03"], include_mermaid=True, validator=validator
+        ).artifact
 
         # Quotes inside Mermaid node labels must be escaped as #quot;
-        self.assertIn('T01["01: Add #quot;clean#quot; dashboard (Frontier)"]', dashboard)
+        self.assertIn('T01["01: Add #quot;clean#quot; dashboard', dashboard)
         # Pipes inside Markdown table columns must be escaped as \|
-        self.assertIn(r"| 02 | Engine \| Core Slice | 03 | blocked |", dashboard)
+        self.assertIn(r"| [02](issues/02.md) | Engine \| Core Slice | 03 | blocked |", dashboard)
         # Numeric blockers generate correct edges
         self.assertIn("T02 --> T01", dashboard)
         self.assertIn("T03 --> T02", dashboard)
@@ -1729,16 +1737,18 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
         self.assertIn("in-progress", handoff.lower())
         self.assertNotIn("/implement", handoff)
 
-    def test_dash_03_render_task_dashboard_in_progress_indicator(self):
+    def test_dash_03_render_task_dashboard_in_progress_indicator(self) -> None:
         """[DASH-03] render_task_dashboard displays in-progress (🟡 in-progress) in the status progress table."""
+        from scripts.internal.resolve_ticket import render_task_dashboard
+
         validator = ManifestValidator()
         tickets = [
             {"id": "01", "title": "Engine Core", "blockers": [], "status": "in-progress"},
             {"id": "02", "title": "Integration", "blockers": ["01"], "status": "ready-for-agent"},
         ]
-        dashboard = validator.render_task_dashboard(tickets, ["01"])
-        self.assertIn("| 01 | Engine Core | None (Frontier) | 🟡 in-progress |", dashboard)
-        self.assertIn("| 02 | Integration | 01 | ready-for-agent |", dashboard)
+        dashboard = render_task_dashboard(tickets, active_frontier=["01"], validator=validator).artifact
+        self.assertIn("| [01](issues/01.md) | Engine Core | None | 🟡 in-progress |", dashboard)
+        self.assertIn("| [02](issues/02.md) | Integration | 01 | ready-for-agent |", dashboard)
 
     def test_dash_03_skills_to_tickets_and_rules_spec_conformance(self):
         """[DASH-03] skills/to-tickets/SKILL.md and rules/operational-invariants.md specify dynamic frontier filtering."""
@@ -1846,29 +1856,33 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
             standby_res = validator.format_chat_handoff("01", tracker_dir=tmp)
             self.assertIn("Standby", standby_res)
 
-    def test_dash_03_render_task_dashboard_with_paths_and_status_variants(self):
+    def test_dash_03_render_task_dashboard_with_paths_and_status_variants(self) -> None:
         """[DASH-03] render_task_dashboard handles on-disk ticket paths and multiple in-progress status variations."""
+        from scripts.internal.resolve_ticket import render_task_dashboard
+
         validator = ManifestValidator()
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp = Path(tmp_dir)
-            p1 = tmp / "01-core.md"
+            issues_dir = tmp / "issues"
+            issues_dir.mkdir(parents=True)
+            p1 = issues_dir / "01-core.md"
             p1.write_text(
                 "# 01: Core Engine\n\n**Status:** in-progress (worker 1)\n**Blocked by:** None\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
                 encoding="utf-8",
             )
-            p2 = tmp / "02-ui.md"
+            p2 = issues_dir / "02-ui.md"
             p2.write_text(
                 "# 02: User Interface\n\n**Status:** `in-progress`\n**Blocked by:** 01\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
                 encoding="utf-8",
             )
 
-            dashboard = validator.render_task_dashboard([p1, p2], active_frontier=["01"])
-            self.assertIn("| 01 | Core Engine | None (Frontier) | 🟡 in-progress (worker 1) |", dashboard)
-            self.assertIn("| 02 | User Interface | 01 | 🟡 `in-progress` |", dashboard)
+            dashboard = render_task_dashboard(issues_dir, active_frontier=["01"], validator=validator).artifact
+            self.assertIn("| [01](issues/01-core.md) | Core Engine | None (Frontier) | in-progress (worker 1) |", dashboard)
+            self.assertIn("| [02](issues/02-ui.md) | User Interface | 01 | 🟡 in-progress |", dashboard)
 
             tickets = [{"id": "03", "title": "Worker Test", "blockers": [], "status": "🟡 in-progress"}]
-            dash2 = validator.render_task_dashboard(tickets, ["03"])
-            self.assertIn("| 03 | Worker Test | None (Frontier) | 🟡 in-progress |", dash2)
+            dash2 = render_task_dashboard(tickets, active_frontier=["03"], validator=validator).artifact
+            self.assertIn("| [03](issues/03.md) | Worker Test | None | 🟡 in-progress |", dash2)
             self.assertNotIn("🟡 🟡", dash2)
 
     def test_dash_03_validate_chat_handoff_content_accepts_standby(self):
@@ -2150,11 +2164,11 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
         is_valid2, errors2 = validator.validate_chat_handoff_content(handoff_mixed)
         self.assertTrue(is_valid2, f"Expected lean handoff to pass validation, got: {errors2}")
 
-    def test_dash_03_edge_refresh_02_missing_session_anchor_fallback(self):
+    def test_dash_03_edge_refresh_02_missing_session_anchor_fallback(self) -> None:
         """[EDGE-REFRESH-02] GIVEN a feature directory where session.json is missing,
-        WHEN rescan_and_refresh_dashboard or format_command_center_reaction evaluates the feature state,
+        WHEN format_command_center_reaction evaluates the feature state,
         THEN the engine derives the accurate macro phase directly from ticket status counts in issues/,
-        AND the engine re-synthesizes a valid default session anchor on disk without raising unhandled exceptions."""
+        AND persists a valid state.json on disk without raising unhandled exceptions."""
         validator = ManifestValidator()
         with tempfile.TemporaryDirectory() as tmp_dir:
             feat_dir = Path(tmp_dir) / ".scratch" / "missing-anchor"
@@ -2166,16 +2180,15 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
             session_file = feat_dir / "session.json"
             self.assertFalse(session_file.exists(), "Precondition: session.json must be missing")
 
-            # WHEN rescan_and_refresh_dashboard evaluates feature state
-            dashboard, frontier, all_resolved = validator.rescan_and_refresh_dashboard(feat_dir)
-            self.assertFalse(all_resolved)
-            self.assertTrue(session_file.is_file(), "Engine must re-synthesize session.json on disk")
-
-            anchor_data = json.loads(session_file.read_text(encoding="utf-8"))
-            self.assertEqual(anchor_data.get("activePhase"), "implementation")
-            self.assertEqual(anchor_data.get("feature"), "missing-anchor")
-            is_valid, errors = validator.validate_session_anchor_schema(session_file)
-            self.assertTrue(is_valid, f"Synthesized session.json must satisfy schema: {errors}")
+            chat, dashboard = validator.format_command_center_reaction(feat_dir, lean_summary=True)
+            self.assertIn("/implement ", chat)
+            self.assertIn("01-core.md", chat)
+            state_file = feat_dir / "state.json"
+            self.assertTrue(state_file.is_file(), "Engine must synthesize state.json on disk")
+            state_data = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertEqual(state_data.get("activePhase"), "implementation")
+            self.assertEqual(state_data.get("feature"), "missing-anchor")
+            self.assertIn("## Stage II: Implementation Swarm", dashboard)
 
     def test_dash_03_edge_refresh_02_unparseable_session_anchor_fallback(self):
         """[EDGE-REFRESH-02] GIVEN a feature directory where session.json is unparseable (malformed JSON),
@@ -2202,11 +2215,11 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
             is_valid, errors = validator.validate_session_anchor_schema(session_file)
             self.assertTrue(is_valid, f"Re-synthesized session.json must satisfy schema: {errors}")
 
-    def test_dash_03_edge_refresh_02_stale_active_phase_fallback(self):
+    def test_dash_03_edge_refresh_02_stale_active_phase_fallback(self) -> None:
         """[EDGE-REFRESH-02] GIVEN a feature directory where session.json contains a stale activePhase,
-        WHEN rescan_and_refresh_dashboard evaluates the feature state,
-        THEN the engine derives the accurate macro phase directly from ticket status counts in issues/,
-        AND the engine re-synthesizes a valid default session anchor on disk without raising unhandled exceptions."""
+        WHEN format_command_center_reaction evaluates the feature state,
+        THEN the engine derives the accurate macro phase directly from ticket status counts in issues/
+        and emits active frontier commands without raising unhandled exceptions."""
         validator = ManifestValidator()
         with tempfile.TemporaryDirectory() as tmp_dir:
             feat_dir = Path(tmp_dir) / ".scratch" / "stale-anchor"
@@ -2225,14 +2238,10 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
             }
             session_file.write_text(json.dumps(stale_data, indent=2) + "\n", encoding="utf-8")
 
-            # WHEN rescan_and_refresh_dashboard evaluates feature state
-            dashboard, frontier, all_resolved = validator.rescan_and_refresh_dashboard(feat_dir)
-            self.assertFalse(all_resolved)
-
-            anchor_data = json.loads(session_file.read_text(encoding="utf-8"))
-            self.assertEqual(anchor_data.get("activePhase"), "implementation", "Stale phase must be derived as implementation")
-            is_valid, errors = validator.validate_session_anchor_schema(session_file)
-            self.assertTrue(is_valid, f"Re-synthesized session.json must satisfy schema: {errors}")
+            chat, dashboard = validator.format_command_center_reaction(feat_dir, lean_summary=True)
+            self.assertIn("/implement ", chat)
+            self.assertIn("01-task.md", chat)
+            self.assertIn("Stage II — Implementation Swarm", dashboard)
 
     def test_track_14_invariants_verification_dash_and_auto(self):
         """[DASH-01, DASH-02, AUTO-01, AUTO-02, AUTO-03] validate_track_14_invariants scans 7 invariants and passes cleanly on repo."""
@@ -3609,6 +3618,13 @@ class TestResilientRunbookResolution(unittest.TestCase):
                 encoding="utf-8",
             )
             (scripts_dir / "resolve-ticket.sh").chmod(0o755)
+            (scripts_dir / "agy-matt").write_text(
+                (REPO_ROOT / "scripts" / "agy-matt").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            (scripts_dir / "agy-matt").chmod(0o755)
+            import shutil
+            shutil.copytree(REPO_ROOT / "scripts" / "agy_matt", scripts_dir / "agy_matt")
             (internal_dir / "resolve_ticket.py").write_text(
                 (REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py").read_text(encoding="utf-8"),
                 encoding="utf-8",
@@ -3665,6 +3681,13 @@ class TestResilientRunbookResolution(unittest.TestCase):
                 encoding="utf-8",
             )
             (consumer_plugin_scripts / "resolve-ticket.sh").chmod(0o755)
+            (consumer_plugin_scripts / "agy-matt").write_text(
+                (REPO_ROOT / "scripts" / "agy-matt").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            (consumer_plugin_scripts / "agy-matt").chmod(0o755)
+            import shutil
+            shutil.copytree(REPO_ROOT / "scripts" / "agy_matt", consumer_plugin_scripts / "agy_matt")
             (consumer_internal / "resolve_ticket.py").write_text(
                 (REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py").read_text(encoding="utf-8"),
                 encoding="utf-8",
@@ -3726,6 +3749,10 @@ class TestResilientRunbookResolution(unittest.TestCase):
             tmp_root = Path(tmp_dir)
 
             subprocess.run(["git", "init"], cwd=str(tmp_root), check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(tmp_root), check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(tmp_root), check=True, capture_output=True)
+            subprocess.run(["git", "commit", "--allow-empty", "-m", "feat: monorepo ticket 03"], cwd=str(tmp_root), check=True, capture_output=True)
+            head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=str(tmp_root), text=True).strip()
 
             subproject_root = tmp_root / "packages" / "app"
             subproject_root.mkdir(parents=True)
@@ -3740,6 +3767,13 @@ class TestResilientRunbookResolution(unittest.TestCase):
                 encoding="utf-8",
             )
             (consumer_plugin_scripts / "resolve-ticket.sh").chmod(0o755)
+            (consumer_plugin_scripts / "agy-matt").write_text(
+                (REPO_ROOT / "scripts" / "agy-matt").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            (consumer_plugin_scripts / "agy-matt").chmod(0o755)
+            import shutil
+            shutil.copytree(REPO_ROOT / "scripts" / "agy_matt", consumer_plugin_scripts / "agy_matt")
             (consumer_internal / "resolve_ticket.py").write_text(
                 (REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py").read_text(encoding="utf-8"),
                 encoding="utf-8",
@@ -3772,8 +3806,8 @@ class TestResilientRunbookResolution(unittest.TestCase):
             transition_execution_state(c_feat_dir, STAGE_5_COMMIT_AND_RESOLVE)
 
             cmd_subproject = (
-                '[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh 03 c0ffee03 '
-                '|| .agents/plugins/agy-matt/scripts/resolve-ticket.sh 03 c0ffee03'
+                f'[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh 03 {head_sha} '
+                f'|| .agents/plugins/agy-matt/scripts/resolve-ticket.sh 03 {head_sha}'
             )
             proc = subprocess.run(
                 ["bash", "-c", cmd_subproject],

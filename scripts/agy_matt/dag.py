@@ -19,6 +19,7 @@ __all__ = [
     "DagValidationResult",
     "compute_active_frontier",
     "parse_ticket_blockers",
+    "strip_fenced_code_blocks",
     "topological_sort_tickets",
     "validate_dag",
 ]
@@ -63,6 +64,29 @@ _BLOCKED_BY_LINE_RE = re.compile(
 )
 _BULLET_CONT_RE = re.compile(r"^[ \t]*[-*][ \t]+\S")
 _METADATA_KEY_RE = re.compile(r"^[ \t]*\*\*[A-Za-z][A-Za-z0-9 _-]*:\*\*")
+_FENCE_LINE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+
+
+def strip_fenced_code_blocks(content: str) -> str:
+    """Remove markdown fenced code blocks so anchored metadata regexes ignore example prose."""
+    out_lines: list[str] = []
+    fence_char: str | None = None
+    fence_len = 0
+    for line in content.replace("\r\n", "\n").splitlines():
+        m = _FENCE_LINE_RE.match(line)
+        if m:
+            marker = m.group(1)
+            if fence_char is None:
+                fence_char = marker[0]
+                fence_len = len(marker)
+                continue
+            if marker[0] == fence_char and len(marker) >= fence_len and not line[m.end() :].strip():
+                fence_char = None
+                fence_len = 0
+                continue
+        if fence_char is None:
+            out_lines.append(line)
+    return "\n".join(out_lines)
 _RESOLVED_STATUSES: frozenset[str] = frozenset(
     {"resolved", "closed", "completed", "done", "status:-resolved"}
 )
@@ -272,11 +296,13 @@ def _read_ticket_file(path: Path) -> dict[str, object] | None:
     except OSError:
         return None
 
+    unfenced = strip_fenced_code_blocks(content)
+
     m_file_id = _TICKET_FILENAME_ID_RE.match(path.stem)
     if m_file_id:
         ticket_id = f"{int(m_file_id.group(1)):02d}"
     else:
-        m_head = _TICKET_HEADING_ID_RE.search(content)
+        m_head = _TICKET_HEADING_ID_RE.search(unfenced)
         if m_head:
             norm = _normalize_id_token(m_head.group(1))
             ticket_id = norm if norm is not None else path.stem
@@ -284,18 +310,18 @@ def _read_ticket_file(path: Path) -> dict[str, object] | None:
             ticket_id = path.stem
 
     status = ""
-    m_status = _STATUS_LINE_RE.search(content)
+    m_status = _STATUS_LINE_RE.search(unfenced)
     if m_status:
         status = m_status.group(1).strip()
 
     blockers: list[str] = []
-    m_block = _BLOCKED_BY_LINE_RE.search(content)
+    m_block = _BLOCKED_BY_LINE_RE.search(unfenced)
     if m_block:
         parts: list[str] = []
         inline_val = m_block.group(1).strip()
         if inline_val:
             parts.append(inline_val)
-        tail_lines = content[m_block.end() :].splitlines()
+        tail_lines = unfenced[m_block.end() :].splitlines()
         for extra in tail_lines:
             if not extra.strip():
                 if parts:

@@ -127,7 +127,7 @@ class TestResolveTicketPruneConnectRPC(unittest.TestCase):
         resolved_text = (self.issues_dir / "01-test.md").read_text(encoding="utf-8")
         self.assertIn("**Status:** resolved", resolved_text)
 
-    def test_prune_legacy_01_flat_table_upgrader_excised(self):
+    def test_prune_legacy_01_flat_table_upgrader_excised(self) -> None:
         """[PRUNE-LEGACY-01] Legacy flat-table upgrader and recovery shims are excised from resolve_ticket.py and implement_spawn.py."""
         import scripts.internal.resolve_ticket as resolve_mod
         import scripts.internal.implement_spawn as spawn_mod
@@ -7461,7 +7461,7 @@ class TestRecoverMalformedDashboard(unittest.TestCase):
         p.write_text(content, encoding="utf-8")
         return p
 
-    def test_recover_malformed_dashboard_err_dash_01_render_task_dashboard_auto_self_heals(self):
+    def test_recover_malformed_dashboard_err_dash_01_render_task_dashboard_auto_self_heals(self) -> None:
         """
         [ERR-DASH-01] GIVEN an existing task-graph.md file that has corrupted markdown table formatting,
         WHEN render_task_dashboard is invoked on the feature directory,
@@ -7486,7 +7486,7 @@ class TestRecoverMalformedDashboard(unittest.TestCase):
         self.assertTrue(hasattr(dashboard, "recovery_diagnostic"))
         self.assertIn("[ERR-DASH-01]", dashboard.recovery_diagnostic)
 
-    def test_render_task_dashboard_err_dash_01_unparseable_mermaid_and_atomic_write(self):
+    def test_render_task_dashboard_err_dash_01_unparseable_mermaid_and_atomic_write(self) -> None:
         """
         [ERR-DASH-01] [SEC-03] GIVEN a task-graph.md with unparseable Mermaid node definitions,
         WHEN render_task_dashboard heals task-graph.md on disk,
@@ -7527,7 +7527,7 @@ class TestRecoverMalformedDashboard(unittest.TestCase):
         is_valid, errors = self.validator.validate_task_dashboard_content(healed_content)
         self.assertTrue(is_valid, f"Expected valid dashboard, got errors: {errors}")
 
-    def test_cli_recover_dashboard_missing_file_reports_err_dash_01(self):
+    def test_cli_recover_dashboard_missing_file_reports_err_dash_01(self) -> None:
         """
         [ERR-DASH-01] Verifies --recover-dashboard on a feature directory with missing task-graph.md
         regenerates task-graph.md and emits an [ERR-DASH-01] recovery diagnostic instead of claiming valid.
@@ -7546,6 +7546,27 @@ class TestRecoverMalformedDashboard(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
         self.assertIn("[ERR-DASH-01]", proc.stdout)
         self.assertTrue(tg_file.is_file())
+
+    def test_render_task_dashboard_never_reverse_parses_task_graph_phase_rows(self) -> None:
+        """Unidirectional rendering invariant: stale/mutated phase cells in task-graph.md must never be reverse-parsed back into rendered output."""
+        from scripts.internal.resolve_ticket import render_task_dashboard
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent", blockers="None")
+
+        initial = render_task_dashboard(self.feature_dir, root_dir=self.test_root, include_mermaid=False)
+        tg_file = self.feature_dir / "task-graph.md"
+        self.assertTrue(tg_file.is_file())
+
+        mutated = initial.artifact.replace(
+            "| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⬜ pending |",
+            "| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⚠️ bypassed (stale-markdown-mutation) |",
+        )
+        self.assertIn("stale-markdown-mutation", mutated)
+        tg_file.write_text(mutated, encoding="utf-8")
+
+        rerendered = render_task_dashboard(self.feature_dir, root_dir=self.test_root, include_mermaid=False)
+        self.assertNotIn("stale-markdown-mutation", rerendered.artifact)
+        self.assertNotIn("stale-markdown-mutation", tg_file.read_text(encoding="utf-8"))
 
     def test_recover_malformed_dashboard_edge_dash_01_all_resolved_completion_rendering(self):
         """

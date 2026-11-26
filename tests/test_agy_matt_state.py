@@ -92,6 +92,11 @@ def _valid_state_payload() -> dict[str, object]:
     }
 
 
+def _as_object_dict(value: object) -> dict[str, object]:
+    assert isinstance(value, dict), f"Expected dict, got {type(value).__name__}"
+    return {str(k): v for k, v in value.items()}
+
+
 class TestFeatureStateStore(unittest.TestCase):
     def test_state_01_save_state_v2_atomic_persistence(self) -> None:
         """[STATE-01] save_state writes schemaVersion 2 JSON atomically with zero .tmp leftovers."""
@@ -291,13 +296,13 @@ class TestFeatureStateStore(unittest.TestCase):
 
         # 4. Phase key outside "1".."8" and missing phase key
         payload_extra_phase = _valid_state_payload()
-        phases_extra = dict(payload_extra_phase["phases"])  # type: ignore[arg-type]
+        phases_extra = _as_object_dict(payload_extra_phase["phases"])
         phases_extra["9"] = {"status": "⬜ pending", "deliverable": "extra", "verdict": None, "fixLoopCount": 0, "updatedAt": None}
         payload_extra_phase["phases"] = phases_extra
         cases.append(("phase_key_outside_1_8", json.dumps(payload_extra_phase), "phases"))
 
         payload_missing_phase = _valid_state_payload()
-        phases_missing = dict(payload_missing_phase["phases"])  # type: ignore[arg-type]
+        phases_missing = _as_object_dict(payload_missing_phase["phases"])
         del phases_missing["8"]
         payload_missing_phase["phases"] = phases_missing
         cases.append(("missing_phase_8", json.dumps(payload_missing_phase), "phases"))
@@ -305,8 +310,8 @@ class TestFeatureStateStore(unittest.TestCase):
         # 5. Negative fixLoopCount and bool fixLoopCount
         for bad_loop_name, bad_loop_val in (("negative", -1), ("bool", True)):
             payload_bad_loop = _valid_state_payload()
-            phases_bad_loop = dict(payload_bad_loop["phases"])  # type: ignore[arg-type]
-            p5 = dict(phases_bad_loop["5"])  # type: ignore[arg-type]
+            phases_bad_loop = _as_object_dict(payload_bad_loop["phases"])
+            p5 = _as_object_dict(phases_bad_loop["5"])
             p5["fixLoopCount"] = bad_loop_val
             phases_bad_loop["5"] = p5
             payload_bad_loop["phases"] = phases_bad_loop
@@ -314,16 +319,16 @@ class TestFeatureStateStore(unittest.TestCase):
 
         # 6. Non-list blockers and non-string items in blockers
         payload_bad_blockers = _valid_state_payload()
-        t_dict = dict(payload_bad_blockers["tickets"])  # type: ignore[arg-type]
-        t01 = dict(t_dict["01"])  # type: ignore[arg-type]
+        t_dict = _as_object_dict(payload_bad_blockers["tickets"])
+        t01 = _as_object_dict(t_dict["01"])
         t01["blockers"] = "00"
         t_dict["01"] = t01
         payload_bad_blockers["tickets"] = t_dict
         cases.append(("non_list_blockers", json.dumps(payload_bad_blockers), "blockers"))
 
         payload_bad_blocker_item = _valid_state_payload()
-        t_dict_bi = dict(payload_bad_blocker_item["tickets"])  # type: ignore[arg-type]
-        t01_bi = dict(t_dict_bi["01"])  # type: ignore[arg-type]
+        t_dict_bi = _as_object_dict(payload_bad_blocker_item["tickets"])
+        t01_bi = _as_object_dict(t_dict_bi["01"])
         t01_bi["blockers"] = [1]
         t_dict_bi["01"] = t01_bi
         payload_bad_blocker_item["tickets"] = t_dict_bi
@@ -337,8 +342,8 @@ class TestFeatureStateStore(unittest.TestCase):
             ("too_short", "abc"),
         ):
             payload_bad_sha = _valid_state_payload()
-            t_dict2 = dict(payload_bad_sha["tickets"])  # type: ignore[arg-type]
-            t01_2 = dict(t_dict2["01"])  # type: ignore[arg-type]
+            t_dict2 = _as_object_dict(payload_bad_sha["tickets"])
+            t01_2 = _as_object_dict(t_dict2["01"])
             t01_2["commitSha"] = bad_sha
             t_dict2["01"] = t01_2
             payload_bad_sha["tickets"] = t_dict2
@@ -371,14 +376,14 @@ class TestFeatureStateStore(unittest.TestCase):
         # 11. Invalid ticket IDs (non-2-digit and mismatched with file prefix)
         for bad_tid in ("1", "001", "bad-id"):
             payload_bad_tid = _valid_state_payload()
-            t_orig = dict(payload_bad_tid["tickets"])  # type: ignore[arg-type]
-            t_entry = dict(t_orig["01"])  # type: ignore[arg-type]
+            t_orig = _as_object_dict(payload_bad_tid["tickets"])
+            t_entry = _as_object_dict(t_orig["01"])
             payload_bad_tid["tickets"] = {bad_tid: t_entry}
             cases.append((f"invalid_ticket_id_{bad_tid}", json.dumps(payload_bad_tid), "tickets"))
 
         payload_mismatch = _valid_state_payload()
-        t_mm = dict(payload_mismatch["tickets"])  # type: ignore[arg-type]
-        t01_mm = dict(t_mm["01"])  # type: ignore[arg-type]
+        t_mm = _as_object_dict(payload_mismatch["tickets"])
+        t01_mm = _as_object_dict(t_mm["01"])
         t01_mm["file"] = "02-mismatched.md"
         t_mm["01"] = t01_mm
         payload_mismatch["tickets"] = t_mm
@@ -794,6 +799,33 @@ class TestFeatureStateStore(unittest.TestCase):
             resolved_03 = resolve_ticket(feat_dir, "03", "HEAD")
             self.assertEqual(resolved_03.tickets["03"].commitSha, second_sha)
             self.assertIn(second_sha, resolved_03.reviewedCommits)
+
+    def test_fenced_code_block_status_not_misclassified(self) -> None:
+        """[ANCHOR-RULE-01] Plain Status: inside a fenced code block must not misclassify a ticket without **Status:**."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = Path(tmpdir) / ".scratch" / "fence-feat"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True)
+            (issues_dir / "01-fenced.md").write_text(
+                textwrap.dedent(
+                    """\
+                    # 01: Fenced Example
+                    **Blocked by:** None
+
+                    Example snippet:
+                    ```markdown
+                    Status: resolved
+                    ```
+                    """
+                ),
+                encoding="utf-8",
+            )
+            (feat_dir / "session.json").write_text(
+                json.dumps({"feature": "fence-feat", "activePhase": "implementation"}),
+                encoding="utf-8",
+            )
+            migrated = migrate_legacy_session(feat_dir)
+            self.assertEqual(migrated.tickets["01"].status, "ready-for-agent")
 
 
 if __name__ == "__main__":

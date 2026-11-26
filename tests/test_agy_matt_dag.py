@@ -209,6 +209,29 @@ class TestCommaSafeDagParserAndTemplate(unittest.TestCase):
         self.assertEqual(topological_sort_tickets(orphan_graph), ["01", "02"])
         self.assertEqual(compute_active_frontier(orphan_graph), ["02"])
 
+    def test_fenced_code_block_status_not_misclassified_in_frontier(self) -> None:
+        """[ANCHOR-RULE-01] Fenced Status: resolved inside a ticket without **Status:** must not mark it resolved."""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            issues_dir = Path(tmpdir) / "issues"
+            issues_dir.mkdir(parents=True)
+            (issues_dir / "01-fenced.md").write_text(
+                "# 01: Fenced Example\n"
+                "**Blocked by:** None\n\n"
+                "```markdown\n"
+                "Status: resolved\n"
+                "```\n",
+                encoding="utf-8",
+            )
+            (issues_dir / "02-dependent.md").write_text(
+                "# 02: Dependent\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** 01\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(compute_active_frontier(issues_dir), ["01"])
+
 
 if __name__ == "__main__":
     unittest.main()

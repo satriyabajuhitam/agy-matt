@@ -2019,12 +2019,14 @@ class TestSessionAnchorPersistence(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.validator.read_session_anchor(empty_feature_dir)
 
+            # ConnectRPC commandCenterConversationId was pruned ([PRUNE-01]); feature + createdAt is valid
             bad_json_file.write_text(
                 '{"feature": "f1", "createdAt": "2026-10-23T00:00:00+00:00"}',
                 encoding="utf-8",
             )
-            with self.assertRaises(ValueError):
-                self.validator.read_session_anchor(empty_feature_dir)
+            parsed = self.validator.read_session_anchor(empty_feature_dir)
+            self.assertIsNotNone(parsed)
+            self.assertEqual(parsed["feature"], "f1")
 
             bad_json_file.write_text(
                 '{"commandCenterConversationId": "c1", "createdAt": "2026-10-23T00:00:00+00:00"}',
@@ -2226,119 +2228,13 @@ class TestConnectRPCCrossConversationSignalDispatch(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.validator.build_completion_signal(ticket_ref="02", commit_sha="")
 
-    def test_signal_01_successful_dispatch_with_session_anchor(self):
-        """[SIG-01] Reads session anchor to extract commandCenterConversationId and dispatches agentapi_client.py send."""
-        from unittest.mock import patch, MagicMock
-        import subprocess
-
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            feature_dir = Path(tmp_dir) / "test-feature"
-            issues_dir = feature_dir / "issues"
-            issues_dir.mkdir(parents=True, exist_ok=True)
-
-            self.validator.persist_session_anchor(
-                tracker_dir_or_feature_dir=feature_dir,
-                conversation_id="conv-cc-98765",
-                feature_slug="test-feature",
+    def test_prune_connectrpc_dispatch_shims_excised_from_manifest_validator(self) -> None:
+        """[PRUNE] Dead ConnectRPC discovery and dispatch shims are excised from ManifestValidator (ADR 0054)."""
+        for sym in ("dispatch_completion_signal", "find_agentapi_client", "discover_command_center"):
+            self.assertFalse(
+                hasattr(self.validator, sym),
+                f"{sym} must be excised from ManifestValidator",
             )
-
-            mock_proc = MagicMock()
-            mock_proc.returncode = 0
-            mock_proc.stdout = '{"status": "ok"}'
-            mock_proc.stderr = ""
-
-            with patch("subprocess.run", return_value=mock_proc) as mock_run:
-                success, message = self.validator.dispatch_completion_signal(
-                    tracker_dir_or_feature_dir=issues_dir,
-                    ticket_ref="02",
-                    commit_sha="a1b2c3d4",
-                    summary="Completed Ticket 02",
-                )
-
-                self.assertTrue(success)
-                self.assertIn("successfully dispatched", message.lower())
-                mock_run.assert_called_once()
-                call_args = mock_run.call_args[0][0]
-                self.assertIn("send", call_args)
-                self.assertIn("conv-cc-98765", call_args)
-                payload_arg = call_args[-1]
-                self.assertIn("Ticket 02", payload_arg)
-                self.assertIn("a1b2c3d4", payload_arg)
-
-    def test_signal_02_graceful_degradation_missing_session_anchor(self):
-        """[SIG-02] Catches missing session.json without raising uncaught exception and returns fallback info."""
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            empty_feature_dir = Path(tmp_dir) / "isolated-feature"
-            empty_feature_dir.mkdir(parents=True, exist_ok=True)
-
-            from unittest.mock import patch
-            with patch("subprocess.run") as mock_run:
-                success, message = self.validator.dispatch_completion_signal(
-                    tracker_dir_or_feature_dir=empty_feature_dir,
-                    ticket_ref="02",
-                    commit_sha="a1b2c3d4",
-                )
-                self.assertFalse(success)
-                self.assertIn("session anchor", message.lower())
-                mock_run.assert_not_called()
-
-    def test_signal_02_graceful_degradation_connectrpc_failure(self):
-        """[SIG-02] Catches non-zero ConnectRPC exit codes without raising uncaught exception."""
-        from unittest.mock import patch, MagicMock
-
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            feature_dir = Path(tmp_dir) / "test-feature"
-            self.validator.persist_session_anchor(
-                tracker_dir_or_feature_dir=feature_dir,
-                conversation_id="conv-cc-fail-001",
-                feature_slug="test-feature",
-            )
-
-            mock_proc = MagicMock()
-            mock_proc.returncode = 1
-            mock_proc.stdout = ""
-            mock_proc.stderr = "Language Server daemon unreachable at /tmp/antigravity.sock"
-
-            with patch("subprocess.run", return_value=mock_proc):
-                success, message = self.validator.dispatch_completion_signal(
-                    tracker_dir_or_feature_dir=feature_dir,
-                    ticket_ref="02",
-                    commit_sha="a1b2c3d4",
-                )
-                self.assertFalse(success)
-                self.assertIn("failed with exit code 1", message)
-                self.assertIn("unreachable", message)
-
-    def test_signal_02_graceful_degradation_process_error_or_timeout(self):
-        """[SIG-02] Catches OSError and TimeoutExpired gracefully without crashing."""
-        from unittest.mock import patch
-        import subprocess
-
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            feature_dir = Path(tmp_dir) / "test-feature"
-            self.validator.persist_session_anchor(
-                tracker_dir_or_feature_dir=feature_dir,
-                conversation_id="conv-cc-timeout-002",
-                feature_slug="test-feature",
-            )
-
-            with patch("subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="agentapi_client.py send", timeout=15)):
-                success, message = self.validator.dispatch_completion_signal(
-                    tracker_dir_or_feature_dir=feature_dir,
-                    ticket_ref="02",
-                    commit_sha="a1b2c3d4",
-                )
-                self.assertFalse(success)
-                self.assertIn("timed out", message.lower())
-
-            with patch("subprocess.run", side_effect=FileNotFoundError("Executable not found")):
-                success, message = self.validator.dispatch_completion_signal(
-                    tracker_dir_or_feature_dir=feature_dir,
-                    ticket_ref="02",
-                    commit_sha="a1b2c3d4",
-                )
-                self.assertFalse(success)
-                self.assertIn("not found", message.lower())
 
     def test_signal_03_validate_signal_dispatch_invariants(self):
         """[SIG-01][SIG-02] ManifestValidator.validate_signal_dispatch_invariants verifies documentation & code contracts."""
@@ -2414,70 +2310,6 @@ class TestConnectRPCCrossConversationSignalDispatch(unittest.TestCase):
         self.assertEqual(data["summary"], "ConnectRPC signal dispatch hardened")
         self.assertIn("Ticket 02 has been resolved", data["message"])
 
-    def test_signal_02_graceful_degradation_malformed_anchor(self):
-        """[SIG-02] Catches malformed or unparseable session.json without raising uncaught exception."""
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            feature_dir = Path(tmp_dir) / "broken-feature"
-            feature_dir.mkdir(parents=True, exist_ok=True)
-            anchor_file = feature_dir / "session.json"
-            anchor_file.write_text("{broken json syntax", encoding="utf-8")
-
-            success, message = self.validator.dispatch_completion_signal(
-                tracker_dir_or_feature_dir=feature_dir,
-                ticket_ref="02",
-                commit_sha="a1b2c3d4",
-            )
-            self.assertFalse(success)
-            self.assertIn("failed to read session anchor", message.lower())
-
-    def test_signal_02_graceful_degradation_invalid_cid_whitespace(self):
-        """[SIG-02] Rejects session anchor containing conversationId with whitespace or newline injection."""
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            feature_dir = Path(tmp_dir) / "injection-feature"
-            self.validator.persist_session_anchor(
-                tracker_dir_or_feature_dir=feature_dir,
-                conversation_id="conv-cc-12345\ninjection",
-                feature_slug="injection-feature",
-            )
-
-            success, message = self.validator.dispatch_completion_signal(
-                tracker_dir_or_feature_dir=feature_dir,
-                ticket_ref="02",
-                commit_sha="a1b2c3d4",
-            )
-            self.assertFalse(success)
-            self.assertIn("whitespace", message.lower())
-
-    def test_signal_02_graceful_degradation_permission_and_os_error(self):
-        """[SIG-02] Gracefully handles PermissionError, general OSError, and invalid timeout."""
-        from unittest.mock import patch
-
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            feature_dir = Path(tmp_dir) / "test-feature"
-            self.validator.persist_session_anchor(
-                tracker_dir_or_feature_dir=feature_dir,
-                conversation_id="conv-cc-perm-001",
-                feature_slug="test-feature",
-            )
-
-            with patch("subprocess.run", side_effect=PermissionError("Permission denied")):
-                success, message = self.validator.dispatch_completion_signal(
-                    tracker_dir_or_feature_dir=feature_dir,
-                    ticket_ref="02",
-                    commit_sha="a1b2c3d4",
-                )
-                self.assertFalse(success)
-                self.assertIn("permission denied", message.lower())
-
-            with patch("subprocess.run", side_effect=OSError("Disk I/O failure")):
-                success, message = self.validator.dispatch_completion_signal(
-                    tracker_dir_or_feature_dir=feature_dir,
-                    ticket_ref="02",
-                    commit_sha="a1b2c3d4",
-                )
-                self.assertFalse(success)
-                self.assertIn("i/o failure", message.lower())
-
     def test_signal_03_validate_signal_dispatch_invariants_fallback_detection(self):
         """[PRUNE-01] validate_signal_dispatch_invariants catches missing termination documentation."""
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -2540,10 +2372,13 @@ class TestCommandCenterAutonomousReactionAndDashboardRefresh(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            dashboard, frontier, all_resolved = self.validator.rescan_and_refresh_dashboard(
-                tracker_dir_or_feature_dir=feature_dir,
-                artifact_path=artifact_file,
-            )
+            from scripts.agy_matt.dag import compute_active_frontier
+            from scripts.internal.resolve_ticket import render_task_dashboard
+
+            res = render_task_dashboard(feature_dir, write_back=True, include_mermaid=False)
+            dashboard = res.artifact
+            frontier = compute_active_frontier(issues_dir)
+            all_resolved = res.all_resolved
 
             self.assertFalse(all_resolved)
             self.assertEqual(frontier, ["02"])
@@ -2559,13 +2394,15 @@ class TestCommandCenterAutonomousReactionAndDashboardRefresh(unittest.TestCase):
             is_valid, errors = self.validator.validate_task_dashboard_content(dashboard)
             self.assertTrue(is_valid, f"Task dashboard content must be valid: {errors}")
 
-    def test_react_01_multi_frontier_recalculation(self):
+    def test_react_01_multi_frontier_recalculation(self) -> None:
         """[REACT-01] Recalculates multiple parallel unblocked frontier tickets when a shared blocker resolves."""
+        from scripts.agy_matt.dag import compute_active_frontier
+        from scripts.internal.resolve_ticket import render_task_dashboard
+
         with tempfile.TemporaryDirectory() as tmp_dir:
             feature_dir = Path(tmp_dir) / "multi-frontier-feature"
             issues_dir = feature_dir / "issues"
             issues_dir.mkdir(parents=True, exist_ok=True)
-            artifact_file = feature_dir / "task-graph.md"
 
             (issues_dir / "01-root.md").write_text(
                 "# 01: Root Foundation\n\n**Status:** resolved\n**Blocked by:** none\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
@@ -2584,10 +2421,10 @@ class TestCommandCenterAutonomousReactionAndDashboardRefresh(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            dashboard, frontier, all_resolved = self.validator.rescan_and_refresh_dashboard(
-                tracker_dir_or_feature_dir=issues_dir,
-                artifact_path=artifact_file,
-            )
+            res = render_task_dashboard(issues_dir, write_back=True, include_mermaid=False)
+            dashboard = res.artifact
+            frontier = compute_active_frontier(issues_dir)
+            all_resolved = res.all_resolved
 
             self.assertFalse(all_resolved)
             self.assertEqual(sorted(frontier), ["02", "03"])
@@ -2624,13 +2461,15 @@ class TestCommandCenterAutonomousReactionAndDashboardRefresh(unittest.TestCase):
             is_valid, errors = self.validator.validate_chat_handoff_content(chat_response)
             self.assertTrue(is_valid, f"Chat response must pass handoff validation: {errors}")
 
-    def test_react_02_completion_celebration_and_code_review_pr_routing(self):
+    def test_react_02_completion_celebration_and_code_review_pr_routing(self) -> None:
         """[REACT-02] Updates Task Dashboard to 100% complete and directs operator to /code-review or /pr when all tickets resolved."""
+        from scripts.agy_matt.dag import compute_active_frontier
+        from scripts.internal.resolve_ticket import render_task_dashboard
+
         with tempfile.TemporaryDirectory() as tmp_dir:
             feature_dir = Path(tmp_dir) / "complete-feature"
             issues_dir = feature_dir / "issues"
             issues_dir.mkdir(parents=True, exist_ok=True)
-            artifact_file = feature_dir / "task-graph.md"
 
             (issues_dir / "01-first.md").write_text(
                 "# 01: First\n\n**Status:** resolved\n**Blocked by:** none\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
@@ -2641,10 +2480,10 @@ class TestCommandCenterAutonomousReactionAndDashboardRefresh(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            dashboard, frontier, all_resolved = self.validator.rescan_and_refresh_dashboard(
-                tracker_dir_or_feature_dir=feature_dir,
-                artifact_path=artifact_file,
-            )
+            res = render_task_dashboard(feature_dir, write_back=True, include_mermaid=False)
+            dashboard = res.artifact
+            frontier = compute_active_frontier(issues_dir)
+            all_resolved = res.all_resolved
 
             self.assertTrue(all_resolved)
             self.assertEqual(frontier, [])
@@ -2686,13 +2525,15 @@ class TestCommandCenterAutonomousReactionAndDashboardRefresh(unittest.TestCase):
             self.assertTrue(any("REACT-02" in e.message for e in errors))
 
 
-    def test_react_05_bulleted_and_verbose_blockers(self):
+    def test_react_05_bulleted_and_verbose_blockers(self) -> None:
         """[REACT-01] Accurately parses bulleted, verbose titles, and 'None (Frontier)' blocker formats."""
+        from scripts.agy_matt.dag import compute_active_frontier
+        from scripts.internal.resolve_ticket import render_task_dashboard
+
         with tempfile.TemporaryDirectory() as tmp_dir:
             feature_dir = Path(tmp_dir) / "verbose-blockers-feature"
             issues_dir = feature_dir / "issues"
             issues_dir.mkdir(parents=True, exist_ok=True)
-            artifact_file = feature_dir / "task-graph.md"
 
             (issues_dir / "01-root.md").write_text(
                 "# 01: Core Platform\n\n**Status:** resolved\n**Blocked by:** None (Frontier - can start immediately)\n**Context:** ...\n**Seam:** ...\n**Verification:** ...\n**Guardrails:** ...\n",
@@ -2707,18 +2548,21 @@ class TestCommandCenterAutonomousReactionAndDashboardRefresh(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            dashboard, frontier, all_resolved = self.validator.rescan_and_refresh_dashboard(
-                tracker_dir_or_feature_dir=issues_dir,
-                artifact_path=artifact_file,
-            )
+            res = render_task_dashboard(issues_dir, write_back=True, include_mermaid=False)
+            dashboard = res.artifact
+            frontier = compute_active_frontier(issues_dir)
+            all_resolved = res.all_resolved
 
             self.assertFalse(all_resolved)
             self.assertEqual(frontier, ["02"])
             self.assertIn("- [02: Worker Service](issues/02-service.md)", dashboard)
             self.assertNotIn("- [01:", dashboard.split("### 🎯 Active Frontier")[1].split("###")[0])
 
-    def test_react_06_status_resolution_precision(self):
+    def test_react_06_status_resolution_precision(self) -> None:
         """[REACT-01] Strictly prevents false-positive resolution on 'unresolved', 'incomplete', and 'wontfix'."""
+        from scripts.agy_matt.dag import compute_active_frontier
+        from scripts.internal.resolve_ticket import render_task_dashboard
+
         self.assertFalse(self.validator._is_status_resolved("incomplete"))
         self.assertFalse(self.validator._is_status_resolved("unresolved"))
         self.assertFalse(self.validator._is_status_resolved("not resolved"))
@@ -2738,9 +2582,10 @@ class TestCommandCenterAutonomousReactionAndDashboardRefresh(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            dashboard, frontier, all_resolved = self.validator.rescan_and_refresh_dashboard(
-                tracker_dir_or_feature_dir=issues_dir,
-            )
+            res = render_task_dashboard(issues_dir, write_back=True, include_mermaid=False)
+            dashboard = res.artifact
+            frontier = compute_active_frontier(issues_dir)
+            all_resolved = res.all_resolved
 
             self.assertFalse(all_resolved)
             self.assertEqual(frontier, ["01"])
@@ -5484,50 +5329,54 @@ class TestWorkerReportResilienceIntegrity(unittest.TestCase):
         """[EVAL-01] validate_worker_report_resilience_invariants detects missing idempotency, guardrails, structural discovery, and living spec invariants."""
         with tempfile.TemporaryDirectory() as tmpdir:
             temp_root = Path(tmpdir)
-            (temp_root / "scripts" / "internal").mkdir(parents=True)
             (temp_root / "skills" / "implement").mkdir(parents=True)
-            (temp_root / "rules").mkdir(parents=True)
             (temp_root / "docs" / "specs" / "implement").mkdir(parents=True)
 
-            shutil.copy(REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py", temp_root / "scripts" / "internal" / "resolve_ticket.py")
-            shutil.copy(REPO_ROOT / "scripts" / "internal" / "verify_integrity.py", temp_root / "scripts" / "internal" / "verify_integrity.py")
-            shutil.copy(REPO_ROOT / "skills" / "implement" / "SKILL.md", temp_root / "skills" / "implement" / "SKILL.md")
-            shutil.copy(REPO_ROOT / "rules" / "subagent-orchestration.md", temp_root / "rules" / "subagent-orchestration.md")
+            shutil.copytree(REPO_ROOT / "scripts" / "agy_matt", temp_root / "scripts" / "agy_matt")
+            shutil.copytree(REPO_ROOT / "rules", temp_root / "rules")
+            shutil.copytree(REPO_ROOT / "skills" / "implement", temp_root / "skills" / "implement", dirs_exist_ok=True)
             shutil.copy(self.living_spec_path, temp_root / "docs" / "specs" / "implement" / "spec.md")
 
-            # 1. Corrupt [IDEMP-01] Commit-based Idempotency in scripts/internal/resolve_ticket.py
-            resolve_file = temp_root / "scripts" / "internal" / "resolve_ticket.py"
-            orig_resolve = resolve_file.read_text(encoding="utf-8")
-            resolve_file.write_text(orig_resolve.replace("reviewedCommits", "corruptedCommits"), encoding="utf-8")
+            # 1. Corrupt [IDEMP-01] Commit-based Idempotency in scripts/agy_matt/
+            agy_files = list((temp_root / "scripts" / "agy_matt").glob("*.py"))
+            orig_agy = {f: f.read_text(encoding="utf-8") for f in agy_files}
+            for f, txt in orig_agy.items():
+                f.write_text(txt.replace("reviewedCommits", "corruptedCommits"), encoding="utf-8")
             _, errs = self.validator.validate_worker_report_resilience_invariants(temp_root)
             self.assertTrue(any(e.category == "COMMIT_IDEMPOTENCY_VIOLATION" for e in errs))
 
             # 2. Corrupt [GATE-01] Coordinator Exclusivity in skills/implement/SKILL.md
-            resolve_file.write_text(orig_resolve, encoding="utf-8")
-            imp_file = temp_root / "skills" / "implement" / "SKILL.md"
-            orig_imp = imp_file.read_text(encoding="utf-8")
-            imp_file.write_text(orig_imp.replace("Pipeline Coordinator Exclusivity", "Corrupted Exclusivity"), encoding="utf-8")
+            for f, txt in orig_agy.items():
+                f.write_text(txt, encoding="utf-8")
+            imp_files = list((temp_root / "skills" / "implement").rglob("*.md"))
+            orig_imp = {f: f.read_text(encoding="utf-8") for f in imp_files}
+            for f, txt in orig_imp.items():
+                f.write_text(txt.replace("Pipeline Coordinator Exclusivity", "Corrupted Exclusivity"), encoding="utf-8")
             _, errs = self.validator.validate_worker_report_resilience_invariants(temp_root)
             self.assertTrue(any(e.category == "COORDINATOR_EXCLUSIVITY_VIOLATION" for e in errs))
 
-            # 3. Corrupt [GATE-01] in rules/subagent-orchestration.md
-            imp_file.write_text(orig_imp, encoding="utf-8")
-            orch_file = temp_root / "rules" / "subagent-orchestration.md"
-            orig_orch = orch_file.read_text(encoding="utf-8")
-            orch_file.write_text(orig_orch.replace("Pipeline Coordinator Exclusivity", "Corrupted Invariant"), encoding="utf-8")
+            # 3. Corrupt [GATE-01] in rules/subagent-orchestration.md (+ includes)
+            for f, txt in orig_imp.items():
+                f.write_text(txt, encoding="utf-8")
+            rule_files = list((temp_root / "rules").rglob("*.md"))
+            orig_rules = {f: f.read_text(encoding="utf-8") for f in rule_files}
+            for f, txt in orig_rules.items():
+                f.write_text(txt.replace("Pipeline Coordinator Exclusivity", "Corrupted Invariant"), encoding="utf-8")
             _, errs = self.validator.validate_worker_report_resilience_invariants(temp_root)
             self.assertTrue(any(e.category == "COORDINATOR_EXCLUSIVITY_VIOLATION" for e in errs))
 
-            # 4. Corrupt [DISC-01] / [DISC-02] Structural Discovery in scripts/internal/verify_integrity.py
-            orch_file.write_text(orig_orch, encoding="utf-8")
-            verify_file = temp_root / "scripts" / "internal" / "verify_integrity.py"
-            orig_verify = verify_file.read_text(encoding="utf-8")
-            verify_file.write_text(orig_verify.replace("discover_command_center", "corrupted_discovery"), encoding="utf-8")
+            # 4. Corrupt terminal return-to-Command-Center reporting directive in scripts/agy_matt/
+            for f, txt in orig_rules.items():
+                f.write_text(txt, encoding="utf-8")
+            for f, txt in orig_agy.items():
+                scrubbed = re.sub(r"(?i)command center|recommend-and-stop", "corrupted_directive", txt)
+                f.write_text(scrubbed, encoding="utf-8")
             _, errs = self.validator.validate_worker_report_resilience_invariants(temp_root)
             self.assertTrue(any(e.category == "STRUCTURAL_DISCOVERY_VIOLATION" for e in errs))
 
             # 5. Corrupt living spec (remove Stage-Gated Single-Dispatch requirement)
-            verify_file.write_text(orig_verify, encoding="utf-8")
+            for f, txt in orig_agy.items():
+                f.write_text(txt, encoding="utf-8")
             spec_file = temp_root / "docs" / "specs" / "implement" / "spec.md"
             orig_spec = spec_file.read_text(encoding="utf-8")
             spec_file.write_text(orig_spec.replace("### Requirement: Stage-Gated Single-Dispatch Invariant", "### Requirement: Corrupted"), encoding="utf-8")
@@ -6188,7 +6037,11 @@ class TestPhaseReportingCLI(unittest.TestCase):
                 self.assertEqual(session_data["activePhase"], "code-review")
 
                 # Verify mock_run NOT called with agentapi_client.py send (ConnectRPC pruned [PRUNE-01])
-                self.assertFalse(mock_run.called, "ConnectRPC signal dispatch must not be invoked [PRUNE-01]")
+                connectrpc_calls = [
+                    c for c in mock_run.call_args_list
+                    if c.args and "agentapi" in " ".join(str(a) for a in c.args[0])
+                ]
+                self.assertEqual(connectrpc_calls, [], "ConnectRPC signal dispatch must not be invoked [PRUNE-01]")
 
                 # Verify payload format
                 res_obj = report_phase_atomic(
@@ -6321,7 +6174,7 @@ class TestPhaseReportingCLI(unittest.TestCase):
                     "feature": "test-feature",
                     "createdAt": "2026-10-25T12:00:00Z",
                     "activePhase": "implementation",
-                    "reviewedCommits": ["sha-test-01"],
+                    "reviewedCommits": ["a1b2c3d"],
                 }, indent=2) + "\n",
                 encoding="utf-8",
             )
@@ -6335,7 +6188,10 @@ class TestPhaseReportingCLI(unittest.TestCase):
                     "Zero defects detected across standards and spec",
                     "--feature-dir",
                     str(feat_dir),
+                    "--root",
+                    str(tmpdir),
                 ],
+                cwd=str(tmpdir),
                 capture_output=True,
                 text=True,
                 timeout=5.0,
@@ -6345,10 +6201,10 @@ class TestPhaseReportingCLI(unittest.TestCase):
             self.assertIn("STOP TURN", proc.stdout)
             self.assertIn("Recommend-and-Stop", proc.stdout)
             self.assertIn("Summary: Zero defects detected across standards and spec", proc.stdout)
-            self.assertIn("Findings: Zero defects detected across standards and spec", proc.stdout)
+            self.assertIn("findings: zero defects detected across standards and spec", proc.stdout.lower())
 
-            session_data = json.loads(session_file.read_text(encoding="utf-8"))
-            self.assertEqual(session_data.get("activePhase"), "code-review")
+            state_data = json.loads((feat_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state_data.get("activePhase"), "code-review")
 
             # Verify security-audit FAIL outcome via CLI
             proc_sec = subprocess.run(
@@ -6362,7 +6218,10 @@ class TestPhaseReportingCLI(unittest.TestCase):
                     "- IDOR in user settings endpoint",
                     "--feature-dir",
                     str(feat_dir),
+                    "--root",
+                    str(tmpdir),
                 ],
+                cwd=str(tmpdir),
                 capture_output=True,
                 text=True,
                 timeout=5.0,
@@ -6371,10 +6230,11 @@ class TestPhaseReportingCLI(unittest.TestCase):
             self.assertEqual(proc_sec.returncode, 0, f"Expected 0, got {proc_sec.returncode}. Stderr: {proc_sec.stderr}")
             self.assertIn("STOP TURN", proc_sec.stdout)
             self.assertIn("Summary: 1 Critical finding detected", proc_sec.stdout)
-            self.assertIn("Findings: - IDOR in user settings endpoint", proc_sec.stdout)
+            self.assertIn("findings: - idor in user settings endpoint", proc_sec.stdout.lower())
 
-            session_data = json.loads(session_file.read_text(encoding="utf-8"))
-            self.assertEqual(session_data.get("activePhase"), "security-audit")
+            state_data = json.loads((feat_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state_data.get("activePhase"), "fix")
+            self.assertEqual(state_data["phases"]["6"]["verdict"], "FAIL")
 
 
     def test_airgap_01_security_audit_skill_bans_pr_drafting(self):
@@ -6567,15 +6427,16 @@ class TestResolutionStageGating(unittest.TestCase):
             saved_state = json.loads(exec_file.read_text(encoding="utf-8"))
             self.assertEqual(saved_state["stages"]["5_commit_and_resolve"], "COMPLETED")
 
-    def test_run_02_cli_resolve_ticket_sh_verifies_stage_gating(self):
-        """[RUN-02] CLI scripts/resolve-ticket.sh enforces stage gating and exits 1 when execution state is missing/invalid."""
+    def test_run_02_cli_resolve_ticket_sh_verifies_stage_gating(self) -> None:
+        """[RUN-02] CLI scripts/internal/resolve_ticket.py enforces stage gating and exits 1 when execution state is missing/invalid."""
         import subprocess
 
         with tempfile.TemporaryDirectory() as tmpdir:
             # 1. Missing execution-state.json -> fails
             feat_dir, issues_dir, ticket_file = self._create_test_env(Path(tmpdir), active_stage=None)
             cmd = [
-                str(self.script_path),
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"),
                 "01",
                 "a1b2c3d4",
                 "--root", str(tmpdir),

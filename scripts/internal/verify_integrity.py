@@ -7348,7 +7348,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     if cs and cs not in reviewed_commits:
                         reviewed_commits.append(cs)
 
-            if active_phase in ("implementation", "") or (commits and active_phase == "code-review"):
+            if anchor is None or active_phase in ("implementation", "") or (commits and active_phase == "code-review"):
                 try:
                     self.update_session_anchor(
                         tracker_dir_or_feature_dir,
@@ -7363,7 +7363,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     try:
                         self.write_session_anchor(
                             tracker_dir_or_feature_dir,
-                            conversation_id=cid or "command-center",
+                            conversation_id=None,
                             active_phase="code-review",
                             reviewed_commits=reviewed_commits,
                         )
