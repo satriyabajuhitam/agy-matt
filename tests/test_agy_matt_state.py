@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -29,11 +30,14 @@ from scripts.agy_matt.state import (
     StatePersistenceError,
     StateValidationError,
     TicketState,
+    claim_ticket,
     load_state,
     migrate_legacy_session,
     normalize_commit_sha,
+    resolve_ticket,
     save_state,
     short_commit_sha,
+    unclaim_ticket,
 )
 
 
@@ -576,6 +580,220 @@ class TestFeatureStateStore(unittest.TestCase):
             self.assertEqual(migrated.tickets["01"].commitSha, "a480929")
             self.assertEqual(migrated.phases["5"].status, "✅ completed")
             self.assertEqual(migrated.phases["5"].verdict, "PASS")
+
+    def _init_git_repo(self, repo_dir: Path) -> tuple[str, str, str]:
+        """Initialize an isolated temp Git repo and return (commit_sha, tree_sha, blob_sha)."""
+        subprocess.run(["git", "init"], cwd=str(repo_dir), check=True, capture_output=True, text=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(repo_dir), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo_dir), check=True, capture_output=True)
+        sample_file = repo_dir / "hello.txt"
+        sample_file.write_text("hello agy-matt\n", encoding="utf-8")
+        subprocess.run(["git", "add", "hello.txt"], cwd=str(repo_dir), check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "feat: initial commit"], cwd=str(repo_dir), check=True, capture_output=True)
+        commit_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=str(repo_dir), text=True).strip()
+        tree_sha = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=str(repo_dir), text=True).strip()
+        blob_sha = subprocess.check_output(["git", "rev-parse", "HEAD:hello.txt"], cwd=str(repo_dir), text=True).strip()
+        return commit_sha, tree_sha, blob_sha
+
+    def test_state_03_git_commit_sha_normalization_and_short_projection(self) -> None:
+        """[STATE-03] normalize_commit_sha resolves 7-char, 40-char, and HEAD to canonical 40-char SHA; short_commit_sha projects 7-char."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = Path(tmpdir)
+            full_sha, _, _ = self._init_git_repo(repo_dir)
+            short_sha = full_sha[:7]
+
+            self.assertEqual(len(full_sha), 40)
+            self.assertEqual(normalize_commit_sha(short_sha, repo_dir=repo_dir), full_sha)
+            self.assertEqual(normalize_commit_sha(short_sha.upper(), repo_root=repo_dir), full_sha)
+            self.assertEqual(normalize_commit_sha(full_sha.upper(), cwd=repo_dir), full_sha)
+            self.assertEqual(normalize_commit_sha("HEAD", repo_dir=repo_dir), full_sha)
+
+            self.assertEqual(short_commit_sha(full_sha), short_sha)
+            self.assertEqual(short_commit_sha(full_sha.upper()), short_sha)
+            self.assertEqual(short_commit_sha(short_sha.upper()), short_sha)
+            self.assertEqual(short_commit_sha(None), "-")
+            self.assertEqual(short_commit_sha(""), "-")
+
+            # Verify resolve_ticket persists canonical 40-char SHA in state.json
+            feat_dir = repo_dir / ".scratch" / "sha-feature"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True)
+            (issues_dir / "01-sha.md").write_text(
+                "# 01: SHA Normalization\n**Status:** in-progress\n**Blocked by:** None\n",
+                encoding="utf-8",
+            )
+            state = FeatureState(
+                schemaVersion=2,
+                feature="sha-feature",
+                title="SHA Feature",
+                mission="Verify canonical SHA persistence.",
+                branch="feat/sha-feature",
+                createdAt="2026-11-26T12:00:00Z",
+                updatedAt="2026-11-26T12:00:00Z",
+                activePhase="implementation",
+                phases=_default_phases(),
+                tickets={
+                    "01": TicketState(
+                        file="01-sha.md",
+                        title="SHA Normalization",
+                        blockers=[],
+                        seam="scripts/agy_matt/state.py#normalize_commit_sha",
+                        status="in-progress",
+                        claimedBy="worker-1",
+                        claimedAt="2026-11-26T12:01:00Z",
+                    ),
+                },
+                reviewedCommits=[],
+            )
+            save_state(feat_dir, state)
+
+            resolved_state = resolve_ticket(feat_dir, "01", short_sha)
+            self.assertEqual(resolved_state.tickets["01"].status, "resolved")
+            self.assertEqual(resolved_state.tickets["01"].commitSha, full_sha)
+            self.assertIsNotNone(resolved_state.tickets["01"].resolvedAt)
+            self.assertEqual(resolved_state.reviewedCommits, [full_sha])
+            self.assertEqual(short_commit_sha(resolved_state.tickets["01"].commitSha), short_sha)
+
+            reloaded = load_state(feat_dir)
+            self.assertEqual(reloaded.tickets["01"].commitSha, full_sha)
+            ticket_text = (issues_dir / "01-sha.md").read_text(encoding="utf-8")
+            self.assertIn("**Status:** resolved", ticket_text)
+
+    def test_edge_state_02_non_git_fallback_and_non_commit_rejection(self) -> None:
+        """[EDGE-STATE-02] Non-Git hex SHA normalizes cleanly without crash; Git non-hex, short/ambiguous, and tree/blob SHAs raise StateValidationError."""
+        with tempfile.TemporaryDirectory() as non_git_tmp:
+            non_git_dir = Path(non_git_tmp)
+            self.assertEqual(normalize_commit_sha("A1B2C3D", repo_dir=non_git_dir), "a1b2c3d")
+            self.assertEqual(
+                normalize_commit_sha("DEADBEEF0123456789ABCDEF0123456789ABCDEF", repo_dir=non_git_dir),
+                "deadbeef0123456789abcdef0123456789abcdef",
+            )
+            with self.assertRaises(StateValidationError):
+                normalize_commit_sha("not-a-sha!", repo_dir=non_git_dir)
+            with self.assertRaises(StateValidationError):
+                normalize_commit_sha("abc", repo_dir=non_git_dir)
+
+        with tempfile.TemporaryDirectory() as git_tmp:
+            repo_dir = Path(git_tmp)
+            _, tree_sha, blob_sha = self._init_git_repo(repo_dir)
+
+            for invalid_ref in ("not-a-sha!", "abc", tree_sha, blob_sha, tree_sha[:7], blob_sha[:7]):
+                with self.subTest(invalid_ref=invalid_ref):
+                    with self.assertRaises(StateValidationError):
+                        normalize_commit_sha(invalid_ref, repo_dir=repo_dir)
+
+    def test_edge_state_01_concurrent_claim_conflict_and_idempotent_resolve(self) -> None:
+        """[EDGE-STATE-01] Re-resolving with short SHA is idempotent; claiming in-progress or resolved raises StateConflictError without disk mutation."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = Path(tmpdir)
+            full_sha, _, _ = self._init_git_repo(repo_dir)
+            short_sha = full_sha[:7]
+
+            feat_dir = repo_dir / ".scratch" / "concurrency-feat"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True)
+
+            t01_path = issues_dir / "01-done.md"
+            t02_path = issues_dir / "02-wip.md"
+            t03_path = issues_dir / "03-open.md"
+            t01_path.write_text("# 01: Done\n**Status:** resolved\n**Blocked by:** None\n", encoding="utf-8")
+            t02_path.write_text("# 02: WIP\n**Status:** in-progress\n**Blocked by:** 01\n", encoding="utf-8")
+            t03_path.write_text("# 03: Open\n**Status:** ready-for-agent\n**Blocked by:** 01\n", encoding="utf-8")
+
+            original_resolved_at = "2026-11-26T12:04:00Z"
+            initial = FeatureState(
+                schemaVersion=2,
+                feature="concurrency-feat",
+                title="Concurrency Feature",
+                mission="Verify concurrency guards and idempotency.",
+                branch="feat/concurrency-feat",
+                createdAt="2026-11-26T12:00:00Z",
+                updatedAt="2026-11-26T12:05:00Z",
+                activePhase="implementation",
+                phases=_default_phases(),
+                tickets={
+                    "01": TicketState(
+                        file="01-done.md",
+                        title="Done",
+                        blockers=[],
+                        seam="scripts/agy_matt/state.py#resolve_ticket",
+                        status="resolved",
+                        commitSha=full_sha,
+                        claimedBy="worker-1",
+                        claimedAt="2026-11-26T12:01:00Z",
+                        resolvedAt=original_resolved_at,
+                        stage="BUILDER_GREEN",
+                    ),
+                    "02": TicketState(
+                        file="02-wip.md",
+                        title="WIP",
+                        blockers=["01"],
+                        seam="scripts/agy_matt/state.py#claim_ticket",
+                        status="in-progress",
+                        claimedBy="worker-2",
+                        claimedAt="2026-11-26T12:05:00Z",
+                    ),
+                    "03": TicketState(
+                        file="03-open.md",
+                        title="Open",
+                        blockers=["01"],
+                        seam="scripts/agy_matt/state.py#unclaim_ticket",
+                        status="ready-for-agent",
+                    ),
+                },
+                reviewedCommits=[full_sha],
+            )
+            state_path = save_state(feat_dir, initial)
+
+            # 1. Re-resolving Ticket 01 using 7-char prefix succeeds idempotently
+            re_resolved = resolve_ticket(feat_dir, "01", short_sha)
+            self.assertEqual(re_resolved.tickets["01"].status, "resolved")
+            self.assertEqual(re_resolved.tickets["01"].commitSha, full_sha)
+            self.assertEqual(re_resolved.tickets["01"].resolvedAt, original_resolved_at)
+            self.assertEqual(re_resolved.reviewedCommits, [full_sha])
+
+            state_bytes_before_conflict = state_path.read_bytes()
+            t01_bytes_before = t01_path.read_bytes()
+            t02_bytes_before = t02_path.read_bytes()
+
+            # 2. Claiming in-progress Ticket 02 or resolved Ticket 01 raises StateConflictError without mutating disk
+            with self.assertRaises(StateConflictError):
+                claim_ticket(feat_dir, "02", claimed_by="worker-3")
+            with self.assertRaises(StateConflictError):
+                claim_ticket(feat_dir, "01", claimed_by="worker-3")
+
+            self.assertEqual(state_path.read_bytes(), state_bytes_before_conflict)
+            self.assertEqual(t01_path.read_bytes(), t01_bytes_before)
+            self.assertEqual(t02_path.read_bytes(), t02_bytes_before)
+
+            # 3. Claiming open Ticket 03 succeeds, and unclaiming resets cleanly; unclaiming resolved raises StateConflictError
+            claimed_03 = claim_ticket(feat_dir, "03", claimed_by="worker-4")
+            self.assertEqual(claimed_03.tickets["03"].status, "in-progress")
+            self.assertEqual(claimed_03.tickets["03"].claimedBy, "worker-4")
+            self.assertIsNotNone(claimed_03.tickets["03"].claimedAt)
+            self.assertIn("**Status:** in-progress", t03_path.read_text(encoding="utf-8"))
+
+            unclaimed_03 = unclaim_ticket(feat_dir, "03")
+            self.assertEqual(unclaimed_03.tickets["03"].status, "ready-for-agent")
+            self.assertIsNone(unclaimed_03.tickets["03"].claimedBy)
+            self.assertIsNone(unclaimed_03.tickets["03"].claimedAt)
+            self.assertIn("**Status:** ready-for-agent", t03_path.read_text(encoding="utf-8"))
+
+            with self.assertRaises(StateConflictError):
+                unclaim_ticket(feat_dir, "01")
+
+            # 4. Resolving Ticket 01 with a conflicting different commit SHA raises StateConflictError
+            subprocess.run(["git", "commit", "--allow-empty", "-m", "feat: second commit"], cwd=str(repo_dir), check=True, capture_output=True)
+            second_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=str(repo_dir), text=True).strip()
+            self.assertNotEqual(second_sha, full_sha)
+            with self.assertRaises(StateConflictError):
+                resolve_ticket(feat_dir, "01", second_sha)
+            self.assertEqual(load_state(feat_dir).tickets["01"].commitSha, full_sha)
+
+            # 5. Resolving Ticket 03 using HEAD resolves to second_sha (40-char)
+            resolved_03 = resolve_ticket(feat_dir, "03", "HEAD")
+            self.assertEqual(resolved_03.tickets["03"].commitSha, second_sha)
+            self.assertIn(second_sha, resolved_03.reviewedCommits)
 
 
 if __name__ == "__main__":

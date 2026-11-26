@@ -23,6 +23,7 @@ PHASE_KEYS: tuple[str, ...] = ("1", "2", "3", "4", "5", "6", "7", "8")
 _HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 _FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _TICKET_ID_RE = re.compile(r"^[0-9]{2}$")
+_FEATURE_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _REQUIRED_TOP_LEVEL_FIELDS: tuple[str, ...] = (
     "schemaVersion",
     "feature",
@@ -77,6 +78,10 @@ class StateError(Exception):
 
 class StateValidationError(StateError, ValueError):
     """Raised when state.json or legacy session.json fails schema validation."""
+
+
+class PathConfinementError(StateValidationError):
+    """Raised when workspace root discovery or path confinement validation fails."""
 
 
 class StatePersistenceError(StateError, OSError):
@@ -265,7 +270,13 @@ def _is_git_repo(cwd: Path) -> bool:
         return False
 
 
-def normalize_commit_sha(ref: str, repo_dir: Path | str | None = None) -> str:
+def normalize_commit_sha(
+    ref: str,
+    repo_dir: Path | str | None = None,
+    *,
+    repo_root: Path | str | None = None,
+    cwd: Path | str | None = None,
+) -> str:
     """
     Resolve a commit reference to a canonical lowercase 40-char SHA inside a Git repo,
     or validate and lowercase 7-40 char hexadecimal SHAs outside Git repositories.
@@ -276,11 +287,13 @@ def normalize_commit_sha(ref: str, repo_dir: Path | str | None = None) -> str:
     if clean_ref.startswith("-") or any(ch.isspace() for ch in clean_ref):
         raise StateValidationError(f"Invalid commit reference {ref!r}")
 
-    target_dir = Path(repo_dir) if repo_dir is not None else Path.cwd()
+    effective_dir = repo_dir if repo_dir is not None else (repo_root if repo_root is not None else cwd)
+    target_dir = Path(effective_dir) if effective_dir is not None else Path.cwd()
     if _is_git_repo(target_dir):
+        git_ref = clean_ref.lower() if _HEX_SHA_RE.fullmatch(clean_ref) else clean_ref
         try:
             res = subprocess.run(
-                ["git", "rev-parse", "--verify", f"{clean_ref}^{{commit}}"],
+                ["git", "rev-parse", "--verify", f"{git_ref}^{{commit}}"],
                 cwd=str(target_dir),
                 capture_output=True,
                 text=True,
@@ -1001,3 +1014,578 @@ def load_state(feature_dir: Path | str) -> FeatureState:
     raise FileNotFoundError(
         f"State file not found in '{base_dir}': expected '{state_path}' or legacy '{session_path}'"
     )
+
+
+def validate_feature_slug(slug: str) -> str:
+    """Validate that a feature slug is a single confined path segment without traversal."""
+    if not isinstance(slug, str):
+        raise PathConfinementError(f"Feature slug must be a string, got {type(slug).__name__}")
+    cleaned = slug.strip()
+    if (
+        not cleaned
+        or "\x00" in cleaned
+        or "/" in cleaned
+        or "\\" in cleaned
+        or ".." in cleaned
+        or cleaned in (".", "..")
+        or not _FEATURE_SLUG_RE.fullmatch(cleaned)
+    ):
+        raise PathConfinementError(
+            f"Invalid feature slug {slug!r}: must be a single safe identifier matching ^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        )
+    return cleaned
+
+
+def resolve_confined_path(
+    base_root: Path | str,
+    candidate: Path | str,
+    *,
+    must_exist: bool = False,
+    allow_equal: bool = True,
+    check_readable: bool = False,
+    check_writable: bool = False,
+) -> Path:
+    """
+    Resolve candidate strictly inside base_root enforcing the Path Confinement Invariant
+    (.resolve().is_relative_to(root_resolved)). Rejects traversals and escaping symlinks.
+    """
+    if isinstance(base_root, str) and not base_root.strip():
+        raise PathConfinementError("Base workspace root must not be empty")
+    try:
+        root_raw = Path(base_root)
+        if not root_raw.exists() or not root_raw.is_dir():
+            raise PathConfinementError(
+                f"Confined base root does not exist or is not a directory: {base_root}"
+            )
+        root_resolved = root_raw.resolve()
+    except PathConfinementError:
+        raise
+    except (OSError, RuntimeError) as exc:
+        raise PathConfinementError(f"Failed to resolve base root '{base_root}': {exc}") from exc
+
+    if isinstance(candidate, str):
+        if not candidate.strip() or "\x00" in candidate:
+            raise PathConfinementError(f"Invalid target path {candidate!r}")
+        cand_path = Path(candidate)
+    elif isinstance(candidate, Path):
+        if not str(candidate) or "\x00" in str(candidate):
+            raise PathConfinementError(f"Invalid target path {candidate!r}")
+        cand_path = candidate
+    else:
+        raise PathConfinementError(
+            f"Target path must be Path or str, got {type(candidate).__name__}"
+        )
+
+    raw_target = cand_path if cand_path.is_absolute() else (root_resolved / cand_path)
+    try:
+        resolved = raw_target.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise PathConfinementError(
+            f"Failed to resolve path '{candidate}' within '{root_resolved}': {exc}"
+        ) from exc
+
+    if not resolved.is_relative_to(root_resolved):
+        raise PathConfinementError(
+            f"Path traversal or symlink escape rejected: '{candidate}' resolves to '{resolved}', outside '{root_resolved}'"
+        )
+    if not allow_equal and resolved == root_resolved:
+        raise PathConfinementError(
+            f"Path '{candidate}' must resolve strictly beneath '{root_resolved}'"
+        )
+    if must_exist:
+        try:
+            resolved.stat()
+        except PermissionError as exc:
+            raise StatePersistenceError(
+                f"Permission denied accessing '{resolved}': {exc}"
+            ) from exc
+        except FileNotFoundError as exc:
+            raise PathConfinementError(f"Confined path does not exist: {resolved}") from exc
+        except OSError as exc:
+            raise StatePersistenceError(
+                f"Filesystem error accessing '{resolved}': {exc}"
+            ) from exc
+
+    if check_readable and resolved.exists():
+        if resolved.is_dir():
+            if not os.access(resolved, os.R_OK | os.X_OK):
+                raise StatePersistenceError(
+                    f"Permission denied reading directory '{resolved}'"
+                )
+            try:
+                next(resolved.iterdir(), None)
+            except OSError as exc:
+                raise StatePersistenceError(
+                    f"Permission denied reading directory '{resolved}': {exc}"
+                ) from exc
+        elif not os.access(resolved, os.R_OK):
+            raise StatePersistenceError(f"Permission denied reading file '{resolved}'")
+
+    if check_writable and resolved.exists() and not os.access(resolved, os.W_OK):
+        raise StatePersistenceError(f"Permission denied writing path '{resolved}'")
+
+    return resolved
+
+
+def resolve_workspace_root(
+    root: Path | str | None = None,
+    *,
+    cwd: Path | str | None = None,
+) -> Path:
+    """
+    Resolve the consumer/active workspace root without ever falling back to the installed plugin root.
+    When root is explicit, validates existence, directory type, and readability.
+    """
+    if root is not None:
+        if isinstance(root, str) and not root.strip():
+            raise PathConfinementError("Workspace root must not be empty")
+        cand = Path(root)
+        if not cand.exists():
+            raise PathConfinementError(f"Workspace root does not exist: {cand}")
+        if not cand.is_dir():
+            raise PathConfinementError(f"Workspace root is not a directory: {cand}")
+        try:
+            resolved = cand.resolve()
+        except (OSError, RuntimeError) as exc:
+            raise PathConfinementError(f"Failed to resolve workspace root '{cand}': {exc}") from exc
+        if not os.access(resolved, os.R_OK | os.X_OK):
+            raise StatePersistenceError(f"Workspace root is not readable: {resolved}")
+        return resolved
+
+    start_raw = Path(cwd) if cwd is not None else Path.cwd()
+    if not start_raw.exists():
+        raise PathConfinementError(f"Working directory does not exist: {start_raw}")
+    start = start_raw.resolve()
+
+    for parent in (start, *start.parents):
+        scratch_cand = parent / ".scratch"
+        if scratch_cand.is_dir() or scratch_cand.is_symlink():
+            return parent
+
+    for parent in (start, *start.parents):
+        if (parent / ".git").exists():
+            return parent
+
+    return start
+
+
+def resolve_feature_dir(
+    root: Path | str | None = None,
+    *,
+    feature: str | None = None,
+    feature_dir: Path | str | None = None,
+    tracker_dir: Path | str | None = None,
+    cwd: Path | str | None = None,
+) -> Path:
+    """
+    Discover and confine the active .scratch/<feature-slug>/ directory inside the workspace root.
+    Rejects path traversal, unreadable .scratch/, and never falls back to the plugin root.
+    """
+    workspace_root = resolve_workspace_root(root, cwd=cwd)
+
+    if tracker_dir is not None:
+        confined = resolve_confined_path(
+            workspace_root, tracker_dir, must_exist=True, check_readable=True
+        )
+        if confined.name == "issues" and confined.parent != workspace_root:
+            return resolve_confined_path(
+                workspace_root, confined.parent, must_exist=True, check_readable=True
+            )
+        return confined
+
+    if feature_dir is not None:
+        return resolve_confined_path(
+            workspace_root, feature_dir, must_exist=True, check_readable=True
+        )
+
+    scratch_raw = workspace_root / ".scratch"
+    if not scratch_raw.exists() and not scratch_raw.is_symlink():
+        raise PathConfinementError(
+            f"No '.scratch' directory found in workspace '{workspace_root}'"
+        )
+    confined_scratch = resolve_confined_path(
+        workspace_root, scratch_raw, must_exist=True, check_readable=True
+    )
+
+    if feature is not None:
+        slug = validate_feature_slug(feature)
+        return resolve_confined_path(
+            confined_scratch,
+            slug,
+            must_exist=True,
+            allow_equal=False,
+            check_readable=True,
+        )
+
+    try:
+        entries = [d for d in sorted(confined_scratch.iterdir()) if d.is_dir()]
+    except OSError as exc:
+        raise StatePersistenceError(
+            f"Failed to scan '.scratch' directory '{confined_scratch}': {exc}"
+        ) from exc
+
+    confined_feats: list[Path] = []
+    for entry in entries:
+        resolved_entry = resolve_confined_path(
+            confined_scratch, entry, must_exist=True, allow_equal=False, check_readable=True
+        )
+        if (
+            (resolved_entry / "state.json").is_file()
+            or (resolved_entry / "issues").is_dir()
+            or (resolved_entry / "session.json").is_file()
+        ):
+            confined_feats.append(resolved_entry)
+
+    if len(confined_feats) == 1:
+        return confined_feats[0]
+    if len(confined_feats) > 1:
+        branch = _detect_git_branch(workspace_root)
+        if branch:
+            branch_matches = [d for d in confined_feats if d.name in branch]
+            if len(branch_matches) == 1:
+                return branch_matches[0]
+        return confined_feats[0]
+
+    raise PathConfinementError(
+        f"No active feature directory found under '{confined_scratch}'"
+    )
+
+
+def _normalize_ticket_id(ticket_id: str) -> str:
+    if not isinstance(ticket_id, str) or not ticket_id.strip():
+        raise StateValidationError("Ticket ID must be a non-empty string")
+    cleaned = ticket_id.strip().lstrip("#")
+    for prefix in ("ticket-", "issue-"):
+        if cleaned.lower().startswith(prefix):
+            cleaned = cleaned[len(prefix) :].strip()
+            break
+    if cleaned.isdigit():
+        return f"{int(cleaned):02d}"
+    stem_match = re.match(r"^([0-9]{1,3})(?:[-_.]|$)", Path(cleaned).stem)
+    if stem_match:
+        return f"{int(stem_match.group(1)):02d}"
+    if re.fullmatch(r"[A-Za-z0-9_-]+", cleaned):
+        return cleaned
+    raise StateValidationError(f"Invalid ticket ID {ticket_id!r}")
+
+
+def _sha_matches(existing: str | None, candidate: str) -> bool:
+    if not existing:
+        return False
+    a = existing.strip().lower()
+    b = candidate.strip().lower()
+    if a == b:
+        return True
+    return len(a) >= 7 and len(b) >= 7 and (a.startswith(b) or b.startswith(a))
+
+
+def _atomic_write_text(target_path: Path, text: str) -> None:
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=target_path.parent,
+            prefix=f".{target_path.stem}.",
+            suffix=".tmp",
+            delete=False,
+            newline="",
+        ) as handle:
+            tmp_path = handle.name
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, target_path)
+        tmp_path = None
+    except OSError as exc:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise StatePersistenceError(
+            f"Failed to write '{target_path}' atomically: {exc}"
+        ) from exc
+
+
+def _update_ticket_frontmatter(
+    ticket_path: Path,
+    new_status: str,
+    commit_sha: str | None = None,
+) -> None:
+    if not ticket_path.is_file():
+        return
+    try:
+        with ticket_path.open("r", encoding="utf-8", newline="") as handle:
+            raw_text = handle.read()
+    except OSError as exc:
+        raise StatePersistenceError(f"Failed to read ticket file '{ticket_path}': {exc}") from exc
+
+    newline = "\r\n" if "\r\n" in raw_text else "\n"
+    lines = raw_text.splitlines(keepends=True)
+
+    status_re = re.compile(
+        r"^(?P<prefix>[ \t]*(?:[-*][ \t]+)?)(?P<key>\*{0,2}Status(?::\*{0,2}|\*{0,2}:))[ \t]*(?P<val_marker>[`*\"']*)[ \t]*(?P<val>.*?)(?P<val_marker_post>[`*\"']*)(?P<comment>[ \t]*<!--.*?-->)?[ \t]*(?P<eol>\r?\n?)$",
+        re.IGNORECASE,
+    )
+    commit_re = re.compile(
+        r"^(?P<prefix>[ \t]*(?:[-*][ \t]+)?)(?P<key>\*{0,2}(?:Verified Commit|Verified Commit SHA|commit sha|commit)(?::\*{0,2}|\*{0,2}:))[ \t]*(?P<val_marker>[`*\"']*)[ \t]*(?P<val>.*?)(?P<val_marker_post>[`*\"']*)(?P<comment>[ \t]*<!--.*?-->)?[ \t]*(?P<eol>\r?\n?)$",
+        re.IGNORECASE,
+    )
+
+    in_fence = False
+    status_idx: int | None = None
+    commit_idx: int | None = None
+    title_idx: int | None = None
+
+    for idx, line in enumerate(lines):
+        stripped = line.rstrip("\r\n")
+        if re.match(r"^[ \t]*`{3,}", stripped):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if title_idx is None and re.match(r"^#+\s+\S", stripped):
+            title_idx = idx
+        if status_idx is None and status_re.match(line):
+            status_idx = idx
+        elif commit_idx is None and commit_re.match(line):
+            commit_idx = idx
+
+    if status_idx is not None:
+        m_st = status_re.match(lines[status_idx])
+        if m_st is not None:
+            vm = m_st.group("val_marker") or ""
+            vmp = m_st.group("val_marker_post") or vm
+            clean_st = new_status.strip().strip("`*\"'")
+            formatted_st = f"{vm}{clean_st}{vmp}" if (vm or vmp) else clean_st
+            comm = f" {m_st.group('comment').strip()}" if m_st.group("comment") else ""
+            eol = m_st.group("eol") or ""
+            lines[status_idx] = f"{m_st.group('prefix')}{m_st.group('key')} {formatted_st}{comm}{eol}"
+    else:
+        insert_at = (title_idx + 1) if title_idx is not None else 0
+        lines.insert(insert_at, f"**Status:** {new_status}{newline}")
+        status_idx = insert_at
+        if commit_idx is not None and commit_idx >= insert_at:
+            commit_idx += 1
+
+    if commit_sha is not None and commit_sha.strip():
+        short_sha = short_commit_sha(commit_sha)
+        if commit_idx is not None:
+            m_cm = commit_re.match(lines[commit_idx])
+            if m_cm is not None:
+                vm = m_cm.group("val_marker") or ""
+                vmp = m_cm.group("val_marker_post") or vm
+                formatted_cm = f"{vm}{short_sha}{vmp}" if (vm or vmp) else short_sha
+                comm = f" {m_cm.group('comment').strip()}" if m_cm.group("comment") else ""
+                eol = m_cm.group("eol") or ""
+                lines[commit_idx] = f"{m_cm.group('prefix')}{m_cm.group('key')} {formatted_cm}{comm}{eol}"
+        else:
+            st_line = lines[status_idx]
+            if not st_line.endswith(("\n", "\r")):
+                lines[status_idx] = st_line + newline
+            lines.insert(status_idx + 1, f"**Verified Commit:** {short_sha}{newline}")
+
+    updated_text = "".join(lines)
+    if updated_text != raw_text:
+        _atomic_write_text(ticket_path, updated_text)
+
+
+def _sync_phase4_summary(state: FeatureState, now: str) -> None:
+    total = len(state.tickets)
+    if total == 0 or "4" not in state.phases:
+        return
+    resolved_count = sum(
+        1 for t in state.tickets.values() if _normalize_ticket_status(t.status).lower() == "resolved"
+    )
+    all_resolved = resolved_count == total
+    state.phases["4"].status = (
+        f"✅ completed ({resolved_count}/{total} resolved)"
+        if all_resolved
+        else f"🟡 in-progress ({resolved_count}/{total} resolved)"
+    )
+    state.phases["4"].updatedAt = now
+    if all_resolved and "5" in state.phases and state.phases["5"].status == "⬜ pending":
+        state.phases["5"].status = "⏳ ready-for-review"
+
+
+def _persist_state_with_frontmatter(
+    base_dir: Path,
+    state: FeatureState,
+    ticket_file: str,
+    new_status: str,
+    commit_sha: str | None = None,
+) -> None:
+    state_path = base_dir / "state.json"
+    prior_bytes = state_path.read_bytes() if state_path.is_file() else None
+    save_state(base_dir, state)
+    ticket_path = base_dir / "issues" / ticket_file
+    if ticket_path.is_file():
+        try:
+            _update_ticket_frontmatter(ticket_path, new_status, commit_sha=commit_sha)
+        except StatePersistenceError:
+            if prior_bytes is not None:
+                try:
+                    tmp_restore = base_dir / f".state.restore.{os.getpid()}.tmp"
+                    tmp_restore.write_bytes(prior_bytes)
+                    os.replace(tmp_restore, state_path)
+                except OSError:
+                    pass
+            raise
+
+
+def claim_ticket(
+    feature_dir: Path | str,
+    ticket_id: str,
+    claimed_by: str = "worker",
+) -> FeatureState:
+    """
+    Atomically claim a ticket in state.json and ticket frontmatter.
+    Raises StateConflictError if the ticket is already in-progress or resolved.
+    """
+    if not isinstance(claimed_by, str) or not claimed_by.strip():
+        raise StateValidationError("claimed_by must be a non-empty string")
+    base_dir, _ = _resolve_state_target(feature_dir)
+    state = load_state(base_dir)
+    tid = _normalize_ticket_id(ticket_id)
+
+    ticket = state.tickets.get(tid)
+    if ticket is None:
+        raise StateValidationError(f"Ticket '{tid}' not found in '{base_dir}'")
+
+    cur_status = _normalize_ticket_status(ticket.status).lower()
+    if cur_status == "resolved":
+        raise StateConflictError(f"Cannot claim ticket '{tid}': already resolved")
+    if cur_status in ("in-progress", "in_progress"):
+        raise StateConflictError(
+            f"Cannot claim ticket '{tid}': already in-progress (claimed by {ticket.claimedBy!r})"
+        )
+
+    now = _utc_now_iso()
+    ticket.status = "in-progress"
+    ticket.claimedBy = claimed_by.strip()
+    ticket.claimedAt = now
+    state.updatedAt = now
+    _persist_state_with_frontmatter(base_dir, state, ticket.file, "in-progress")
+    return state
+
+
+def unclaim_ticket(
+    feature_dir: Path | str,
+    ticket_id: str,
+    *,
+    target_status: str = "ready-for-agent",
+) -> FeatureState:
+    """
+    Atomically release an in-progress ticket claim back to target_status.
+    Raises StateConflictError if the ticket is already resolved; idempotent if already unclaimed.
+    """
+    if not isinstance(target_status, str) or not target_status.strip():
+        raise StateValidationError("target_status must be a non-empty string")
+    base_dir, _ = _resolve_state_target(feature_dir)
+    state = load_state(base_dir)
+    tid = _normalize_ticket_id(ticket_id)
+
+    ticket = state.tickets.get(tid)
+    if ticket is None:
+        raise StateValidationError(f"Ticket '{tid}' not found in '{base_dir}'")
+
+    cur_status = _normalize_ticket_status(ticket.status).lower()
+    if cur_status == "resolved":
+        raise StateConflictError(f"Cannot unclaim ticket '{tid}': already resolved")
+
+    clean_target = target_status.strip()
+    if (
+        cur_status not in ("in-progress", "in_progress")
+        and ticket.claimedBy is None
+        and ticket.claimedAt is None
+        and ticket.stage is None
+        and cur_status == clean_target.lower()
+    ):
+        return state
+
+    now = _utc_now_iso()
+    ticket.status = clean_target
+    ticket.claimedBy = None
+    ticket.claimedAt = None
+    ticket.stage = None
+    state.updatedAt = now
+    _persist_state_with_frontmatter(base_dir, state, ticket.file, clean_target)
+    return state
+
+
+def resolve_ticket(
+    feature_dir: Path | str,
+    ticket_id: str,
+    commit_ref: str,
+    *,
+    repo_dir: Path | str | None = None,
+    stage: str | None = None,
+) -> FeatureState:
+    """
+    Atomically resolve a ticket with a canonical commit SHA in state.json and frontmatter.
+    Re-resolving an already resolved ticket with an equivalent SHA is idempotent without
+    modifying resolvedAt or duplicating reviewedCommits; conflicting SHAs raise StateConflictError.
+    """
+    base_dir, _ = _resolve_state_target(feature_dir)
+    state = load_state(base_dir)
+    tid = _normalize_ticket_id(ticket_id)
+
+    ticket = state.tickets.get(tid)
+    if ticket is None:
+        raise StateValidationError(f"Ticket '{tid}' not found in '{base_dir}'")
+
+    effective_repo = repo_dir if repo_dir is not None else base_dir
+    norm_sha = normalize_commit_sha(commit_ref, repo_dir=effective_repo)
+
+    cur_status = _normalize_ticket_status(ticket.status).lower()
+    if cur_status == "resolved":
+        if ticket.commitSha is not None and not _sha_matches(ticket.commitSha, norm_sha):
+            raise StateConflictError(
+                f"Cannot resolve ticket '{tid}' with '{norm_sha}': already resolved with '{ticket.commitSha}'"
+            )
+
+        mutated = False
+        if ticket.commitSha != norm_sha and len(norm_sha) >= len(ticket.commitSha or ""):
+            ticket.commitSha = norm_sha
+            mutated = True
+
+        replaced_prefix = False
+        for idx, existing in enumerate(state.reviewedCommits):
+            if _sha_matches(existing, norm_sha):
+                if len(norm_sha) > len(existing):
+                    state.reviewedCommits[idx] = norm_sha
+                    mutated = True
+                replaced_prefix = True
+                break
+        if not replaced_prefix:
+            state.reviewedCommits.append(norm_sha)
+            mutated = True
+
+        if mutated:
+            save_state(base_dir, state)
+        return state
+
+    now = _utc_now_iso()
+    ticket.status = "resolved"
+    ticket.commitSha = norm_sha
+    ticket.resolvedAt = now
+    if stage is not None:
+        ticket.stage = stage
+    state.updatedAt = now
+
+    replaced_existing = False
+    for idx, existing in enumerate(state.reviewedCommits):
+        if _sha_matches(existing, norm_sha):
+            if len(norm_sha) > len(existing):
+                state.reviewedCommits[idx] = norm_sha
+            replaced_existing = True
+            break
+    if not replaced_existing:
+        state.reviewedCommits.append(norm_sha)
+
+    _sync_phase4_summary(state, now)
+    _persist_state_with_frontmatter(
+        base_dir, state, ticket.file, "resolved", commit_sha=norm_sha
+    )
+    return state
