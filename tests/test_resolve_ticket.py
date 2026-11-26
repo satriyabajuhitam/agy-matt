@@ -127,6 +127,25 @@ class TestResolveTicketPruneConnectRPC(unittest.TestCase):
         resolved_text = (self.issues_dir / "01-test.md").read_text(encoding="utf-8")
         self.assertIn("**Status:** resolved", resolved_text)
 
+    def test_prune_legacy_01_flat_table_upgrader_excised(self):
+        """[PRUNE-LEGACY-01] Legacy flat-table upgrader and recovery shims are excised from resolve_ticket.py and implement_spawn.py."""
+        import scripts.internal.resolve_ticket as resolve_mod
+        import scripts.internal.implement_spawn as spawn_mod
+
+        pruned_symbols = (
+            "is_legacy_task_graph",
+            "extract_task_graph_evidence",
+            "upgrade_legacy_task_graph",
+            "recover_malformed_dashboard",
+        )
+        resolve_src = self.py_path.read_text(encoding="utf-8")
+        spawn_src = (REPO_ROOT / "scripts" / "internal" / "implement_spawn.py").read_text(encoding="utf-8")
+        for sym in pruned_symbols:
+            self.assertFalse(hasattr(resolve_mod, sym), f"{sym} must be excised from resolve_ticket module")
+            self.assertNotIn(sym, resolve_src, f"{sym} reference must be excised from resolve_ticket.py")
+            self.assertFalse(hasattr(spawn_mod, sym), f"{sym} must be excised from implement_spawn module")
+            self.assertNotIn(sym, spawn_src, f"{sym} reference must be excised from implement_spawn.py")
+
 
 class TestResolveTicketAtomic(unittest.TestCase):
     """
@@ -7601,105 +7620,6 @@ class TestRecoverMalformedDashboard(unittest.TestCase):
         p.write_text(content, encoding="utf-8")
         return p
 
-    def test_recover_malformed_dashboard_err_dash_01_corrupted_table_formatting(self):
-        """
-        [ERR-DASH-01] GIVEN an existing task-graph.md file that has corrupted markdown table formatting,
-        WHEN recover_malformed_dashboard or Command Center parses the task graph,
-        THEN the parser MUST reject the malformed schema with an actionable validation diagnostic,
-        AND the Command Center MUST self-heal by regenerating the status table and Mermaid DAG directly
-        from the authoritative source ticket files under .scratch/<feature-slug>/issues/ without data loss.
-        """
-        from scripts.internal.resolve_ticket import recover_malformed_dashboard
-
-        self._create_ticket("01-core.md", "01: Core Architecture", status="✅ resolved", blockers="None")
-        self._create_ticket("02-api.md", "02: API Client", status="ready-for-agent", blockers="01")
-
-        corrupted_content = (
-            f"# Task Graph: {self.feature_slug}\n\n"
-            "```mermaid\n"
-            "graph TD\n"
-            "  T01[\"01: Core Architecture (Resolved)\"]\n"
-            "  T02[\"02: API Client (Frontier)\"]\n"
-            "  T01 --> T02\n"
-            "```\n\n"
-            "## Status Progress Table\n"
-            "| Bad Column | Corrupted Row | Missing Pipes\n"
-            "corrupted line without table markup\n"
-        )
-        tg_file = self.feature_dir / "task-graph.md"
-        tg_file.write_text(corrupted_content, encoding="utf-8")
-
-        result = recover_malformed_dashboard(tg_file, root_dir=self.test_root)
-
-        self.assertTrue(result.was_malformed)
-        self.assertTrue(result.is_recovered)
-        self.assertIn("[ERR-DASH-01]", result.diagnostic)
-        self.assertIn("Actionable Recovery", result.diagnostic)
-
-        healed_content = tg_file.read_text(encoding="utf-8")
-        self.assertIn("```mermaid", healed_content)
-        self.assertIn("graph TD", healed_content)
-        self.assertIn("01: Core Architecture", healed_content)
-        self.assertIn("02: API Client", healed_content)
-        self.assertIn("| Ticket | Title | Blockers | Status | Verified Commit |", healed_content)
-        self.assertTrue(
-            "| [01](issues/01-core.md) | Core Architecture |" in healed_content
-            or "| 01 | Core Architecture |" in healed_content
-        )
-        self.assertTrue(
-            "| [02](issues/02-api.md) | API Client |" in healed_content
-            or "| 02 | API Client |" in healed_content
-        )
-
-        is_valid, errors = self.validator.validate_task_dashboard_content(healed_content)
-        self.assertTrue(is_valid, f"Expected healed dashboard to be valid, got errors: {errors}")
-
-    def test_recover_malformed_dashboard_err_dash_01_unparseable_mermaid_nodes(self):
-        """
-        [ERR-DASH-01] GIVEN an existing task-graph.md file that has unparseable Mermaid node definitions,
-        WHEN recover_malformed_dashboard parses the task graph,
-        THEN the parser MUST reject the malformed schema with an actionable validation diagnostic,
-        AND the Command Center MUST self-heal by regenerating the status table and Mermaid DAG directly
-        from authoritative source ticket files under .scratch/<feature-slug>/issues/ without data loss.
-        """
-        from scripts.internal.resolve_ticket import recover_malformed_dashboard
-
-        self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent", blockers="None")
-        self._create_ticket("02-service.md", "02: Service Layer", status="ready-for-agent", blockers="01")
-
-        corrupted_content = (
-            f"# Task Graph: {self.feature_slug}\n\n"
-            "```mermaid\n"
-            "graph TD\n"
-            "  T01[\"01: Core Architecture (Unclosed quote\n"
-            "  T02[02: Service Layer with broken bracket\n"
-            "  T01 --> --> T02\n"
-            "```\n\n"
-            "## Status Progress Table\n"
-            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
-            "| :--- | :--- | :--- | :--- | :--- |\n"
-            "| 01 | Core Architecture | None (Frontier) | ready-for-agent | - |\n"
-            "| 02 | Service Layer | 01 | blocked | - |\n"
-        )
-        tg_file = self.feature_dir / "task-graph.md"
-        tg_file.write_text(corrupted_content, encoding="utf-8")
-
-        result = recover_malformed_dashboard(self.feature_dir, root_dir=self.test_root)
-
-        self.assertTrue(result.was_malformed)
-        self.assertTrue(result.is_recovered)
-        self.assertIn("[ERR-DASH-01]", result.diagnostic)
-
-        healed_content = tg_file.read_text(encoding="utf-8")
-        self.assertIn("```mermaid", healed_content)
-        self.assertIn("graph TD", healed_content)
-        self.assertNotIn("--> -->", healed_content)
-        self.assertIn('T01["01: Core Architecture', healed_content)
-        self.assertIn('T02["02: Service Layer', healed_content)
-
-        is_valid, errors = self.validator.validate_task_dashboard_content(healed_content)
-        self.assertTrue(is_valid, f"Expected valid dashboard, got errors: {errors}")
-
     def test_recover_malformed_dashboard_err_dash_01_render_task_dashboard_auto_self_heals(self):
         """
         [ERR-DASH-01] GIVEN an existing task-graph.md file that has corrupted markdown table formatting,
@@ -7724,6 +7644,67 @@ class TestRecoverMalformedDashboard(unittest.TestCase):
         self.assertIn("| Ticket | Title | Blockers | Status |", disk_content)
         self.assertTrue(hasattr(dashboard, "recovery_diagnostic"))
         self.assertIn("[ERR-DASH-01]", dashboard.recovery_diagnostic)
+
+    def test_render_task_dashboard_err_dash_01_unparseable_mermaid_and_atomic_write(self):
+        """
+        [ERR-DASH-01] [SEC-03] GIVEN a task-graph.md with unparseable Mermaid node definitions,
+        WHEN render_task_dashboard heals task-graph.md on disk,
+        THEN it rejects the corrupted Mermaid block with [ERR-DASH-01], heals atomically without
+        leaving orphan .task-graph.md.tmp* files, and produces a schema-valid cockpit.
+        """
+        from scripts.internal.resolve_ticket import render_task_dashboard
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent", blockers="None")
+        self._create_ticket("02-service.md", "02: Service Layer", status="ready-for-agent", blockers="01")
+
+        corrupted_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "```mermaid\n"
+            "graph TD\n"
+            '  T01["01: Core Architecture (Unclosed quote\n'
+            "  T02[02: Service Layer with broken bracket\n"
+            "  T01 --> --> T02\n"
+            "```\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| 01 | Core Architecture | None (Frontier) | ready-for-agent | - |\n"
+            "| 02 | Service Layer | 01 | blocked | - |\n"
+        )
+        tg_file = self.feature_dir / "task-graph.md"
+        tg_file.write_text(corrupted_content, encoding="utf-8")
+
+        result = render_task_dashboard(self.feature_dir, root_dir=self.test_root, include_mermaid=True)
+        self.assertIn("[ERR-DASH-01]", result.recovery_diagnostic)
+        orphan_tmps = list(self.feature_dir.glob(".task-graph.md.tmp*"))
+        self.assertEqual(len(orphan_tmps), 0, "No orphan temporary files should remain after recovery")
+
+        healed_content = tg_file.read_text(encoding="utf-8")
+        self.assertNotIn("--> -->", healed_content)
+        self.assertIn('T01["01: Core Architecture', healed_content)
+        self.assertIn('T02["02: Service Layer', healed_content)
+        is_valid, errors = self.validator.validate_task_dashboard_content(healed_content)
+        self.assertTrue(is_valid, f"Expected valid dashboard, got errors: {errors}")
+
+    def test_cli_recover_dashboard_missing_file_reports_err_dash_01(self):
+        """
+        [ERR-DASH-01] Verifies --recover-dashboard on a feature directory with missing task-graph.md
+        regenerates task-graph.md and emits an [ERR-DASH-01] recovery diagnostic instead of claiming valid.
+        """
+        self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent", blockers="None")
+        tg_file = self.feature_dir / "task-graph.md"
+        if tg_file.exists():
+            tg_file.unlink()
+
+        proc = subprocess.run(
+            [str(self.script_path), "--recover-dashboard", str(self.feature_dir), f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
+        self.assertIn("[ERR-DASH-01]", proc.stdout)
+        self.assertTrue(tg_file.is_file())
 
     def test_recover_malformed_dashboard_edge_dash_01_all_resolved_completion_rendering(self):
         """
@@ -7795,11 +7776,11 @@ class TestRecoverMalformedDashboard(unittest.TestCase):
         WHEN scripts/resolve-ticket.sh or scripts/claim-ticket.sh executes,
         THEN the engine detects the schema corruption via validate_task_graph_schema,
         outputs diagnostic '[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery',
-        and invokes recover_malformed_dashboard to reconstruct the complete Dual-Layer Clustered Subgraph Cockpit
+        and invokes render_task_dashboard to reconstruct the complete Modular Cockpit
         directly from authoritative ticket files under .scratch/<feature-slug>/issues/,
         preserving verified commit SHAs, active frontier states, and macro phase progress counters.
         """
-        from scripts.internal.resolve_ticket import recover_malformed_dashboard, validate_task_graph_schema
+        from scripts.internal.resolve_ticket import validate_task_graph_schema
 
         claim_script = REPO_ROOT / "scripts" / "claim-ticket.sh"
         resolve_script = self.script_path
@@ -7926,15 +7907,6 @@ class TestRecoverMalformedDashboard(unittest.TestCase):
             "| [02](issues/02-api.md) | API Client | 01 | ✅ resolved | beef999 |" in healed_resolve_content
             or "| 02 | API Client | 01 | ✅ resolved | beef999 |" in healed_resolve_content
         )
-
-        # 6. Test direct recover_malformed_dashboard seam recovery
-        rec_direct = recover_malformed_dashboard(tg_file, root_dir=self.test_root, force_heal=True)
-        self.assertTrue(rec_direct.is_recovered)
-        self.assertIn("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery", rec_direct.diagnostic)
-        self.assertEqual(rec_direct.total_tickets, 3)
-        self.assertEqual(rec_direct.resolved_tickets, 2)
-        self.assertEqual(rec_direct.frontier, ["03"])
-
 
 
 class TestCodeReviewRemediationStandardsAndSmells(unittest.TestCase):
@@ -8254,25 +8226,6 @@ graph TD
         self._create_task_graph(ticket_01_status="ready-for-agent", cand_sha="--output=hacked_table.txt")
         res3 = verify_commit_and_reconcile("01", root_dir=self.test_root)
         self.assertFalse((self.test_root / "hacked_table.txt").exists())
-
-    def test_recover_malformed_dashboard_sec_03_atomic_write(self):
-        """
-        [SEC-03] Validates that recover_malformed_dashboard utilizes _atomic_write_file,
-        leaving no orphan temporary files even on update.
-        """
-        from scripts.internal.resolve_ticket import recover_malformed_dashboard
-
-        self._create_ticket("01-core.md", "01: Core Architecture", status="resolved")
-        tg_path = self._create_task_graph(ticket_01_status="ready-for-agent")
-
-        result = recover_malformed_dashboard(self.feature_dir, root_dir=self.test_root, write_back=True)
-        self.assertIsNotNone(result)
-
-        # Ensure no orphan .task-graph.md.tmp files exist
-        orphan_tmps = list(self.feature_dir.glob(".task-graph.md.tmp*"))
-        self.assertEqual(len(orphan_tmps), 0, "No orphan temporary files should remain after recovery")
-        tg_text = tg_path.read_text(encoding="utf-8")
-        self.assertIn("01", tg_text)
 
 
 class TestTaskGraphSchemaAndTemplateHygiene(unittest.TestCase):
@@ -9596,16 +9549,11 @@ class TestDeterministicCliScaffolding(unittest.TestCase):
         is titled 'Prior Stale Ticket' or links to 'issues/01-old-slug.md' with '✅ resolved' and commit 'abc1234',
         while freshly scaffolded on-disk 'issues/01-fresh-feature.md' is titled 'Fresh Feature Ticket'
         with 'Status: ready-for-agent' and no commit SHA,
-        WHEN render_task_dashboard(), recover_malformed_dashboard(), or upgrade_legacy_task_graph() renders the dashboard,
+        WHEN render_task_dashboard() renders the dashboard,
         THEN on-disk ticket frontmatter MUST take strict precedence, rendering Ticket 01 as ready-for-agent
         in S_FRONTIER without stale commit 'abc1234'.
         """
-        from scripts.internal.resolve_ticket import (
-            is_legacy_task_graph,
-            recover_malformed_dashboard,
-            render_task_dashboard,
-            upgrade_legacy_task_graph,
-        )
+        from scripts.internal.resolve_ticket import render_task_dashboard
 
         feat_slug = "stale-mismatch-precedence"
         feat_dir = self.test_root / ".scratch" / feat_slug
@@ -9638,7 +9586,6 @@ class TestDeterministicCliScaffolding(unittest.TestCase):
             "| :--- | :--- | :--- | :--- | :--- |\n"
             "| [01](issues/01-old-slug.md) | Prior Stale Ticket | None | ✅ resolved | abc1234 |\n"
         )
-        self.assertTrue(is_legacy_task_graph(legacy_stale_link))
 
         clustered_stale_title = (
             f"# Task Graph: {feat_slug}\n\n"
@@ -9674,20 +9621,18 @@ class TestDeterministicCliScaffolding(unittest.TestCase):
             "| :--- | :--- | :--- | :--- | :--- |\n"
             "| [01](issues/01-old-slug.md) | Prior Stale Ticket | None | ✅ resolved | abc1234 |\n"
         )
-        self.assertFalse(is_legacy_task_graph(clustered_stale_title))
 
         tg_path = feat_dir / "task-graph.md"
         for stale_variant in (legacy_stale_link, clustered_stale_title):
-            for entrypoint in (render_task_dashboard, recover_malformed_dashboard, upgrade_legacy_task_graph):
-                tg_path.write_text(stale_variant, encoding="utf-8")
-                res = entrypoint(feat_dir, root_dir=self.test_root)
-                artifact = res.artifact
-                self.assertNotIn("abc1234", artifact)
-                self.assertNotIn("✅ resolved", artifact)
-                self.assertNotIn("Prior Stale Ticket", artifact)
-                self.assertIn("🎯 Active Frontier (Ready to Start)", artifact)
-                self.assertIn("Fresh Feature Ticket", artifact)
-                self.assertIn("ready-for-agent", artifact)
+            tg_path.write_text(stale_variant, encoding="utf-8")
+            res = render_task_dashboard(feat_dir, root_dir=self.test_root)
+            artifact = res.artifact
+            self.assertNotIn("abc1234", artifact)
+            self.assertNotIn("✅ resolved", artifact)
+            self.assertNotIn("Prior Stale Ticket", artifact)
+            self.assertIn("🎯 Active Frontier (Ready to Start)", artifact)
+            self.assertIn("Fresh Feature Ticket", artifact)
+            self.assertIn("ready-for-agent", artifact)
 
 
 class TestTicketIdentityMatches(unittest.TestCase):

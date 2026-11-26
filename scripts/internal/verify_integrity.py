@@ -4443,300 +4443,6 @@ class ManifestValidator:
             )
         return msg
 
-    @classmethod
-    def find_agentapi_client(
-        cls,
-        client_path_arg: str | Path | None = None,
-    ) -> Path | None:
-        """
-        [DISC-01] Resolves the location of agentapi_client.py using a 3-tier cascade:
-          Tier 1: Explicit CLI option / parameter (--client-path) if provided and exists
-          Tier 2: AGENTAPI_CLIENT_PATH environment variable if set and exists
-          Tier 3: Path.home() / ".gemini/config/skills/agentapi-orchestration/scripts/agentapi_client.py" if exists
-        Returns resolved Path if found; None if all tiers fail to locate an existing binary.
-        """
-        if client_path_arg and str(client_path_arg).strip():
-            p1 = Path(str(client_path_arg).strip()).expanduser()
-            if p1.exists():
-                return p1.resolve()
-
-        env_path = os.environ.get("AGENTAPI_CLIENT_PATH")
-        if env_path and env_path.strip():
-            p2 = Path(env_path.strip()).expanduser()
-            if p2.exists():
-                return p2.resolve()
-
-        try:
-            p3 = Path.home() / ".gemini" / "config" / "skills" / "agentapi-orchestration" / "scripts" / "agentapi_client.py"
-            if p3.exists():
-                return p3.resolve()
-        except (RuntimeError, KeyError):
-            pass
-
-        return None
-
-    @classmethod
-    def discover_command_center(
-        cls,
-        feature_dir: Path | str,
-        workspace_root: Path | str | None = None,
-        app_data_dir: Path | str | None = None,
-    ) -> str | None:
-        """
-        [DISC-01] [DISC-02] 3-Tier Structural Discovery Cascade for target Command Center sessions.
-        Tier 1 (Brain Artifact Fingerprint): Inspects <appDataDir>/brain/<id>/task-graph.md artifacts matching
-        'Feature: <feature_slug>', returning the conversation ID with the latest modification timestamp.
-        Tier 2 (SQLite FTS Command History): Queries SQLite index in <appDataDir>/conversation_summaries.db
-        table 'conversations_fts' for conversations executing /to-tickets or /implement-spec in the workspace path.
-        Returns the discovered conversation ID string, or None if structural discovery fails.
-        """
-        if not feature_dir or not str(feature_dir).strip():
-            return None
-
-        feature_slug = ""
-        feature_path: Path | None = None
-        raw_p = Path(str(feature_dir).strip())
-        if raw_p.name in ("session.json", "issues"):
-            feature_path = raw_p.parent
-            feature_slug = raw_p.parent.name
-        else:
-            feature_path = raw_p
-            feature_slug = raw_p.name
-
-        if feature_path and (feature_path / "session.json").is_file():
-            try:
-                s_data = json.loads((feature_path / "session.json").read_text(encoding="utf-8"))
-                if isinstance(s_data, dict) and s_data.get("feature"):
-                    feature_slug = str(s_data["feature"]).strip()
-            except Exception:
-                pass
-
-        if feature_slug in ("", ".", ".scratch", "issues"):
-            feature_slug = ""
-
-        # Resolve workspace_root to project/repo root
-        resolved_workspace = None
-        candidates = []
-        if workspace_root and str(workspace_root).strip():
-            candidates.append(Path(str(workspace_root).strip()))
-        if feature_path:
-            candidates.append(feature_path)
-
-        for candidate in candidates:
-            try:
-                p = candidate.resolve()
-                for ancestor in [p] + list(p.parents):
-                    if (ancestor / ".scratch").is_dir() or (ancestor / ".git").is_dir() or (ancestor / "plugin.json").is_file():
-                        resolved_workspace = ancestor
-                        break
-                if resolved_workspace:
-                    break
-            except Exception:
-                pass
-
-        if not resolved_workspace:
-            if candidates:
-                resolved_workspace = candidates[0].resolve()
-            else:
-                resolved_workspace = Path.cwd().resolve()
-
-        if app_data_dir and str(app_data_dir).strip():
-            app_dir = Path(str(app_data_dir).strip()).expanduser().resolve()
-        elif os.environ.get("ANTIGRAVITY_APP_DATA_DIR") and os.environ["ANTIGRAVITY_APP_DATA_DIR"].strip():
-            app_dir = Path(os.environ["ANTIGRAVITY_APP_DATA_DIR"].strip()).expanduser().resolve()
-        else:
-            try:
-                app_dir = (Path.home() / ".gemini" / "antigravity").resolve()
-            except (RuntimeError, KeyError):
-                app_dir = Path("/home/agyuser/.gemini/antigravity")
-
-        if not app_dir.is_dir():
-            return None
-
-        # Tier 1 (Brain Artifact Fingerprint)
-        brain_dir = app_dir / "brain"
-        if feature_slug and brain_dir.is_dir():
-            candidates_brain: list[tuple[float, str]] = []
-            try:
-                pattern = re.compile(
-                    rf"(?i)(?:\*\*)?feature(?:\*\*)?\s*:\s*[`*_'\"]*{re.escape(feature_slug)}[`*_'\"]*",
-                )
-                for entry in brain_dir.iterdir():
-                    if not entry.is_dir():
-                        continue
-                    task_graph = entry / "task-graph.md"
-                    if task_graph.is_file():
-                        try:
-                            content = task_graph.read_text(encoding="utf-8", errors="replace")
-                            if pattern.search(content):
-                                mtime = task_graph.stat().st_mtime
-                                candidates_brain.append((mtime, entry.name))
-                        except OSError:
-                            continue
-            except OSError:
-                pass
-
-            if candidates_brain:
-                candidates_brain.sort(key=lambda x: x[0], reverse=True)
-                return candidates_brain[0][1]
-
-        # Tier 2 (SQLite FTS Command History)
-        db_path = app_dir / "conversation_summaries.db"
-        if db_path.is_file():
-            try:
-                import sqlite3
-                conn = sqlite3.connect(str(db_path), timeout=5.0)
-                try:
-                    cursor = conn.cursor()
-                    cursor.execute("SELECT 1 FROM sqlite_master WHERE type in ('table', 'view') AND name = 'conversations_fts'")
-                    if cursor.fetchone():
-                        cursor.execute("SELECT 1 FROM sqlite_master WHERE type in ('table', 'view') AND name = 'conversation_summaries'")
-                        has_summaries = bool(cursor.fetchone())
-
-                        workspace_str = str(resolved_workspace)
-                        workspace_basename = resolved_workspace.name
-
-                        rows: list[tuple[str, Any]] = []
-                        if has_summaries:
-                            query = """
-                                SELECT f.conversation_id,
-                                       COALESCE(s.last_modified_time, f.last_modified_time, '') as mod_time
-                                FROM conversations_fts f
-                                LEFT JOIN conversation_summaries s ON f.conversation_id = s.conversation_id
-                                WHERE (f.user_body LIKE '%/to-tickets%' OR f.user_body LIKE '%/implement-spec%')
-                                  AND (f.workspace LIKE ? OR f.workspace LIKE ? OR (f.workspace != '' AND ? LIKE '%' || f.workspace || '%')
-                                       OR s.workspace_uris LIKE ? OR s.workspace_uris LIKE ?)
-                                ORDER BY mod_time DESC
-                            """
-                            cursor.execute(
-                                query,
-                                (
-                                    f"%{workspace_str}%",
-                                    f"%{workspace_basename}%",
-                                    workspace_str,
-                                    f"%{workspace_str}%",
-                                    f"%{workspace_basename}%",
-                                ),
-                            )
-                            rows = cursor.fetchall()
-                        else:
-                            query = """
-                                SELECT conversation_id, last_modified_time
-                                FROM conversations_fts
-                                WHERE (user_body LIKE '%/to-tickets%' OR user_body LIKE '%/implement-spec%')
-                                  AND (workspace LIKE ? OR workspace LIKE ? OR (workspace != '' AND ? LIKE '%' || workspace || '%'))
-                                ORDER BY last_modified_time DESC
-                            """
-                            cursor.execute(
-                                query,
-                                (
-                                    f"%{workspace_str}%",
-                                    f"%{workspace_basename}%",
-                                    workspace_str,
-                                ),
-                            )
-                            rows = cursor.fetchall()
-
-                        if rows:
-                            for cid, _ in rows:
-                                clean_cid = str(cid).strip()
-                                if clean_cid:
-                                    return clean_cid
-                finally:
-                    conn.close()
-            except (sqlite3.Error, OSError):
-                pass
-
-        return None
-
-    def dispatch_completion_signal(
-        self,
-        tracker_dir_or_feature_dir: Path | str | None,
-        ticket_ref: str,
-        commit_sha: str,
-        summary: str = "",
-        status: str = "resolved",
-        feature_slug: str | None = None,
-        client_path: Path | str | None = None,
-        timeout_seconds: float = 15.0,
-        as_json: bool = False,
-        payload: str | None = None,
-    ) -> tuple[bool, str]:
-        """
-        [SIG-01][SIG-02] Dispatches asynchronous completion notification via ConnectRPC to the Command Center.
-        Gracefully degrades if session.json is missing or the language server returns a non-zero exit code.
-        """
-        try:
-            anchor_data = self.read_session_anchor(tracker_dir_or_feature_dir, feature_slug=feature_slug)
-        except Exception as exc:
-            return False, f"Failed to read session anchor: {exc}"
-
-        if not anchor_data:
-            return False, "Session anchor (.scratch/<feature-slug>/session.json) not found; skipped signal dispatch."
-
-        target_cid = str(anchor_data.get("commandCenterConversationId") or "").strip()
-        if not target_cid:
-            return False, "Session anchor missing valid commandCenterConversationId; skipped signal dispatch."
-
-        # Prevent malformed conversation identifiers with newlines or spaces from corrupting CLI argument bounds
-        if any(c.isspace() for c in target_cid):
-            return False, f"Session anchor contains invalid commandCenterConversationId with whitespace: {target_cid!r}"
-
-        if payload is not None:
-            resolved_payload = payload
-        else:
-            try:
-                resolved_payload = self.build_completion_signal(
-                    ticket_ref=ticket_ref,
-                    commit_sha=commit_sha,
-                    summary=summary,
-                    status=status,
-                    as_json=as_json,
-                )
-            except Exception as exc:
-                return False, f"Failed to build completion signal payload: {exc}"
-
-        # [DISC-01] 3-tier cascade client discovery: CLI option -> AGENTAPI_CLIENT_PATH -> standard user home
-        resolved_client = self.find_agentapi_client(client_path)
-        if not resolved_client:
-            # Fallback to declared path if client does not exist on disk (mock test compatibility)
-            if client_path and str(client_path).strip():
-                resolved_client = Path(str(client_path).strip()).expanduser()
-            elif os.environ.get("AGENTAPI_CLIENT_PATH") and os.environ["AGENTAPI_CLIENT_PATH"].strip():
-                resolved_client = Path(os.environ["AGENTAPI_CLIENT_PATH"].strip()).expanduser()
-            else:
-                try:
-                    resolved_client = Path.home() / ".gemini" / "config" / "skills" / "agentapi-orchestration" / "scripts" / "agentapi_client.py"
-                except (RuntimeError, KeyError):
-                    resolved_client = Path("/home/agyuser/.gemini/config/skills/agentapi-orchestration/scripts/agentapi_client.py")
-
-        cmd = [sys.executable, str(resolved_client), "send", target_cid, resolved_payload]
-
-        # Guard against invalid or negative timeout values that cause subprocess to raise an immediate TimeoutExpired
-        effective_timeout = timeout_seconds if (timeout_seconds is not None and timeout_seconds > 0) else 15.0
-
-        try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=effective_timeout,
-            )
-            if proc.returncode == 0:
-                return True, f"Completion signal successfully dispatched to Command Center ({target_cid})."
-            err_msg = (proc.stderr or proc.stdout or "(no output recorded)").strip()
-            return False, f"ConnectRPC dispatch failed with exit code {proc.returncode}: {err_msg}"
-        except subprocess.TimeoutExpired:
-            return False, f"ConnectRPC dispatch timed out after {effective_timeout} seconds."
-        except (FileNotFoundError, PermissionError) as exc:
-            return False, f"ConnectRPC client execution error: {exc}"
-        except OSError as exc:
-            return False, f"ConnectRPC OS error: {exc}"
-        except Exception as exc:
-            return False, f"ConnectRPC dispatch error: {exc}"
-
     def build_session_brief(
         self,
         phase: str = "code-review",
@@ -10479,11 +10185,11 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
     def validate_worker_report_resilience_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
         """
-        Validates Track 26 Worker Report Resilience & Resilient Signaling invariants (ADR 0027):
+        Validates Track 26 Worker Report Resilience invariants (ADR 0027 / ADR 0054):
         1. Commit-based ticket resolution idempotency decoupled from frontmatter status ([IDEMP-01])
         2. Stage-Gated Single-Dispatch Invariant & Subagent Brief Guardrails in implement/SKILL.md ([GATE-01])
         3. Pipeline Coordinator Exclusivity & continuation mandate in rules/subagent-orchestration.md ([GATE-01])
-        4. 3-tier Structural Discovery Cascade with brain artifact & SQLite FTS fallbacks ([DISC-01], [DISC-02])
+        4. Manual report banner fallback in scripts/internal/resolve_ticket.py
         5. Living Specification Reconciliation & Additive Scenario integrity ([RECON-01])
         """
         errors: list[ValidationError] = []
@@ -10491,16 +10197,12 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         root = Path(root_dir)
         resolve_script = root / "scripts" / "internal" / "resolve_ticket.py"
-        verify_script = root / "scripts" / "internal" / "verify_integrity.py"
         implement_skill = root / "skills" / "implement" / "SKILL.md"
         orch_rule = root / "rules" / "subagent-orchestration.md"
         living_spec = root / "docs" / "specs" / "implement" / "spec.md"
 
         if not resolve_script.is_file():
             errors.append(ValidationError(resolve_script, "COMMIT_IDEMPOTENCY_VIOLATION", "Missing required script 'scripts/internal/resolve_ticket.py'"))
-            return invariants_scanned, errors
-        if not verify_script.is_file():
-            errors.append(ValidationError(verify_script, "STRUCTURAL_DISCOVERY_VIOLATION", "Missing required script 'scripts/internal/verify_integrity.py'"))
             return invariants_scanned, errors
         if not implement_skill.is_file():
             errors.append(ValidationError(implement_skill, "COORDINATOR_EXCLUSIVITY_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
@@ -10516,12 +10218,6 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             resolve_content = resolve_script.read_text(encoding="utf-8")
         except Exception as exc:
             errors.append(ValidationError(resolve_script, "FILE_READ_ERROR", f"Could not read {resolve_script.name}: {exc}"))
-            return invariants_scanned, errors
-
-        try:
-            verify_content = verify_script.read_text(encoding="utf-8")
-        except Exception as exc:
-            errors.append(ValidationError(verify_script, "FILE_READ_ERROR", f"Could not read {verify_script.name}: {exc}"))
             return invariants_scanned, errors
 
         try:
@@ -10568,15 +10264,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         if not re.search(r"(?is)(?:strictly barred from mutating ticket files|report stage completion without ticket-level resolution status)", orch_content):
             errors.append(ValidationError(orch_rule, "COORDINATOR_EXCLUSIVITY_VIOLATION", "rules/subagent-orchestration.md must require subagents to report stage completion without ticket resolution status"))
 
-        # Invariant 4: [DISC-01], [DISC-02] 3-tier Structural Discovery Cascade (ADR 0027)
-        if "def discover_command_center" not in verify_content:
-            errors.append(ValidationError(verify_script, "STRUCTURAL_DISCOVERY_VIOLATION", "scripts/internal/verify_integrity.py must implement discover_command_center on ManifestValidator"))
-        if "task-graph.md" not in verify_content or "brain" not in verify_content:
-            errors.append(ValidationError(verify_script, "STRUCTURAL_DISCOVERY_VIOLATION", "scripts/internal/verify_integrity.py must implement Tier 1 brain artifact fingerprint discovery"))
-        if "conversations_fts" not in verify_content:
-            errors.append(ValidationError(verify_script, "STRUCTURAL_DISCOVERY_VIOLATION", "scripts/internal/verify_integrity.py must implement Tier 2 SQLite FTS command history discovery"))
-        if "discover_command_center" not in resolve_content:
-            errors.append(ValidationError(resolve_script, "STRUCTURAL_DISCOVERY_VIOLATION", "scripts/internal/resolve_ticket.py must invoke discover_command_center on HTTP 404"))
+        # Invariant 4: Manual banner fallback in scripts/internal/resolve_ticket.py
         if not re.search(r"(?i)manual (?:report|banner)", resolve_content):
             errors.append(ValidationError(resolve_script, "STRUCTURAL_DISCOVERY_VIOLATION", "scripts/internal/resolve_ticket.py must print conspicuous manual banner fallback"))
 

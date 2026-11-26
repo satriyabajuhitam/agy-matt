@@ -4382,6 +4382,35 @@ class TestLinkTraversalAndCleanupIdempotency(unittest.TestCase):
                 self.assertEqual(scanned, 3)
 
 
+class TestPruneConnectRPCShims(unittest.TestCase):
+    """[PRUNE-CONNECTRPC-01] Verifies dead ConnectRPC/Brain shims and obsolete assertions are excised."""
+
+    def test_prune_connectrpc_01_dead_shims_excised(self) -> None:
+        verify_path = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
+        verify_src = verify_path.read_text(encoding="utf-8")
+        pruned_symbols = (
+            "find_agentapi_client",
+            "discover_command_center",
+            "dispatch_completion_signal",
+        )
+        for sym in pruned_symbols:
+            self.assertFalse(
+                hasattr(ManifestValidator, sym),
+                f"ManifestValidator.{sym} must be excised",
+            )
+            self.assertNotIn(
+                sym,
+                verify_src,
+                f"{sym} reference must be excised from verify_integrity.py",
+            )
+
+    def test_prune_connectrpc_01_resilience_invariants_clean_without_connectrpc(self) -> None:
+        validator = ManifestValidator()
+        scanned, errors = validator.validate_worker_report_resilience_invariants(REPO_ROOT)
+        self.assertEqual(errors, [], f"Expected 0 resilience invariant errors, got: {[e.message for e in errors]}")
+        self.assertGreaterEqual(scanned, 4)
+
+
 if __name__ == "__main__":
     filtered_args = []
     for arg in sys.argv:

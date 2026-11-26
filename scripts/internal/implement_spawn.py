@@ -56,14 +56,14 @@ except ImportError:
 
 try:
     from scripts.internal.resolve_ticket import (
-        recover_malformed_dashboard,
+        render_task_dashboard,
         update_task_graph_progress,
         validate_task_graph_schema,
     )
 except ImportError:
     try:
         from resolve_ticket import (  # type: ignore[no-redef,import-not-found]
-            recover_malformed_dashboard,
+            render_task_dashboard,
             update_task_graph_progress,
             validate_task_graph_schema,
         )
@@ -2655,20 +2655,20 @@ def finalize_spawning_turn(
                 f"Initiating automatic on-disk recovery from authoritative ticket files."
             )
             try:
-                if "recover_malformed_dashboard" in globals() and callable(globals()["recover_malformed_dashboard"]):
-                    rec_res = recover_malformed_dashboard(
+                if "render_task_dashboard" in globals() and callable(globals()["render_task_dashboard"]):
+                    rec_res = render_task_dashboard(
                         tg_path,
                         root_dir=resolved_root,
                         validator=v,
-                        force_heal=True,
                         write_back=True,
                     )
+                    diag_msg = getattr(rec_res, "recovery_diagnostic", None)
                     if (
-                        getattr(rec_res, "diagnostic", None)
-                        and "[ERR-DASH-01]" in rec_res.diagnostic
-                        and rec_res.diagnostic not in recovery_warnings
+                        diag_msg
+                        and "[ERR-DASH-01]" in diag_msg
+                        and diag_msg not in recovery_warnings
                     ):
-                        recovery_warnings.append(rec_res.diagnostic)
+                        recovery_warnings.append(diag_msg)
             except Exception as exc:
                 recovery_warnings.append(
                     f"⚠️ [ERR-DASH-01] Filesystem write failure encountered when creating task graph '{tg_path.name}': {exc}. "
@@ -2712,29 +2712,28 @@ def finalize_spawning_turn(
                     )
                     recovery_warnings.append(diag)
                     try:
-                        if "recover_malformed_dashboard" in globals() and callable(globals()["recover_malformed_dashboard"]):
-                            rec_res = recover_malformed_dashboard(
+                        if "render_task_dashboard" in globals() and callable(globals()["render_task_dashboard"]):
+                            rec_res = render_task_dashboard(
                                 tg_path,
                                 root_dir=resolved_root,
                                 validator=v,
-                                force_heal=True,
                                 write_back=True,
                             )
+                            diag_msg = getattr(rec_res, "recovery_diagnostic", None)
                             if (
-                                getattr(rec_res, "diagnostic", None)
-                                and "[ERR-DASH-01]" in rec_res.diagnostic
-                                and rec_res.diagnostic not in recovery_warnings
+                                diag_msg
+                                and "[ERR-DASH-01]" in diag_msg
+                                and diag_msg not in recovery_warnings
                             ):
-                                recovery_warnings.append(rec_res.diagnostic)
+                                recovery_warnings.append(diag_msg)
                     except Exception:
                         try:
                             os.chmod(tg_path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
-                            if "recover_malformed_dashboard" in globals() and callable(globals()["recover_malformed_dashboard"]):
-                                recover_malformed_dashboard(
+                            if "render_task_dashboard" in globals() and callable(globals()["render_task_dashboard"]):
+                                render_task_dashboard(
                                     tg_path,
                                     root_dir=resolved_root,
                                     validator=v,
-                                    force_heal=True,
                                     write_back=True,
                                 )
                         except Exception as inner_exc:
