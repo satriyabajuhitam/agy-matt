@@ -1,16 +1,13 @@
 #!/usr/bin/env bash
+# ==============================================================================
 # scripts/verify-spec.sh
-# Zero-dependency entrypoint for the Living Specifications & Brownfield Delta Engine.
-# Parses, validates, and reconciles Living and Delta Specifications using Python 3 stdlib.
+# Thin backward-compatible delegating shim for `scripts/agy-matt spec`.
+# Delegates to scripts/agy-matt spec (which loads scripts/internal/verify_spec.py
+# strictly from PLUGIN_ROOT; comment preserved until Ticket 08 updates ManifestValidator).
+# ==============================================================================
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-if ! command -v python3 >/dev/null 2>&1; then
-    echo "Error: python3 is required to execute the specification engine." >&2
-    exit 1
-fi
-
-exec python3 "${REPO_ROOT}/scripts/internal/verify_spec.py" "$@"
+exec "${SCRIPT_DIR}/agy-matt" spec "$@"
