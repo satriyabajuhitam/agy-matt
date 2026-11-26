@@ -17,9 +17,73 @@ import uuid
 from pathlib import Path
 from typing import Optional, Sequence
 
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
+PLUGIN_SCRIPTS_DIR = Path(__file__).resolve().parent.parent
+PLUGIN_ROOT = PLUGIN_SCRIPTS_DIR.parent
+REPO_ROOT = PLUGIN_ROOT
+
+for _pin_dir in (str(PLUGIN_ROOT), str(PLUGIN_SCRIPTS_DIR)):
+    if not sys.path or sys.path[0] != _pin_dir:
+        if _pin_dir in sys.path:
+            sys.path.remove(_pin_dir)
+        sys.path.insert(0, _pin_dir)
+
+
+def _pin_plugin_scripts_namespace() -> None:
+    """
+    Pin `scripts`, `scripts.internal`, and `agy_matt` package paths strictly to
+    PLUGIN_SCRIPTS_DIR so consumer workspace `scripts/` directories cannot shadow plugin modules.
+    """
+    import types
+
+    expected_scripts = str(PLUGIN_SCRIPTS_DIR.resolve())
+    expected_internal = str((PLUGIN_SCRIPTS_DIR / "internal").resolve())
+    expected_agy = str((PLUGIN_SCRIPTS_DIR / "agy_matt").resolve())
+
+    existing_agy = sys.modules.get("agy_matt")
+    if existing_agy is not None:
+        agy_paths = [str(Path(p).resolve()) for p in getattr(existing_agy, "__path__", [])]
+        if not agy_paths or agy_paths[0] != expected_agy:
+            for mod_name in list(sys.modules):
+                if mod_name == "agy_matt" or mod_name.startswith("agy_matt."):
+                    sys.modules.pop(mod_name, None)
+
+    existing_scripts = sys.modules.get("scripts")
+    existing_internal = sys.modules.get("scripts.internal")
+    scripts_paths = [str(Path(p).resolve()) for p in getattr(existing_scripts, "__path__", [])] if existing_scripts is not None else []
+    internal_paths = [str(Path(p).resolve()) for p in getattr(existing_internal, "__path__", [])] if existing_internal is not None else []
+    if (
+        (existing_scripts is not None and (not scripts_paths or scripts_paths[0] != expected_scripts))
+        or (existing_internal is not None and (not internal_paths or internal_paths[0] != expected_internal))
+    ):
+        for mod_name in list(sys.modules):
+            if mod_name == "scripts" or mod_name.startswith("scripts.internal"):
+                sys.modules.pop(mod_name, None)
+
+    if "scripts" not in sys.modules:
+        scripts_pkg = types.ModuleType("scripts")
+        scripts_pkg.__path__ = [str(PLUGIN_SCRIPTS_DIR)]
+        scripts_pkg.__package__ = "scripts"
+        sys.modules["scripts"] = scripts_pkg
+
+    if "scripts.internal" not in sys.modules:
+        internal_pkg = types.ModuleType("scripts.internal")
+        internal_pkg.__path__ = [str(PLUGIN_SCRIPTS_DIR / "internal")]
+        internal_pkg.__package__ = "scripts.internal"
+        internal_init = PLUGIN_SCRIPTS_DIR / "internal" / "__init__.py"
+        if internal_init.is_file():
+            internal_pkg.__file__ = str(internal_init)
+        sys.modules["scripts.internal"] = internal_pkg
+
+
+_pin_plugin_scripts_namespace()
+
+from agy_matt.renderer import ScaffoldEmptyError, write_task_graph as agy_write_task_graph
+from agy_matt.state import (
+    StateError,
+    load_state as agy_load_state,
+    normalize_commit_sha as agy_normalize_commit_sha,
+    save_state as agy_save_state,
+)
 
 try:
     from scripts.internal.verify_integrity import ManifestValidator
@@ -236,200 +300,107 @@ def _find_active_git_lock(
     )
 
 
-def _matches_phase_row(line: str, phase_norm: str, in_ticket_table: bool) -> bool:
-    """Matches a line representing an evaluation phase in a markdown table."""
-    if in_ticket_table:
-        return False
-    stripped = line.strip()
-    if not (stripped.startswith("|") and stripped.endswith("|")):
-        return False
-    cols = [c.strip() for c in stripped.split("|")]
-    if len(cols) < 3:
-        return False
-    # Never match ticket progress table row (e.g. issues/ or ticket links)
-    if any("issues/" in c.lower() for c in cols):
-        return False
-    # Never match header or separator lines
-    if any(c.lower() in ("#", "phase", "ticket", "deliverable", "status", "command") for c in cols[1:3]):
-        return False
-    if any(re.match(r"^:?-+:?$", c) for c in cols[1:-1] if c):
-        return False
-
-    c1 = cols[1].strip()
-    c2 = cols[2].strip() if len(cols) > 2 else ""
-    p_col = (c1 + " " + c2).lower()
-
-    if phase_norm == "code-review":
-        if c1 == "5" or "code-review" in p_col or "code review" in p_col or "two-axis code review" in p_col:
-            return True
-    elif phase_norm == "security-audit":
-        if c1 == "6" or "security-audit" in p_col or "security audit" in p_col or "semantic security audit" in p_col:
-            return True
-    elif phase_norm == "pr":
-        if c1 == "7" or "pull request" in p_col or p_col.strip() in ("pr", "pull-request", "phase 7"):
-            return True
-    elif phase_norm in ("retro", "retrospective"):
-        if c1 == "8" or "retrospective" in p_col or "retro" in p_col or "phase 8" in p_col:
-            return True
-    return False
-
-
-def _find_status_col_index(cols: list[str]) -> int:
-    """Finds the column index corresponding to phase Status in a markdown table row."""
-    if len(cols) >= 5 and cols[1].strip().isdigit():
-        return 3
-    status_tokens = ("ready", "pending", "in-progress", "completed", "fix-loop", "escalat", "bypassed", "⏳", "🟡", "⬜", "⚪", "✅")
-    for idx in range(1, len(cols) - 1):
-        c_val = cols[idx].strip().lower()
-        if any(tok in c_val for tok in status_tokens):
-            return idx
-    return 2 if len(cols) > 2 else 1
-
-
-def _update_task_graph_phase_status(
-    task_graph_path: Path,
-    phase: str,
-    target_status: str = "🟡 in-progress",
-) -> tuple[bool, bool]:
+def _load_phase_statuses_from_state(
+    resolved_feat_dir: Path,
+) -> tuple[dict[str, str], dict[str, object]]:
     """
-    [PHASE-START-01] [EDGE-PHASE-START-01]
-    Atomically updates the status cell for <phase> in task-graph.md to target_status.
-    Returns (updated: bool, already_active: bool).
-    """
-    if not task_graph_path.is_file():
-        return False, False
-
-    try:
-        content = task_graph_path.read_text(encoding="utf-8")
-    except OSError:
-        return False, False
-
-    lines = content.splitlines()
-    phase_norm = phase.lstrip("/").strip().lower()
-    in_ticket_table = False
-    already_active = False
-    updated = False
-    new_lines: list[str] = []
-
-    for line in lines:
-        stripped = line.strip()
-        if stripped.startswith("#"):
-            s_low = stripped.lower()
-            if "status progress table" in s_low or "tickets" in s_low or re.search(r"\bstage\s+ii\b", s_low):
-                in_ticket_table = True
-            elif (
-                re.search(r"\bstage\s+iii\b", s_low)
-                or re.search(r"\bstage\s+iv\b", s_low)
-                or re.search(r"\bstage\s+i\b", s_low)
-                or "verification & delivery" in s_low
-                or "evaluation pipeline" in s_low
-                or "lifecycle" in s_low
-            ):
-                in_ticket_table = False
-
-        if _matches_phase_row(line, phase_norm, in_ticket_table):
-            raw_cols = line.split("|")
-            stat_idx = _find_status_col_index(raw_cols)
-            if stat_idx < len(raw_cols):
-                curr_val = raw_cols[stat_idx].strip()
-                if target_status == "🟡 in-progress" and ("in-progress" in curr_val.lower() or "🟡" in curr_val):
-                    already_active = True
-                    new_lines.append(line)
-                    continue
-                if curr_val == target_status.strip():
-                    new_lines.append(line)
-                    continue
-                raw_cols[stat_idx] = f" {target_status} "
-                line = "|".join(raw_cols)
-                updated = True
-
-        new_lines.append(line)
-
-    if updated:
-        new_content = "\n".join(new_lines)
-        if content.endswith("\n"):
-            new_content += "\n"
-        temp_file = task_graph_path.parent / f".task-graph.md.tmp.{os.getpid()}_{uuid.uuid4().hex}"
-        try:
-            temp_file.write_text(new_content, encoding="utf-8")
-            temp_file.replace(task_graph_path)
-        except OSError:
-            try:
-                task_graph_path.write_text(new_content, encoding="utf-8")
-            except OSError as io_exc:
-                raise OSError(f"Failed to update task-graph.md: {io_exc}") from io_exc
-        finally:
-            if temp_file.exists():
-                try:
-                    temp_file.unlink()
-                except OSError:
-                    pass
-
-    return updated, already_active
-
-
-def _parse_task_graph_phase_statuses(task_graph_path: Path) -> dict[str, str]:
-    """
-    [ERR-PHASE-START-01]
-    Parses task-graph.md and extracts phase statuses for Phase 4, Phase 5, Phase 6, Phase 7.
-    Returns mapping from phase identifier/number to its trimmed status cell value.
+    [RECON-JSON-01] Read phase statuses strictly from state.json / session.json
+    without ever scraping or reverse-parsing task-graph.md.
     """
     statuses: dict[str, str] = {}
-    if not task_graph_path.is_file():
-        return statuses
+    raw_anchor: dict[str, object] = {}
 
-    try:
-        content = task_graph_path.read_text(encoding="utf-8")
-    except OSError:
-        return statuses
+    session_file = resolved_feat_dir / "session.json"
+    if session_file.is_file():
+        try:
+            loaded = json.loads(session_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                raw_anchor = loaded
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
 
-    in_ticket_table = False
-    for line in content.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("#"):
-            s_low = stripped.lower()
-            if "status progress table" in s_low or "tickets" in s_low or re.search(r"\bstage\s+ii\b", s_low):
-                in_ticket_table = True
-            elif (
-                re.search(r"\bstage\s+iii\b", s_low)
-                or re.search(r"\bstage\s+iv\b", s_low)
-                or re.search(r"\bstage\s+i\b", s_low)
-                or "verification & delivery" in s_low
-                or "evaluation pipeline" in s_low
-                or "lifecycle" in s_low
-            ):
-                in_ticket_table = False
+    state_file = resolved_feat_dir / "state.json"
+    if state_file.is_file() or session_file.is_file():
+        try:
+            state = agy_load_state(resolved_feat_dir)
+            phase_aliases = {
+                "4": "implementation",
+                "5": "code-review",
+                "6": "security-audit",
+                "7": "pr",
+                "8": "retro",
+            }
+            for k, p_state in state.phases.items():
+                statuses[k] = p_state.status
+                if k in phase_aliases:
+                    statuses[phase_aliases[k]] = p_state.status
+        except (StateError, OSError, ValueError):
+            pass
 
-        if in_ticket_table:
-            continue
+    overrides = raw_anchor.get("phaseOverrides") or {}
+    if isinstance(overrides, dict):
+        for ok, ov in overrides.items():
+            ov_s = str(ov).strip()
+            if ov_s:
+                statuses[str(ok)] = ov_s
 
-        if not (stripped.startswith("|") and stripped.endswith("|")):
-            continue
+    return statuses, raw_anchor
 
-        raw_cols = stripped.split("|")
-        if len(raw_cols) < 4:
-            continue
-        c1 = raw_cols[1].strip()
-        stat_idx = _find_status_col_index(raw_cols)
-        stat_val = raw_cols[stat_idx].strip() if stat_idx < len(raw_cols) else ""
 
-        if any(c1.lower() == h for h in ("#", "phase", "ticket", "deliverable", "status", "command")) or re.match(r"^:?-+:?$", c1):
-            continue
+def _sync_phase_state_and_dashboard(
+    resolved_feat_dir: Path,
+    *,
+    active_phase: str,
+    phase_updates: dict[str, str],
+    verdict: str | None = None,
+    remediation_sha: str = "",
+) -> None:
+    """
+    Update state.json phase entries (when state.json or issues/ exists) and
+    unidirectionally re-render task-graph.md via scripts/agy_matt/renderer.py.
+    """
+    tg_file = resolved_feat_dir / "task-graph.md"
+    if tg_file.is_file() and not os.access(tg_file, os.W_OK):
+        raise PermissionError(13, f"Permission denied: '{tg_file}'")
 
-        if c1 == "4" or "implementation swarm" in line.lower():
-            statuses["4"] = stat_val
-            statuses["implementation"] = stat_val
-        elif _matches_phase_row(line, "code-review", False):
-            statuses["5"] = stat_val
-            statuses["code-review"] = stat_val
-        elif _matches_phase_row(line, "security-audit", False):
-            statuses["6"] = stat_val
-            statuses["security-audit"] = stat_val
-        elif _matches_phase_row(line, "pr", False):
-            statuses["7"] = stat_val
-            statuses["pr"] = stat_val
+    state_obj = None
+    if (resolved_feat_dir / "state.json").is_file() or (resolved_feat_dir / "session.json").is_file():
+        try:
+            state_obj = agy_load_state(resolved_feat_dir)
+            state_obj.activePhase = active_phase
+            for pk, p_status in phase_updates.items():
+                if pk in state_obj.phases:
+                    state_obj.phases[pk].status = p_status
+                    if verdict is not None:
+                        state_obj.phases[pk].verdict = verdict
+            if remediation_sha:
+                try:
+                    norm_rem_sha = agy_normalize_commit_sha(remediation_sha, repo_dir=resolved_feat_dir)
+                except StateError:
+                    norm_rem_sha = remediation_sha.strip().lower()
+                if norm_rem_sha and norm_rem_sha not in state_obj.reviewedCommits:
+                    state_obj.reviewedCommits.append(norm_rem_sha)
+            agy_save_state(resolved_feat_dir, state_obj)
+        except (StateError, ValueError, FileNotFoundError):
+            state_obj = None
 
-    return statuses
+    if (resolved_feat_dir / "issues").is_dir():
+        try:
+            if state_obj is None:
+                from agy_matt.cli import _bootstrap_feature_state
+
+                ws_root = resolved_feat_dir.parent.parent if resolved_feat_dir.parent.name == ".scratch" else resolved_feat_dir.parent
+                state_obj = _bootstrap_feature_state(resolved_feat_dir, ws_root)
+                state_obj.activePhase = active_phase
+                for pk, p_status in phase_updates.items():
+                    if pk in state_obj.phases:
+                        state_obj.phases[pk].status = p_status
+                        if verdict is not None:
+                            state_obj.phases[pk].verdict = verdict
+                agy_save_state(resolved_feat_dir, state_obj)
+            agy_write_task_graph(resolved_feat_dir, state=state_obj)
+        except (ScaffoldEmptyError, StateError, ValueError):
+            pass
 
 
 def _validate_phase_start_prerequisites(
@@ -448,26 +419,15 @@ def _validate_phase_start_prerequisites(
     - For 'pr': Prerequisite is 'security-audit' completed with PASS or bypassed.
       If not, rejects with exit code 1.
     """
-    tg_file = resolved_feat_dir / "task-graph.md"
-    tg_statuses = _parse_task_graph_phase_statuses(tg_file) if tg_file.is_file() else {}
+    state_statuses, raw_anchor = _load_phase_statuses_from_state(resolved_feat_dir)
 
     target_num_map = {"code-review": "5", "security-audit": "6", "pr": "7", "retro": "8", "retrospective": "8"}
     target_num = target_num_map.get(clean_phase, "")
-    current_target_status = tg_statuses.get(clean_phase) or tg_statuses.get(target_num, "")
+    current_target_status = state_statuses.get(clean_phase) or state_statuses.get(target_num, "")
 
     # [EDGE-PHASE-START-01] If phase is already in-progress, allow idempotent handling
     if "in-progress" in current_target_status.lower() or "🟡" in current_target_status:
         return True, ""
-
-    session_file = resolved_feat_dir / "session.json"
-    raw_anchor: dict[str, object] = {}
-    if session_file.is_file():
-        try:
-            loaded = json.loads(session_file.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                raw_anchor = loaded
-        except (OSError, json.JSONDecodeError, ValueError):
-            pass
 
     overrides = raw_anchor.get("phaseOverrides") or {}
     if not isinstance(overrides, dict):
@@ -475,46 +435,35 @@ def _validate_phase_start_prerequisites(
 
     if clean_phase == "code-review":
         issues_dir = resolved_feat_dir / "issues"
-        if issues_dir.is_dir():
-            ticket_files = [
-                p for p in sorted(issues_dir.glob("*.md"))
-                if p.name.lower() not in ("task-graph.md", "spec.md", "session.json", "index.md", "readme.md")
-            ]
-            if ticket_files:
-                unresolved: list[str] = []
-                for tf in ticket_files:
-                    try:
-                        content = tf.read_text(encoding="utf-8")
-                        meta = validator._parse_ticket_markdown(content, tf.stem)
-                        stat = meta.get("Status", meta.get("status", "")).strip()
-                        if not validator._is_status_resolved(stat):
-                            unresolved.append(f"{tf.stem} ({stat or 'unresolved'})")
-                    except (OSError, json.JSONDecodeError, ValueError):
-                        unresolved.append(tf.stem)
-                if unresolved:
-                    return False, (
-                        f"Error: Upstream prerequisite not satisfied for 'code-review': Phase 4 tickets remain unresolved "
-                        f"[{', '.join(unresolved)}]. All Phase 4 tickets must be resolved before starting code review."
-                    )
+        if not issues_dir.is_dir():
+            return False, "Error: Upstream prerequisite not satisfied for 'code-review': no tickets found in Phase 4."
+        ticket_files = [
+            p for p in sorted(issues_dir.glob("*.md"))
+            if p.name.lower() not in ("task-graph.md", "spec.md", "session.json", "index.md", "readme.md")
+        ]
+        if not ticket_files:
+            return False, "Error: Upstream prerequisite not satisfied for 'code-review': no tickets found in Phase 4."
 
-        if tg_file.is_file():
-            p5_stat = tg_statuses.get("5", "") or tg_statuses.get("code-review", "")
-            p4_stat = tg_statuses.get("4", "") or tg_statuses.get("implementation", "")
-            if "pending" in p5_stat.lower() or "⬜" in p5_stat:
-                return False, (
-                    "Error: Upstream prerequisite not satisfied for 'code-review': Phase 4 tickets remain unresolved. "
-                    "Phase 4 must be completed and Phase 5 in ready-for-review state before starting code review."
-                )
-            if p4_stat and ("in-progress" in p4_stat.lower() or "🟡" in p4_stat):
-                return False, (
-                    f"Error: Upstream prerequisite not satisfied for 'code-review': Phase 4 tickets remain unresolved "
-                    f"(Phase 4 status: '{p4_stat}'). All Phase 4 tickets must be resolved before starting code review."
-                )
+        unresolved: list[str] = []
+        for tf in ticket_files:
+            try:
+                content = tf.read_text(encoding="utf-8")
+                meta = validator._parse_ticket_markdown(content, tf.stem)
+                stat = meta.get("Status", meta.get("status", "")).strip()
+                if not validator._is_status_resolved(stat):
+                    unresolved.append(f"{tf.stem} ({stat or 'unresolved'})")
+            except (OSError, json.JSONDecodeError, ValueError):
+                unresolved.append(tf.stem)
+        if unresolved:
+            return False, (
+                f"Error: Upstream prerequisite not satisfied for 'code-review': Phase 4 tickets remain unresolved "
+                f"[{', '.join(unresolved)}]. All Phase 4 tickets must be resolved before starting code review."
+            )
 
         return True, ""
 
     elif clean_phase == "security-audit":
-        p5_stat = tg_statuses.get("5", "") or tg_statuses.get("code-review", "")
+        p5_stat = state_statuses.get("5", "") or state_statuses.get("code-review", "")
         p5_override = str(overrides.get("5") or overrides.get("code-review") or "")
 
         p5_passed = (
@@ -530,7 +479,7 @@ def _validate_phase_start_prerequisites(
         return True, ""
 
     elif clean_phase == "pr":
-        p6_stat = tg_statuses.get("6", "") or tg_statuses.get("security-audit", "")
+        p6_stat = state_statuses.get("6", "") or state_statuses.get("security-audit", "")
         p6_override = str(overrides.get("6") or overrides.get("security-audit") or "")
         audit_bypassed = bool(raw_anchor.get("auditBypassed") or raw_anchor.get("audit_bypassed") or False)
 
@@ -550,7 +499,7 @@ def _validate_phase_start_prerequisites(
         return True, ""
 
     elif clean_phase in ("retro", "retrospective"):
-        p7_stat = tg_statuses.get("7", "") or tg_statuses.get("pr", "")
+        p7_stat = state_statuses.get("7", "") or state_statuses.get("pr", "")
         p7_override = str(overrides.get("7") or overrides.get("pr") or "")
 
         p7_cleared = (
@@ -666,7 +615,11 @@ def report_phase_atomic(
         except (OSError, json.JSONDecodeError, ValueError):
             raw_anchor = {}
 
-        existing_overrides = dict(raw_anchor.get("phaseOverrides") or {})
+        prior_overrides = raw_anchor.get("phaseOverrides") or {}
+        prior_val = str(prior_overrides.get(phase_num, "")) if isinstance(prior_overrides, dict) else ""
+        already_active = "in-progress" in prior_val.lower() or "🟡" in prior_val
+
+        existing_overrides = dict(prior_overrides) if isinstance(prior_overrides, dict) else {}
         existing_overrides[phase_num] = "🟡 in-progress"
 
         try:
@@ -689,22 +642,19 @@ def report_phase_atomic(
                 )
                 return PhaseReportResult(1, log_msg, dispatched=False, phase=clean_phase)
 
-        tg_file = resolved_feat_dir / "task-graph.md"
-        already_active = False
-        if tg_file.is_file():
-            try:
-                _, already_active = _update_task_graph_phase_status(
-                    tg_file,
-                    clean_phase,
-                    target_status="🟡 in-progress",
-                )
-            except OSError as io_exc:
-                log_msg = (
-                    f"🚨 [EDGE-PHASE-START-LOCK] Filesystem IO error encountered during phase start for '{clean_phase}': {io_exc}.\n"
-                    f"Target task-graph.md preserved without corruption.\n"
-                    f"Action Required: Please verify filesystem write permissions in {resolved_feat_dir}."
-                )
-                return PhaseReportResult(1, log_msg, dispatched=False, phase=clean_phase)
+        try:
+            _sync_phase_state_and_dashboard(
+                resolved_feat_dir,
+                active_phase=phase_to_record,
+                phase_updates={phase_num: "🟡 in-progress"},
+            )
+        except OSError as io_exc:
+            log_msg = (
+                f"🚨 [EDGE-PHASE-START-LOCK] Filesystem IO error encountered during phase start for '{clean_phase}': {io_exc}.\n"
+                f"Target task-graph.md preserved without corruption.\n"
+                f"Action Required: Please verify filesystem write permissions in {resolved_feat_dir}."
+            )
+            return PhaseReportResult(1, log_msg, dispatched=False, phase=clean_phase)
 
         if already_active:
             msg = (
@@ -884,27 +834,26 @@ def report_phase_atomic(
         except (json.JSONDecodeError, OSError, ValueError) as inner_err:
             return PhaseReportResult(1, f"Error updating activePhase in session.json: {inner_err}")
 
-    tg_file = resolved_feat_dir / "task-graph.md"
-    if tg_file.is_file() and clean_verdict == "PASS":
-        try:
+    if resolved_feat_dir:
+        phase_updates: dict[str, str] = {}
+        if clean_verdict == "PASS":
             if clean_phase == "code-review":
-                _update_task_graph_phase_status(tg_file, "code-review", target_status="✅ completed")
-                _update_task_graph_phase_status(tg_file, "security-audit", target_status="⏳ ready-for-audit")
+                phase_updates = {"5": "✅ completed", "6": "⏳ ready-for-audit"}
             elif clean_phase == "security-audit":
-                _update_task_graph_phase_status(tg_file, "security-audit", target_status="✅ completed")
-                _update_task_graph_phase_status(tg_file, "pr", target_status="⏳ ready-for-pr")
+                phase_updates = {"6": "✅ completed", "7": "⏳ ready-for-pr"}
             elif clean_phase == "pr":
-                _update_task_graph_phase_status(tg_file, "pr", target_status="✅ completed")
-                _update_task_graph_phase_status(tg_file, "retro", target_status="⏳ ready-for-retro")
+                phase_updates = {"7": "✅ completed", "8": "⏳ ready-for-retro"}
             elif clean_phase in ("retro", "retrospective"):
-                _update_task_graph_phase_status(tg_file, "retro", target_status="✅ completed")
-        except OSError:
-            pass
-
-    if resolved_feat_dir and ((resolved_feat_dir / "task-graph.md").is_file() or (resolved_feat_dir / "issues").is_dir()):
+                phase_updates = {"8": "✅ completed"}
         try:
-            validator.rescan_and_refresh_dashboard(resolved_feat_dir)
-        except (OSError, ValueError, RuntimeError, json.JSONDecodeError):
+            _sync_phase_state_and_dashboard(
+                resolved_feat_dir,
+                active_phase=phase_to_record,
+                phase_updates=phase_updates,
+                verdict=clean_verdict,
+                remediation_sha=clean_remediation_sha,
+            )
+        except OSError:
             pass
 
     summary_clean = summary.strip()

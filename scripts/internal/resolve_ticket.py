@@ -18,10 +18,81 @@ import uuid
 from pathlib import Path
 from typing import Any, Iterator, Mapping, NamedTuple, Sequence
 
-# Ensure repository root is on sys.path
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
+# Ensure plugin scripts & root are pinned at sys.path[0]
+PLUGIN_SCRIPTS_DIR = Path(__file__).resolve().parent.parent
+PLUGIN_ROOT = PLUGIN_SCRIPTS_DIR.parent
+REPO_ROOT = PLUGIN_ROOT
+for _pin_dir in (str(PLUGIN_ROOT), str(PLUGIN_SCRIPTS_DIR)):
+    if not sys.path or sys.path[0] != _pin_dir:
+        if _pin_dir in sys.path:
+            sys.path.remove(_pin_dir)
+        sys.path.insert(0, _pin_dir)
+
+
+def _pin_plugin_scripts_namespace() -> None:
+    """
+    Pin `scripts`, `scripts.internal`, and `agy_matt` package paths strictly to
+    PLUGIN_SCRIPTS_DIR so consumer workspace `scripts/` directories cannot shadow plugin modules.
+    """
+    import types
+
+    expected_scripts = str(PLUGIN_SCRIPTS_DIR.resolve())
+    expected_internal = str((PLUGIN_SCRIPTS_DIR / "internal").resolve())
+    expected_agy = str((PLUGIN_SCRIPTS_DIR / "agy_matt").resolve())
+
+    existing_agy = sys.modules.get("agy_matt")
+    if existing_agy is not None:
+        agy_paths = [str(Path(p).resolve()) for p in getattr(existing_agy, "__path__", [])]
+        if not agy_paths or agy_paths[0] != expected_agy:
+            for mod_name in list(sys.modules):
+                if mod_name == "agy_matt" or mod_name.startswith("agy_matt."):
+                    sys.modules.pop(mod_name, None)
+
+    existing_scripts = sys.modules.get("scripts")
+    existing_internal = sys.modules.get("scripts.internal")
+    scripts_paths = [str(Path(p).resolve()) for p in getattr(existing_scripts, "__path__", [])] if existing_scripts is not None else []
+    internal_paths = [str(Path(p).resolve()) for p in getattr(existing_internal, "__path__", [])] if existing_internal is not None else []
+    if (
+        (existing_scripts is not None and (not scripts_paths or scripts_paths[0] != expected_scripts))
+        or (existing_internal is not None and (not internal_paths or internal_paths[0] != expected_internal))
+    ):
+        for mod_name in list(sys.modules):
+            if mod_name == "scripts" or mod_name.startswith("scripts.internal"):
+                sys.modules.pop(mod_name, None)
+
+    if "scripts" not in sys.modules:
+        scripts_pkg = types.ModuleType("scripts")
+        scripts_pkg.__path__ = [str(PLUGIN_SCRIPTS_DIR)]
+        scripts_pkg.__package__ = "scripts"
+        sys.modules["scripts"] = scripts_pkg
+
+    if "scripts.internal" not in sys.modules:
+        internal_pkg = types.ModuleType("scripts.internal")
+        internal_pkg.__path__ = [str(PLUGIN_SCRIPTS_DIR / "internal")]
+        internal_pkg.__package__ = "scripts.internal"
+        internal_init = PLUGIN_SCRIPTS_DIR / "internal" / "__init__.py"
+        if internal_init.is_file():
+            internal_pkg.__file__ = str(internal_init)
+        sys.modules["scripts.internal"] = internal_pkg
+
+
+_pin_plugin_scripts_namespace()
+
+from agy_matt.renderer import (
+    ScaffoldEmptyError as AgyScaffoldEmptyError,
+    render_task_graph as agy_render_task_graph,
+    write_task_graph as agy_write_task_graph,
+)
+from agy_matt.state import (
+    PHASE_KEYS as AGY_PHASE_KEYS,
+    FeatureState as AgyFeatureState,
+    PhaseState as AgyPhaseState,
+    StateError as AgyStateError,
+    TicketState as AgyTicketState,
+    load_state as agy_load_state,
+    normalize_commit_sha as agy_normalize_commit_sha,
+    save_state as agy_save_state,
+)
 
 try:
     from scripts.internal.verify_integrity import (
@@ -3487,6 +3558,249 @@ def topological_sort_tickets(
     return topological_order
 
 
+def _render_via_agy_matt(
+    *,
+    scanned_tickets: list[dict[str, Any] | Path | str],
+    feature_slug: str | None,
+    phase_overrides: dict[int | str, str] | None,
+    session_anchor: dict[str, Any] | None,
+    deliverable_overrides: dict[int | str, str] | None,
+    feature_title: str | None,
+    mission: str | None,
+    include_mermaid: bool,
+    validator: ManifestValidator,
+) -> str:
+    """Build a FeatureState and project task-graph.md via scripts/agy_matt/renderer.py."""
+    slug = (feature_slug or "feature").strip() or "feature"
+    title = (feature_title or slug.replace("-", " ").replace("_", " ").title()).strip()
+    resolved_mission = (mission or f"Deliver {title}.").strip()
+    now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+    tickets_map: dict[str, AgyTicketState] = {}
+    resolved_cnt = 0
+    for item in scanned_tickets:
+        if isinstance(item, (str, Path)):
+            p = Path(item)
+            raw_tid = p.stem
+            m_tid = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", raw_tid, re.IGNORECASE)
+            tid = f"{int(m_tid.group(1)):02d}" if m_tid else raw_tid
+            t_dict: dict[str, Any] = {"id": tid, "path": str(p), "title": raw_tid, "status": "ready-for-agent"}
+        elif isinstance(item, dict):
+            t_dict = item
+        else:
+            continue
+
+        raw_id = t_dict.get("id") or t_dict.get("number") or t_dict.get("ticket") or ""
+        tid = _canonical_ticket_id(raw_id) or "00"
+        t_path_raw = str(t_dict.get("path") or f"{tid}.md")
+        t_file = Path(t_path_raw).name
+        t_title = str(t_dict.get("title") or tid).strip()
+        t_status = str(t_dict.get("status") or "ready-for-agent").strip()
+        if validator._is_status_resolved(t_status):
+            resolved_cnt += 1
+        raw_b = t_dict.get("blockers") if t_dict.get("blockers") is not None else t_dict.get("blocked_by")
+        blockers_list = validator._parse_blocker_ids(raw_b)
+        raw_sha = str(
+            t_dict.get("commit")
+            or t_dict.get("commit_sha")
+            or t_dict.get("verified_commit")
+            or t_dict.get("Verified Commit")
+            or t_dict.get("sha")
+            or ""
+        ).strip()
+        commit_sha: str | None = None
+        if raw_sha and raw_sha != "-" and re.fullmatch(r"[0-9a-fA-F]{7,40}", raw_sha):
+            commit_sha = raw_sha.lower()
+        tickets_map[tid] = AgyTicketState(
+            file=t_file,
+            title=t_title,
+            blockers=blockers_list,
+            status=t_status,
+            commitSha=commit_sha,
+        )
+
+    total = len(tickets_map)
+    all_done = total > 0 and resolved_cnt >= total
+    p4_st = f"✅ completed ({resolved_cnt}/{total} resolved)" if all_done else f"🟡 in-progress ({resolved_cnt}/{total} resolved)"
+    p5_st = "⏳ ready-for-review" if all_done else "⬜ pending"
+    default_deliverables = {
+        "1": "`GLOSSARY.md`, `docs/adr/`",
+        "2": f"`.scratch/{slug}/spec.md`",
+        "3": f"`.scratch/{slug}/issues/*.md`",
+        "4": "Verified Commits on HEAD",
+        "5": f"`.scratch/{slug}/code-review.md`",
+        "6": f"`.scratch/{slug}/security-audit.md`",
+        "7": "Draft PR & Spec Reconciliation",
+        "8": "Automated Checks & Hooks",
+    }
+    phases: dict[str, AgyPhaseState] = {
+        k: AgyPhaseState(
+            status="✅ completed" if k in ("1", "2", "3") else (p4_st if k == "4" else (p5_st if k == "5" else "⬜ pending")),
+            deliverable=default_deliverables[k],
+            updatedAt=now_iso,
+        )
+        for k in AGY_PHASE_KEYS
+    }
+    if phase_overrides:
+        for pk, pv in phase_overrides.items():
+            pk_str = str(pk).strip()
+            if pk_str in phases:
+                phases[pk_str].status = str(pv).strip()
+    if deliverable_overrides:
+        for dk, dv in deliverable_overrides.items():
+            dk_str = str(dk).strip()
+            if dk_str in phases:
+                phases[dk_str].deliverable = str(dv).strip()
+
+    anchor_phase = str((session_anchor or {}).get("activePhase") or ("code-review" if all_done else "implementation"))
+    reviewed_raw = (session_anchor or {}).get("reviewedCommits") or []
+    reviewed_list = [
+        str(c).strip().lower()
+        for c in reviewed_raw
+        if isinstance(c, str) and re.fullmatch(r"[0-9a-fA-F]{7,40}", c.strip())
+    ]
+
+    if not tickets_map:
+        return (
+            f"# 🧭 Task Graph: {title}\n\n"
+            f"> **Mission**: {resolved_mission}\n"
+            f"> **Current Stage**: Stage I — Inception & Architecture\n\n"
+            f"## Stage II: Implementation Swarm\n"
+            f"*Progress: ✅ 0 dari 0 tiket selesai*\n\n"
+            f"### 🎯 Active Frontier (Ready to Start)\n"
+            f"*(None)*\n\n"
+            f"### Status Progress Table\n"
+            f"| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            f"| :--- | :--- | :--- | :--- | :--- |\n"
+            f"| None | No tasks scheduled | None | complete | - |\n"
+        )
+
+    state = AgyFeatureState(
+        schemaVersion=2,
+        feature=slug,
+        title=title,
+        mission=resolved_mission,
+        branch=f"feat/{slug}",
+        createdAt=now_iso,
+        updatedAt=now_iso,
+        activePhase=anchor_phase,
+        phases=phases,
+        tickets=tickets_map,
+        reviewedCommits=reviewed_list,
+    )
+    return agy_render_task_graph(state, include_mermaid=include_mermaid)
+
+
+def _sync_task_graph_via_agy_matt(
+    task_graph_path: Path | str,
+    *,
+    ticket_ref: str | None = None,
+    new_status: str | None = None,
+    commit_sha: str = "",
+    phase_updates: dict[str, str] | None = None,
+    active_phase: str | None = None,
+    raise_on_error: bool = True,
+) -> bool:
+    """
+    Unidirectionally update state.json and re-render task-graph.md via scripts/agy_matt/renderer.py.
+    Enforces pre-write permission checks on existing task-graph.md so PermissionError surfaces cleanly.
+    """
+    path = Path(task_graph_path).resolve()
+    if path.is_file() and not os.access(path, os.W_OK):
+        exc = PermissionError(13, f"Permission denied: '{path}'")
+        if raise_on_error:
+            raise exc
+        return False
+
+    feature_dir = path.parent
+    issues_dir = feature_dir / "issues"
+    if not issues_dir.is_dir():
+        return False
+
+    include_mermaid = False
+    if path.is_file():
+        try:
+            existing_raw = path.read_text(encoding="utf-8", errors="replace")
+            include_mermaid = bool(re.search(r"```mermaid|subgraph\s+S_", existing_raw))
+        except (OSError, UnicodeError):
+            pass
+
+    try:
+        try:
+            state = agy_load_state(feature_dir)
+        except FileNotFoundError:
+            from agy_matt.cli import _bootstrap_feature_state
+
+            workspace_root = feature_dir.parent.parent if feature_dir.parent.name == ".scratch" else feature_dir.parent
+            state = _bootstrap_feature_state(feature_dir, workspace_root)
+        mutated = False
+        if ticket_ref is not None and new_status is not None:
+            tid = _canonical_ticket_id(ticket_ref)
+            if tid in state.tickets:
+                clean_st = new_status.lstrip("✅🟡⏳⬜ ").strip() or new_status.strip()
+                state.tickets[tid].status = clean_st
+                clean_sha = str(commit_sha or "").strip()
+                if clean_sha and clean_sha != "-" and re.fullmatch(r"[0-9a-fA-F]{7,40}", clean_sha):
+                    try:
+                        norm_full_sha = agy_normalize_commit_sha(clean_sha, repo_dir=feature_dir)
+                    except AgyStateError:
+                        norm_full_sha = clean_sha.lower()
+                    state.tickets[tid].commitSha = norm_full_sha
+                    if not any(
+                        existing.lower().startswith(norm_full_sha[:7]) or norm_full_sha.startswith(existing.lower())
+                        for existing in state.reviewedCommits
+                    ):
+                        state.reviewedCommits.append(norm_full_sha)
+                    elif norm_full_sha not in state.reviewedCommits and len(norm_full_sha) == 40:
+                        state.reviewedCommits = [
+                            norm_full_sha if norm_full_sha.startswith(c.lower()) else c
+                            for c in state.reviewedCommits
+                        ]
+                elif "ready" in clean_st.lower() or "pending" in clean_st.lower():
+                    state.tickets[tid].commitSha = None
+                if "resolved" in clean_st.lower() and not state.tickets[tid].resolvedAt:
+                    state.tickets[tid].resolvedAt = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+                mutated = True
+        if phase_updates:
+            for pk, pv in phase_updates.items():
+                if pk in state.phases:
+                    state.phases[pk].status = pv
+                    mutated = True
+        if active_phase:
+            state.activePhase = active_phase
+            mutated = True
+        if mutated:
+            agy_save_state(feature_dir, state)
+        agy_write_task_graph(feature_dir, state=state, include_mermaid=include_mermaid, output_path=path)
+        return True
+    except AgyScaffoldEmptyError:
+        return False
+    except (AgyStateError, ValueError):
+        return False
+    except OSError:
+        if raise_on_error:
+            raise
+        return False
+
+
+def _sync_circuit_breaker_via_agy_matt(
+    target_tg: Path,
+    eval_type: str,
+    status: str,
+) -> bool:
+    """Update evaluation phase status in state.json and re-render task-graph.md via agy_matt."""
+    clean_type = str(eval_type or "").strip().strip("/").strip().lower().replace("_", "-")
+    phase_key = "6" if ("security" in clean_type or "audit" in clean_type) else "5"
+    try:
+        return _sync_task_graph_via_agy_matt(
+            target_tg,
+            phase_updates={phase_key: status},
+            active_phase="escalation",
+            raise_on_error=False,
+        )
+    except OSError:
+        return False
+
 
 def render_task_dashboard(
     tickets_or_tracker: Path | str | Sequence[dict[str, Any] | Path | str] | dict[str, Any],
@@ -3740,17 +4054,16 @@ def render_task_dashboard(
     if deliverable_overrides:
         merged_deliverables.update(deliverable_overrides)
 
-    artifact = v.render_task_dashboard(
-        tickets=scanned_tickets,
-        active_frontier=frontier_ids,
+    artifact = _render_via_agy_matt(
+        scanned_tickets=scanned_tickets,
         feature_slug=detected_slug,
         phase_overrides=merged_phase_overrides if merged_phase_overrides else None,
-        session_anchor=anchor_data if anchor_data else session_anchor,
-        remediation_subrow=remediation_subrow,
+        session_anchor=anchor_data if anchor_data else (session_anchor if isinstance(session_anchor, dict) else None),
         deliverable_overrides=merged_deliverables if merged_deliverables else None,
         feature_title=feature_title,
         mission=mission,
         include_mermaid=include_mermaid,
+        validator=v,
     )
 
     if tg_disk_file and (write_back or recovery_diagnostic):
@@ -4765,120 +5078,6 @@ def format_evaluation_brief(
     return f"````bash\n/{cmd_name}\n````"
 
 
-def update_task_graph_evaluation_status(
-    task_graph_path: Path | str,
-    eval_type: str,
-    status: str = "⚠️ escalated-to-human",
-    *,
-    raise_on_error: bool = False,
-) -> bool:
-    """
-    [ERR-EVAL-01] Updates the status of the specified evaluation phase (/code-review or /security-audit)
-    in .scratch/<feature-slug>/task-graph.md. Atomically replaces matching lifecycle or evaluation table rows
-    while preserving ticket status and progress tables without corruption.
-    """
-    path = Path(task_graph_path).resolve()
-    if not path.is_file():
-        if raise_on_error:
-            raise FileNotFoundError(f"Task graph file not found: {path}")
-        return False
-
-    clean_type = str(eval_type or "").strip().strip("/").strip().lower().replace("_", "-")
-    is_security = "security" in clean_type or "audit" in clean_type
-
-    try:
-        content = path.read_text(encoding="utf-8")
-    except OSError:
-        if raise_on_error:
-            raise
-        return False
-
-    newline = "\r\n" if "\r\n" in content else "\n"
-    lines = content.splitlines()
-    updated_lines: list[str] = []
-    updated = False
-
-    normalized_status = status.strip()
-    if "escalated" in normalized_status.lower() and "⚠️" not in normalized_status:
-        normalized_status = f"⚠️ {normalized_status}"
-
-    current_section = ""
-    status_col_idx = -1
-    phase_col_idx = -1
-
-    for line in lines:
-        stripped = line.strip()
-        if stripped.startswith("#"):
-            current_section = stripped.lower()
-
-        if stripped.startswith("|"):
-            if re.match(r"^\|(?:\s*:?-+:?\s*\|)+$", stripped):
-                updated_lines.append(line)
-                continue
-
-            cols = line.split("|")
-            lower_cols = [c.strip().lower() for c in cols]
-
-            if any("status" in c for c in lower_cols) and any(k in c for c in lower_cols for k in ("phase", "stage", "evaluation", "#")):
-                status_col_idx = -1
-                phase_col_idx = -1
-                for i, col in enumerate(cols):
-                    c_clean = col.strip().lower()
-                    if "status" in c_clean:
-                        status_col_idx = i
-                    elif any(k in c_clean for k in ("phase", "stage", "evaluation")):
-                        phase_col_idx = i
-                updated_lines.append(line)
-                continue
-
-            is_ticket_table = "ticket" in current_section or "progress" in current_section or any("ticket" in c for c in lower_cols)
-            row_matches = False
-
-            if not updated and not is_ticket_table:
-                if phase_col_idx > 0 and phase_col_idx < len(cols):
-                    phase_text = cols[phase_col_idx].strip().lower()
-                    if is_security:
-                        row_matches = any(k in phase_text for k in ("security", "audit"))
-                    else:
-                        row_matches = any(k in phase_text for k in ("code review", "code-review")) and not any(k in phase_text for k in ("security", "audit"))
-
-                if not row_matches and len(cols) >= 3:
-                    col1_val = cols[1].strip()
-                    if is_security and col1_val in ("6", "06"):
-                        row_matches = True
-                    elif not is_security and col1_val in ("5", "05"):
-                        row_matches = True
-
-            effective_status_idx = status_col_idx if status_col_idx > 0 else 2
-            if row_matches and len(cols) > effective_status_idx:
-                cols[effective_status_idx] = f" {normalized_status} "
-                line = "|".join(cols)
-                updated = True
-
-            updated_lines.append(line)
-        else:
-            status_col_idx = -1
-            phase_col_idx = -1
-            updated_lines.append(line)
-
-    if not updated:
-        display_phase = "Semantic Security Audit" if is_security else "Two-Axis Code Review"
-        eval_section = (
-            f"\n## Evaluation Status\n"
-            f"| Phase | Status |\n"
-            f"| :--- | :--- |\n"
-            f"| {display_phase} | {normalized_status} |\n"
-        )
-        updated_lines.append(eval_section)
-        updated = True
-
-    joined_text = newline.join(updated_lines)
-    if not joined_text.endswith(newline):
-        joined_text += newline
-
-    return _atomic_write_file(path, joined_text, raise_on_error=raise_on_error)
-
-
 def evaluate_circuit_breaker(
     eval_type_or_count: str | int | dict[str, Any] = "code-review",
     count_or_eval_type: int | str | None = None,
@@ -5026,11 +5225,10 @@ def evaluate_circuit_breaker(
             f"Directive: {directive}"
         )
         if sync_task_graph and target_tg and target_tg.is_file():
-            tg_updated = update_task_graph_evaluation_status(
+            tg_updated = _sync_circuit_breaker_via_agy_matt(
                 target_tg,
                 norm_type,
                 status=status,
-                raise_on_error=False,
             )
     else:
         status = "in-progress"
@@ -5672,726 +5870,6 @@ def _validate_ticket_concurrency(
 validate_ticket_concurrency = _validate_ticket_concurrency
 
 
-def _migrate_clustered_subgraph_node(
-    text: str,
-    canonical_id: str,
-    num_val: int | None = None,
-    target_subgraph: str = "S_IN_PROGRESS",
-    new_suffix: str = "(In Progress)",
-    scanned_tickets: Sequence[dict[str, Any]] | None = None,
-) -> tuple[str, bool]:
-    """
-    [CLAIM-01] [RES-01] Migrates a ticket node declaration between clustered Mermaid subgraphs
-    (S_RESOLVED, S_IN_PROGRESS, S_FRONTIER, S_BLOCKED) and ensures empty subgraphs contain
-    clean '%% None' placeholder comments.
-    """
-    mermaid_pattern = re.compile(r"(```mermaid[ \t]*\r?\n)(.*?)(\r?\n[ \t]*```)", re.DOTALL)
-    m = mermaid_pattern.search(text)
-    if not m:
-        return text, False
-
-    body = m.group(2)
-    if not re.search(r"^[ \t]*subgraph\s+S_", body, re.MULTILINE):
-        return text, False
-
-    target_ids: list[str] = []
-    if num_val is not None:
-        target_ids.append(rf"T0*{num_val}")
-        target_ids.append(rf"ticket-0*{num_val}")
-        target_ids.append(rf"ticket_0*{num_val}")
-        target_ids.append(rf"0*{num_val}")
-    target_ids.append(rf"{re.escape(canonical_id)}")
-    combined_prefix = "|".join(target_ids)
-    node_decl_pattern = re.compile(
-        rf'^[ \t]*((?:{combined_prefix})[a-zA-Z0-9_-]*)\s*\[(["\']?)(.*?)\2\][ \t]*$',
-        re.IGNORECASE,
-    )
-
-    lines = body.splitlines()
-    top_lines: list[str] = []
-    subgraph_order: list[str] = []
-    subgraph_headers: dict[str, str] = {}
-    subgraph_nodes: dict[str, list[str]] = {}
-    trailing_lines: list[str] = []
-
-    current_sg: str | None = None
-    seen_any_sg = False
-    found_node_line: str | None = None
-    matched_node_var: str | None = None
-
-    for line in lines:
-        stripped = line.strip()
-        m_sg = re.match(r"^[ \t]*subgraph\s+([A-Za-z0-9_]+)(\[.*?\])?[ \t]*$", line)
-        if m_sg:
-            current_sg = m_sg.group(1)
-            seen_any_sg = True
-            if current_sg not in subgraph_order:
-                subgraph_order.append(current_sg)
-                subgraph_nodes[current_sg] = []
-            subgraph_headers[current_sg] = line
-            continue
-
-        if re.match(r"^[ \t]*end\b", line) and current_sg:
-            current_sg = None
-            continue
-
-        if current_sg is not None:
-            if stripped.startswith("%% None") or (stripped.startswith("empty_") and '["(None)"]' in stripped):
-                continue
-            m_decl = node_decl_pattern.match(stripped)
-            if m_decl:
-                found_node_line = stripped
-                matched_node_var = m_decl.group(1)
-                continue
-            if stripped:
-                subgraph_nodes[current_sg].append(stripped)
-        else:
-            if not seen_any_sg:
-                if stripped:
-                    top_lines.append(line)
-            else:
-                m_decl = node_decl_pattern.match(stripped)
-                if m_decl:
-                    found_node_line = stripped
-                    matched_node_var = m_decl.group(1)
-                    continue
-                if stripped:
-                    if "~~~" in stripped and ("empty_" in stripped or any(x in stripped for x in ("empty_resolved", "empty_in_progress", "empty_frontier", "empty_blocked"))):
-                        continue
-                    trailing_lines.append(stripped)
-
-    if found_node_line:
-        m_decl = node_decl_pattern.match(found_node_line)
-        raw_node_var = matched_node_var or (m_decl.group(1) if m_decl else "")
-        if raw_node_var.isdigit():
-            node_var = f"T{int(raw_node_var):02d}"
-        else:
-            node_var = raw_node_var
-        raw_label = m_decl.group(3) if m_decl else ""
-        clean_label = re.sub(
-            r"\s*[\(\[](?:Frontier|Ready|In[- ]Progress|Resolved|Blocked)[\)\]]\s*$",
-            "",
-            raw_label,
-            flags=re.IGNORECASE,
-        ).strip()
-    else:
-        node_var = f"T{num_val:02d}" if num_val is not None else f"T{canonical_id}"
-        ticket_title = ""
-        if scanned_tickets:
-            for st in scanned_tickets:
-                st_id = str(st.get("id", "")).strip().lstrip("#")
-                if st_id.isdigit():
-                    st_id = f"{int(st_id):02d}"
-                if st_id == canonical_id or (num_val is not None and st_id == f"{num_val:02d}"):
-                    raw_title = str(st.get("title", ""))
-                    if ":" in raw_title:
-                        ticket_title = raw_title.split(":", 1)[1].strip()
-                    else:
-                        ticket_title = raw_title.strip()
-                    break
-        clean_label = f"{canonical_id}: {ticket_title}".strip() if ticket_title else canonical_id
-
-    new_label = f"{clean_label} {new_suffix}".strip()
-    new_node_decl = f'{node_var}["{new_label}"]'
-
-    canonical_headers = {
-        "S_RESOLVED": 'subgraph S_RESOLVED["✅ Completed & Verified"]',
-        "S_IN_PROGRESS": 'subgraph S_IN_PROGRESS["🟡 In Progress"]',
-        "S_FRONTIER": 'subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]',
-        "S_BLOCKED": 'subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]',
-    }
-
-    if target_subgraph not in subgraph_order:
-        subgraph_order.append(target_subgraph)
-        subgraph_nodes[target_subgraph] = []
-        subgraph_headers[target_subgraph] = f"  {canonical_headers.get(target_subgraph, f'subgraph {target_subgraph}')}"
-
-    subgraph_nodes[target_subgraph].append(new_node_decl)
-
-    def _sort_key(node_str: str) -> tuple[int, str]:
-        m_k = re.search(r'\b(?:T|ticket[-_]?)?([0-9]{1,4})\b', node_str, re.IGNORECASE)
-        return (int(m_k.group(1)), node_str) if m_k else (9999, node_str)
-
-    subgraph_nodes[target_subgraph].sort(key=_sort_key)
-
-    if target_subgraph == "S_RESOLVED":
-        resolved_ids: set[str] = {canonical_id}
-        if num_val is not None:
-            resolved_ids.add(f"{num_val:02d}")
-            resolved_ids.add(str(num_val))
-
-        for rn in subgraph_nodes.get("S_RESOLVED", []):
-            m_r = re.search(r'\b(?:T|ticket[-_]?)?([0-9]{1,4})\b', rn, re.IGNORECASE)
-            if m_r:
-                r_num = int(m_r.group(1))
-                resolved_ids.add(f"{r_num:02d}")
-                resolved_ids.add(str(r_num))
-
-        ticket_blockers: dict[str, list[str]] = {}
-        if scanned_tickets:
-            for st in scanned_tickets:
-                st_id = str(st.get("id", "")).strip().lstrip("#")
-                if st_id.isdigit():
-                    norm_tid = f"{int(st_id):02d}"
-                    raw_b = st.get("blockers") or st.get("blocked_by") or st.get("Blocked by")
-                    b_list: list[str] = []
-                    if raw_b is not None:
-                        if isinstance(raw_b, list):
-                            for b in raw_b:
-                                b_s = str(b).strip().lstrip("#")
-                                if b_s.isdigit():
-                                    b_list.append(f"{int(b_s):02d}")
-                        else:
-                            for b_match in re.finditer(r"\b([0-9]{1,3})\b", str(raw_b)):
-                                b_list.append(f"{int(b_match.group(1)):02d}")
-                    ticket_blockers[norm_tid] = b_list
-
-        table_row_pattern = re.compile(
-            r"^[ \t]*\|[ \t]*([^|]+?)[ \t]*\|[ \t]*([^|]+?)[ \t]*\|[ \t]*([^|]+?)[ \t]*\|[ \t]*([^|]+?)[ \t]*\|",
-            re.MULTILINE,
-        )
-        for match in table_row_pattern.finditer(text):
-            c1 = match.group(1).strip()
-            c3 = match.group(3).strip()
-            c4 = match.group(4).strip()
-            if re.match(r"^:?-+:?$", c1):
-                continue
-            c1_clean = re.sub(r"^\[(.*?)\](?:\(.*\))?$", r"\1", c1).strip("*`# \t")
-            m_row_id = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})\b", c1_clean, re.IGNORECASE)
-            if not m_row_id:
-                continue
-            row_num = int(m_row_id.group(1))
-            norm_row_id = f"{row_num:02d}"
-
-            if "resolved" in c4.lower():
-                resolved_ids.add(norm_row_id)
-                resolved_ids.add(str(row_num))
-
-            if norm_row_id not in ticket_blockers:
-                b_list_row: list[str] = []
-                if not re.search(r"\bnone\b", c3, re.IGNORECASE):
-                    for b_match in re.finditer(r"\b([0-9]{1,3})\b", c3):
-                        b_list_row.append(f"{int(b_match.group(1)):02d}")
-                ticket_blockers[norm_row_id] = b_list_row
-
-        edge_pattern = re.compile(
-            r"^[ \t]*(?:T|ticket[-_]?)?([0-9]{1,4})\s*(?:-->|-.->|==>)(?:\|[^|]*\|)?\s*(?:T|ticket[-_]?)?([0-9]{1,4})\b",
-            re.IGNORECASE,
-        )
-        for tr in lines:
-            m_edge = edge_pattern.search(tr.strip())
-            if m_edge:
-                src_tid = f"{int(m_edge.group(1)):02d}"
-                dst_tid = f"{int(m_edge.group(2)):02d}"
-                if dst_tid not in ticket_blockers:
-                    ticket_blockers[dst_tid] = []
-                if src_tid not in ticket_blockers[dst_tid]:
-                    ticket_blockers[dst_tid].append(src_tid)
-
-        if "S_FRONTIER" not in subgraph_order:
-            subgraph_order.append("S_FRONTIER")
-            subgraph_nodes["S_FRONTIER"] = []
-            subgraph_headers["S_FRONTIER"] = f"  {canonical_headers['S_FRONTIER']}"
-
-        remaining_blocked: list[str] = []
-        for blk_decl in subgraph_nodes.get("S_BLOCKED", []):
-            m_blk_tid = re.search(r'\b(?:T|ticket[-_]?)?([0-9]{1,4})\b', blk_decl, re.IGNORECASE)
-            blk_tid = f"{int(m_blk_tid.group(1)):02d}" if m_blk_tid else ""
-            blk_blockers = ticket_blockers.get(blk_tid, [])
-            if blk_tid and blk_blockers and all(b in resolved_ids for b in blk_blockers):
-                m_nd = re.match(r'^[ \t]*([A-Za-z0-9_-]+)\s*\[(["\']?)(.*?)\2\]', blk_decl)
-                if m_nd:
-                    blk_var = m_nd.group(1)
-                    raw_blk_lbl = m_nd.group(3)
-                    clean_blk_lbl = re.sub(
-                        r"\s*[\(\[](?:Frontier|Ready|In[- ]Progress|Resolved|Blocked)[\)\]]\s*$",
-                        "",
-                        raw_blk_lbl,
-                        flags=re.IGNORECASE,
-                    ).strip()
-                    new_blk_decl = f'{blk_var}["{clean_blk_lbl} (Frontier)"]'
-                    subgraph_nodes["S_FRONTIER"].append(new_blk_decl)
-                else:
-                    subgraph_nodes["S_FRONTIER"].append(blk_decl)
-            else:
-                remaining_blocked.append(blk_decl)
-
-        subgraph_nodes["S_BLOCKED"] = remaining_blocked
-        subgraph_nodes["S_FRONTIER"].sort(key=_sort_key)
-        subgraph_nodes["S_BLOCKED"].sort(key=_sort_key)
-
-    canonical_sg_order = ["S_RESOLVED", "S_IN_PROGRESS", "S_FRONTIER", "S_BLOCKED"]
-    for sg_key in canonical_sg_order:
-        if sg_key in (target_subgraph, "S_RESOLVED", "S_FRONTIER") and sg_key not in subgraph_order:
-            subgraph_order.append(sg_key)
-            subgraph_nodes[sg_key] = []
-            subgraph_headers[sg_key] = f"  {canonical_headers.get(sg_key, f'subgraph {sg_key}')}"
-
-    subgraph_order.sort(key=lambda s: canonical_sg_order.index(s) if s in canonical_sg_order else 99)
-
-    out_body_lines: list[str] = []
-    if top_lines:
-        out_body_lines.extend(top_lines)
-    else:
-        out_body_lines.append("graph TD")
-
-    sg_empty_var_map = {
-        "S_RESOLVED": "empty_resolved",
-        "S_IN_PROGRESS": "empty_in_progress",
-        "S_FRONTIER": "empty_frontier",
-        "S_BLOCKED": "empty_blocked",
-    }
-    cluster_representatives: list[tuple[str, bool]] = []
-    for sg in subgraph_order:
-        hdr = subgraph_headers.get(sg, f"  subgraph {sg}").strip()
-        out_body_lines.append(f"  {hdr}")
-        nodes = subgraph_nodes.get(sg, [])
-        empty_var = sg_empty_var_map.get(sg, f"empty_{sg.lower()}")
-        if not nodes:
-            out_body_lines.append("    %% None")
-            out_body_lines.append(f'    {empty_var}["(None)"]')
-            cluster_representatives.append((empty_var, True))
-        else:
-            for n in nodes:
-                out_body_lines.append(f"    {n.strip()}")
-            first_node_line = nodes[0].strip()
-            m_var = re.match(r"^([A-Za-z0-9_-]+)", first_node_line)
-            rep_var = m_var.group(1) if m_var else first_node_line.split("[", 1)[0].strip()
-            cluster_representatives.append((rep_var, False))
-        out_body_lines.append("  end")
-        out_body_lines.append("")
-
-    hierarchy_links: list[str] = []
-    for i in range(len(cluster_representatives) - 1):
-        curr_rep, curr_is_empty = cluster_representatives[i]
-        next_rep, next_is_empty = cluster_representatives[i + 1]
-        if curr_is_empty or next_is_empty:
-            hierarchy_links.append(f"  {curr_rep} ~~~ {next_rep}")
-
-    if trailing_lines:
-        for tr in trailing_lines:
-            out_body_lines.append(f"  {tr.strip()}")
-    if hierarchy_links:
-        for hl in hierarchy_links:
-            out_body_lines.append(hl)
-
-    new_body = "\n".join(out_body_lines).rstrip()
-    if new_body == body.strip():
-        return text, False
-
-    new_text = text[:m.start(2)] + new_body + text[m.end(2):]
-    return new_text, True
-
-
-def _sync_task_graph_frontier_markdown(
-    content: str,
-    path: Path,
-    all_resolved: bool,
-    scanned_tickets: list[dict[str, Any]],
-    canonical_id: str,
-    new_status: str,
-    validator: ManifestValidator,
-) -> tuple[str, bool]:
-    """
-    [RETRO-01] Synchronizes the '### 🎯 Active Frontier' markdown block in task-graph.md.
-    Guarantees that when tickets transition between ready, in-progress, or resolved,
-    the active frontier heading dynamically reflects the unblocked frontier and in-progress tickets.
-    """
-    frontier_pat = re.compile(
-        r"(?im)^###\s*🎯\s*Active Frontier[^\r\n]*\r?\n(?:[ \t]*[^\r\n]+\r?\n)*?(?=\r?\n###|\r?\n##|\Z)"
-    )
-    m = frontier_pat.search(content)
-    if not m:
-        return content, False
-
-    newline = "\r\n" if "\r\n" in content else "\n"
-    if all_resolved:
-        new_frontier = f"### 🎯 Active Frontier (Ready to Start){newline}*(None — all tickets resolved){newline}"
-    else:
-        num_val = int(canonical_id) if canonical_id.isdigit() else None
-        resolved_ids: set[str] = set()
-        effective_tickets: list[dict[str, Any]] = []
-
-        # If scanned_tickets is empty, attempt to fallback from task-graph table rows
-        source_tickets = scanned_tickets
-        if not source_tickets:
-            source_tickets = parse_task_graph_tickets(path)
-
-        for t in source_tickets:
-            tid = str(t.get("id", "")).strip().lstrip("#")
-            t_num = int(tid) if tid.isdigit() else None
-            is_target = (tid.lower() == canonical_id.lower()) or (num_val is not None and t_num == num_val)
-            eff_status = new_status if is_target else t.get("status", "")
-            eff_ticket = dict(t)
-            eff_ticket["status"] = eff_status
-            effective_tickets.append(eff_ticket)
-            if validator._is_status_resolved(eff_status):
-                resolved_ids.add(tid)
-                if t_num is not None:
-                    resolved_ids.add(str(t_num))
-                    resolved_ids.add(f"{t_num:02d}")
-
-        active_lines: list[str] = []
-        # Priority 1: in-progress tickets
-        for t in effective_tickets:
-            st = str(t.get("status", "")).lower()
-            if "in-progress" in st:
-                tid = t.get("id", "")
-                title = t.get("title", "")
-                p_name = Path(t.get("path", f"{tid}.md")).name
-                active_lines.append(f"- [{tid}: {title}](issues/{p_name}) (🟡 in-progress)")
-
-        # Priority 2: ready-for-agent tickets whose blockers are satisfied
-        for t in effective_tickets:
-            st = str(t.get("status", "")).lower()
-            if ("ready" in st or "frontier" in st) and not validator._is_status_resolved(st) and "in-progress" not in st:
-                blockers = t.get("blockers", [])
-                clean_blockers = [str(b).strip().lstrip("#") for b in blockers]
-                if all(
-                    b in resolved_ids or (b.isdigit() and (str(int(b)) in resolved_ids or f"{int(b):02d}" in resolved_ids))
-                    for b in clean_blockers
-                ):
-                    tid = t.get("id", "")
-                    title = t.get("title", "")
-                    p_name = Path(t.get("path", f"{tid}.md")).name
-                    active_lines.append(f"- [{tid}: {title}](issues/{p_name})")
-
-        if active_lines:
-            new_frontier = f"### 🎯 Active Frontier{newline}" + newline.join(active_lines) + newline
-        else:
-            new_frontier = f"### 🎯 Active Frontier (Ready to Start){newline}*(None — waiting for blockers or active worker){newline}"
-
-    if m.group(0) != new_frontier:
-        updated_content = content[:m.start()] + new_frontier + content[m.end():]
-        return updated_content, True
-    return content, False
-
-
-def update_task_graph_progress(
-    task_graph_path: Path | str,
-    ticket_ref: str,
-    new_status: str = "✅ resolved",
-    dag_complete: bool = False,
-    commit_sha: str = "",
-    validator: ManifestValidator | None = None,
-    raise_on_error: bool = False,
-) -> bool:
-    """
-    [RES-01] Refreshes the corresponding ticket entry in .scratch/<feature-slug>/task-graph.md
-    with '✅ resolved' and the verified commit SHA, updates Mermaid DAG nodes from [Frontier]/(Frontier)
-    to [Resolved]/(Resolved), and advances Layer 1 Phase 4 and Phase 5 lifecycle statuses.
-    """
-    path = Path(task_graph_path)
-    if not path.is_file():
-        return False
-
-    raw_id = str(ticket_ref).strip()
-    id_without_ext = raw_id[:-3].strip() if raw_id.lower().endswith(".md") else raw_id
-    m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", id_without_ext, re.IGNORECASE)
-    canonical_id = f"{int(m.group(1)):02d}" if m else id_without_ext
-    num_val = int(m.group(1)) if m else None
-
-    v = validator or ManifestValidator()
-    issues_dir = path.parent / "issues"
-    scanned_tickets: list[dict[str, Any]] = []
-    if issues_dir.is_dir():
-        try:
-            scanned_tickets = v.scan_tickets_from_tracker(issues_dir)
-        except Exception:
-            scanned_tickets = []
-
-    is_in_progress = "in-progress" in new_status.lower()
-    is_unclaim = any(k in new_status.lower() for k in ("ready", "pending", "unclaim"))
-    if scanned_tickets:
-        total_tickets = len(scanned_tickets)
-        resolved_count = 0
-        for t in scanned_tickets:
-            t_id = str(t.get("id", "")).strip().lstrip("#")
-            if t_id.isdigit():
-                t_id = f"{int(t_id):02d}"
-            if not is_in_progress and not is_unclaim and (t_id == canonical_id or (num_val is not None and t_id == f"{num_val:02d}")):
-                resolved_count += 1
-            elif v._is_status_resolved(t.get("status", "")) and not (is_unclaim and (t_id == canonical_id or (num_val is not None and t_id == f"{num_val:02d}"))):
-                resolved_count += 1
-    else:
-        tg_tickets = parse_task_graph_tickets(path)
-        total_tickets = len(tg_tickets)
-        resolved_count = 0
-        for t in tg_tickets:
-            t_id = t.get("id", "")
-            if not is_in_progress and not is_unclaim and (t_id == canonical_id or (num_val is not None and t_id == f"{num_val:02d}")):
-                resolved_count += 1
-            elif v._is_status_resolved(t.get("status", "")) and not (is_unclaim and (t_id == canonical_id or (num_val is not None and t_id == f"{num_val:02d}"))):
-                resolved_count += 1
-
-    all_resolved = not is_in_progress and not is_unclaim and (dag_complete or (total_tickets > 0 and resolved_count >= total_tickets))
-
-    try:
-        content = path.read_text(encoding="utf-8")
-    except OSError:
-        return False
-
-    has_clustered_subgraphs = bool(
-        re.search(r"^[ \t]*subgraph\s+S_", content, re.MULTILINE)
-    )
-
-    newline = "\r\n" if "\r\n" in content else "\n"
-    lines = content.splitlines()
-    updated_lines: list[str] = []
-    in_lifecycle_table = False
-    in_ticket_table = False
-    ticket_table_header_found = False
-    ticket_col_idx = 1
-    status_col_idx = -2
-    commit_col_idx: int | None = None
-    table_updated = False
-    graph_updated = False
-    lifecycle_updated = False
-
-    for line in lines:
-        stripped = line.strip()
-
-        if stripped.startswith("##"):
-            lower_heading = stripped.lower()
-            if "lifecycle" in lower_heading or "stage i" in lower_heading or "stage iii" in lower_heading or "stage iv" in lower_heading:
-                in_lifecycle_table = True
-                in_ticket_table = False
-            elif any(k in lower_heading for k in ("status", "progress", "table", "ticket", "stage ii")):
-                in_ticket_table = True
-                in_lifecycle_table = False
-            else:
-                in_lifecycle_table = False
-                in_ticket_table = False
-
-        if stripped.lower().startswith("*progress:"):
-            icon = "✅" if all_resolved else "🟡"
-            line = f"*Progress: {icon} {resolved_count} dari {total_tickets} tiket selesai*"
-            lifecycle_updated = True
-
-        if stripped.lower().startswith("> **current stage**:"):
-            if all_resolved:
-                line = f"> **Current Stage**: Stage III — Verification & Delivery ({resolved_count}/{total_tickets} resolved)"
-            else:
-                line = f"> **Current Stage**: Stage II — Implementation Swarm ({resolved_count}/{total_tickets} resolved)"
-            lifecycle_updated = True
-
-        if stripped.startswith("|"):
-            if re.match(r"^\|(?:\s*:?-+:?\s*\|)+$", stripped):
-                updated_lines.append(line)
-                continue
-
-            cols = line.split("|")
-            lower_cols = [c.strip().lower() for c in cols]
-
-            if any("phase" in c for c in lower_cols) and any("status" in c for c in lower_cols):
-                in_lifecycle_table = True
-                in_ticket_table = False
-                updated_lines.append(line)
-                continue
-
-            if any(any(k in c for k in ("ticket", "id", "issue", "number")) for c in lower_cols) and any("status" in c for c in lower_cols):
-                in_ticket_table = True
-                in_lifecycle_table = False
-                ticket_table_header_found = True
-                for i, col in enumerate(cols):
-                    c_low = col.strip().lower()
-                    if any(k in c_low for k in ("ticket", "number", "id")):
-                        ticket_col_idx = i
-                    elif "status" in c_low:
-                        status_col_idx = i
-                    elif any(k in c_low for k in ("commit", "sha")):
-                        commit_col_idx = i
-                updated_lines.append(line)
-                continue
-
-            if in_lifecycle_table and len(cols) >= 3:
-                if len(cols) >= 4 and (cols[1].strip() in ("4", "5") or any(k in cols[2].lower() for k in ("implementation", "code review"))):
-                    status_idx = 3
-                    phase_ident = (cols[1].strip() + " " + cols[2].strip()).lower()
-                else:
-                    status_idx = 2
-                    phase_ident = cols[1].strip().lower()
-
-                if "4" in phase_ident or "implementation" in phase_ident:
-                    if all_resolved:
-                        phase_4_status = f"✅ completed ({resolved_count}/{total_tickets} resolved)" if total_tickets > 0 else "✅ completed"
-                    else:
-                        phase_4_status = f"🟡 in-progress ({resolved_count}/{total_tickets} resolved)" if total_tickets > 0 else "🟡 in-progress"
-                    cols[status_idx] = f" {phase_4_status} "
-                    line = "|".join(cols)
-                    lifecycle_updated = True
-                elif "5" in phase_ident or "code review" in phase_ident:
-                    curr_phase_5_status = cols[status_idx].strip()
-                    if all_resolved:
-                        if not any(k in curr_phase_5_status.lower() for k in ("fix-loop", "escalat", "completed", "bypassed")):
-                            cols[status_idx] = " ⏳ ready-for-review "
-                            line = "|".join(cols)
-                            lifecycle_updated = True
-                    else:
-                        if not any(k in curr_phase_5_status.lower() for k in ("fix-loop", "escalat", "completed", "bypassed")):
-                            if "in-progress" in curr_phase_5_status.lower() or "ready" in curr_phase_5_status.lower():
-                                cols[status_idx] = " ⬜ pending "
-                                line = "|".join(cols)
-                                lifecycle_updated = True
-                updated_lines.append(line)
-                continue
-
-            if in_ticket_table and ticket_table_header_found:
-                effective_status_idx = status_col_idx if status_col_idx >= 0 else len(cols) + status_col_idx
-                if len(cols) > ticket_col_idx and len(cols) > effective_status_idx:
-                    raw_cell = cols[ticket_col_idx].strip()
-                    clean_cell = raw_cell.strip("*`# \t")
-                    link_m = re.match(r"^\[(.*?)\](?:\(.*\))?$", clean_cell)
-                    if link_m:
-                        clean_cell = link_m.group(1).strip("*`# \t")
-                    cell_m = re.match(r"^(?:ticket-|issue-|#)?([0-9]{1,3})", clean_cell, re.IGNORECASE)
-                    cell_num = int(cell_m.group(1)) if cell_m else None
-
-                    matches = False
-                    if clean_cell.lower() == canonical_id.lower():
-                        matches = True
-                    elif num_val is not None and cell_num is not None and num_val == cell_num:
-                        matches = True
-                    elif num_val is not None and re.match(rf"^(?:ticket-|issue-|#)?0*{num_val}\b", clean_cell, re.IGNORECASE):
-                        matches = True
-
-                    if matches:
-                        curr_status = cols[effective_status_idx].strip()
-                        has_backticks = curr_status.startswith("`") and curr_status.endswith("`")
-                        clean_new = re.sub(r"[\r\n|]", "", new_status).strip().strip("`")
-                        if not clean_new.startswith("✅") and "resolved" in clean_new.lower():
-                            clean_new = f"✅ {clean_new}"
-                        elif not clean_new.startswith("🟡") and "in-progress" in clean_new.lower():
-                            clean_new = f"🟡 {clean_new}"
-                        elif not clean_new.startswith("⏳") and any(k in clean_new.lower() for k in ("ready", "pending")):
-                            clean_new = f"⏳ {clean_new}"
-                        if has_backticks:
-                            cols[effective_status_idx] = f" `{clean_new}` "
-                        else:
-                            cols[effective_status_idx] = f" {clean_new} "
-
-                        if commit_sha and commit_col_idx is not None and len(cols) > commit_col_idx:
-                            clean_commit = normalize_commit_sha(re.sub(r"[\r\n|]", "", commit_sha).strip(), repo_root=path.parent)
-                            cols[commit_col_idx] = f" {clean_commit} "
-                        elif is_unclaim and commit_col_idx is not None and len(cols) > commit_col_idx:
-                            cols[commit_col_idx] = " - "
-                        elif commit_col_idx is not None and len(cols) > commit_col_idx:
-                            curr_val = cols[commit_col_idx].strip()
-                            if curr_val and curr_val != "-":
-                                norm_val = normalize_commit_sha(curr_val, repo_root=path.parent)
-                                if norm_val != curr_val:
-                                    cols[commit_col_idx] = f" {norm_val} "
-
-                        line = "|".join(cols)
-                        table_updated = True
-                    else:
-                        if commit_col_idx is not None and len(cols) > commit_col_idx:
-                            raw_other = cols[commit_col_idx].strip()
-                            if raw_other and raw_other != "-":
-                                norm_other = normalize_commit_sha(raw_other, repo_root=path.parent)
-                                if norm_other != raw_other:
-                                    cols[commit_col_idx] = f" {norm_other} "
-                                    line = "|".join(cols)
-                                    table_updated = True
-                updated_lines.append(line)
-                continue
-
-        if not stripped.startswith("|") and not has_clustered_subgraphs:
-            target_ids = []
-            if num_val is not None:
-                target_ids.append(rf"T0*{num_val}")
-                target_ids.append(rf"ticket-0*{num_val}")
-            target_ids.append(rf"{re.escape(canonical_id)}")
-            combined_prefix = "|".join(target_ids)
-            node_pattern = re.compile(rf'\b((?:{combined_prefix})\s*\[)(["\']?)(.*?)\2(\])', re.IGNORECASE)
-
-            def _replace_node_label(match: re.Match[str]) -> str:
-                nonlocal graph_updated
-                open_bracket = match.group(1)
-                quote = match.group(2)
-                label = match.group(3)
-                close_bracket = match.group(4)
-                clean_label = re.sub(
-                    r"\s*[\(\[](?:Frontier|Ready|In[- ]Progress|Resolved|Blocked)[\)\]]\s*$",
-                    "",
-                    label,
-                    flags=re.IGNORECASE,
-                ).strip()
-                if is_in_progress:
-                    new_label = f"{clean_label} (In Progress)"
-                elif is_unclaim:
-                    new_label = clean_label
-                else:
-                    new_label = f"{clean_label} (Resolved)"
-                if new_label != label:
-                    label = new_label
-                    graph_updated = True
-                return f"{open_bracket}{quote}{label}{quote}{close_bracket}"
-
-            line, sub_count = node_pattern.subn(_replace_node_label, line)
-            if sub_count > 0:
-                graph_updated = True
-
-        updated_lines.append(line)
-
-    joined_text = newline.join(updated_lines) + newline
-    if all_resolved and "100% complete" not in joined_text:
-        joined_text = re.sub(
-            r"^(#\s+Task\s+(?:Dashboard|Graph)[^\r\n]*)",
-            r"\1 (100% complete)",
-            joined_text,
-            count=1,
-            flags=re.MULTILINE,
-        )
-    elif (is_in_progress or is_unclaim) and "(100% complete)" in joined_text:
-        joined_text = re.sub(
-            r"^(#\s+Task\s+(?:Dashboard|Graph)[^\r\n]*?)\s*\(100%\s+complete\)",
-            r"\1",
-            joined_text,
-            flags=re.MULTILINE,
-        )
-
-    if has_clustered_subgraphs:
-        if is_in_progress:
-            target_subgraph = "S_IN_PROGRESS"
-            new_suffix = "(In Progress)"
-        elif is_unclaim:
-            target_subgraph = "S_FRONTIER"
-            new_suffix = "(Frontier)"
-        else:
-            target_subgraph = "S_RESOLVED"
-            new_suffix = "(Resolved)"
-        migrated_text, did_migrate = _migrate_clustered_subgraph_node(
-            joined_text,
-            canonical_id=canonical_id,
-            num_val=num_val,
-            target_subgraph=target_subgraph,
-            new_suffix=new_suffix,
-            scanned_tickets=scanned_tickets,
-        )
-        if did_migrate:
-            joined_text = migrated_text
-            graph_updated = True
-
-    synced_frontier_text, did_sync_frontier = _sync_task_graph_frontier_markdown(
-        joined_text,
-        path=path,
-        all_resolved=all_resolved,
-        scanned_tickets=scanned_tickets,
-        canonical_id=canonical_id,
-        new_status=new_status,
-        validator=v,
-    )
-    if did_sync_frontier:
-        joined_text = synced_frontier_text
-        table_updated = True
-
-    if joined_text != content:
-        return _atomic_write_file(path, joined_text, raise_on_error=raise_on_error)
-
-    return False
-
-
 def safe_task_graph_write(
     task_graph_path: Path | str,
     ticket_ref: str,
@@ -6424,13 +5902,11 @@ def safe_task_graph_write(
     v = validator or ManifestValidator()
 
     try:
-        updated = update_task_graph_progress(
-            task_graph_path=path,
+        updated = _sync_task_graph_via_agy_matt(
+            path,
             ticket_ref=clean_id,
             new_status=new_status,
-            dag_complete=dag_complete,
             commit_sha=clean_sha,
-            validator=v,
             raise_on_error=True,
         )
         if updated:
@@ -6601,13 +6077,11 @@ def sync_task_graph_on_disk(
     try:
         if task_graph_file.is_file():
             target_failing = task_graph_file
-            update_task_graph_progress(
-                task_graph_path=task_graph_file,
+            _sync_task_graph_via_agy_matt(
+                task_graph_file,
                 ticket_ref=canonical_id,
                 new_status=status,
-                dag_complete=dag_complete,
                 commit_sha=clean_sha,
-                validator=v,
                 raise_on_error=True,
             )
 
@@ -6899,27 +6373,10 @@ def claim_ticket(
                 if resolved_tg not in seen_tg_paths:
                     seen_tg_paths.add(resolved_tg)
                     target_failing = tg_candidate
-                    try:
-                        tg_raw = resolved_tg.read_text(encoding="utf-8")
-                        is_valid, _ = validate_task_graph_schema(tg_raw, validator=validator)
-                        if not is_valid:
-                            sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
-                            sys.stdout.flush()
-                            render_task_dashboard(
-                                resolved_tg,
-                                root_dir=search_dir,
-                                validator=validator,
-                                write_back=True,
-                                include_mermaid=bool(re.search(r"```mermaid|subgraph\s+S_", tg_raw)),
-                            )
-                    except Exception:
-                        pass
-                    update_task_graph_progress(
+                    _sync_task_graph_via_agy_matt(
                         resolved_tg,
-                        canonical_id,
-                        "🟡 in-progress",
-                        dag_complete=False,
-                        validator=validator,
+                        ticket_ref=canonical_id,
+                        new_status="in-progress",
                         raise_on_error=True,
                     )
     except OSError as exc:
@@ -7024,12 +6481,10 @@ def unclaim_ticket(
                 if resolved_tg not in seen_tg_paths:
                     seen_tg_paths.add(resolved_tg)
                     target_failing = tg_candidate
-                    update_task_graph_progress(
+                    _sync_task_graph_via_agy_matt(
                         resolved_tg,
-                        canonical_id,
-                        f"⏳ {target_status}",
-                        dag_complete=False,
-                        validator=validator,
+                        ticket_ref=canonical_id,
+                        new_status=target_status,
                         raise_on_error=True,
                     )
     except OSError as exc:
@@ -7216,26 +6671,17 @@ def resolve_ticket_atomic(
                         try:
                             tg_raw = resolved_tg.read_text(encoding="utf-8")
                             is_valid, _ = validate_task_graph_schema(tg_raw, validator=validator)
-                            if not is_valid:
-                                if not lean_stream:
-                                    sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
-                                    sys.stdout.flush()
-                                render_task_dashboard(
-                                    resolved_tg,
-                                    root_dir=search_dir,
-                                    validator=validator,
-                                    write_back=True,
-                                    include_mermaid=bool(re.search(r"```mermaid|subgraph\s+S_", tg_raw)),
-                                )
+                            if not is_valid and not lean_stream:
+                                sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
+                                sys.stdout.flush()
                         except Exception:
                             pass
-                        update_task_graph_progress(
+                        _sync_task_graph_via_agy_matt(
                             tg_candidate,
-                            canonical_id,
-                            "✅ resolved",
-                            dag_complete=dag_complete,
+                            ticket_ref=canonical_id,
+                            new_status="resolved",
                             commit_sha=norm_sha,
-                            validator=validator,
+                            active_phase="code-review" if dag_complete else None,
                             raise_on_error=True,
                         )
             target_failing = feature_dir / "session.json"
@@ -7330,26 +6776,17 @@ def resolve_ticket_atomic(
                     try:
                         tg_raw = resolved_tg.read_text(encoding="utf-8")
                         is_valid, _ = validate_task_graph_schema(tg_raw, validator=validator)
-                        if not is_valid:
-                            if not lean_stream:
-                                sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
-                                sys.stdout.flush()
-                            render_task_dashboard(
-                                resolved_tg,
-                                root_dir=search_dir,
-                                validator=validator,
-                                write_back=True,
-                                include_mermaid=bool(re.search(r"```mermaid|subgraph\s+S_", tg_raw)),
-                            )
+                        if not is_valid and not lean_stream:
+                            sys.stdout.write("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery\n")
+                            sys.stdout.flush()
                     except Exception:
                         pass
-                    update_task_graph_progress(
+                    _sync_task_graph_via_agy_matt(
                         tg_candidate,
-                        canonical_id,
-                        "✅ resolved",
-                        dag_complete=dag_complete,
+                        ticket_ref=canonical_id,
+                        new_status="resolved",
                         commit_sha=norm_sha,
-                        validator=validator,
+                        active_phase="code-review" if dag_complete else None,
                         raise_on_error=True,
                     )
 
