@@ -460,16 +460,118 @@ else
   fail "--update-projects failed (out: $SCAN_OUT)"
 fi
 
-# Test 19: --global updates ~/.gemini/config/plugins/agy-matt
-echo "Test 19: --global plugin installation and update"
+# Test 19: --global updates ~/.gemini/config/plugins/agy-matt and creates ~/.local/bin/agy-matt symlink
+echo "Test 19: --global plugin installation, symlink, and read-only fallback ([CLI-03])"
 MOCK_HOME="${TEST_TMP_DIR}/mock_home"
 mkdir -p "${MOCK_HOME}/.gemini/config/plugins/agy-matt"
 echo '{"stale":true}' > "${MOCK_HOME}/.gemini/config/plugins/agy-matt/plugin.json"
 HOME="$MOCK_HOME" "$INSTALL_SCRIPT" --global --release-url "${BASE_MOCK_URL}/agy-matt.tar.gz" >/dev/null
-if [[ -f "${MOCK_HOME}/.gemini/config/plugins/agy-matt/hooks.json" ]]; then
-  pass "--global updated ~/.gemini/config/plugins/agy-matt cleanly"
+EXPECTED_GLOBAL_CLI="${MOCK_HOME}/.gemini/config/plugins/agy-matt/scripts/agy-matt"
+if [[ -f "${MOCK_HOME}/.gemini/config/plugins/agy-matt/hooks.json" && -L "${MOCK_HOME}/.local/bin/agy-matt" && "$(readlink "${MOCK_HOME}/.local/bin/agy-matt")" == "${EXPECTED_GLOBAL_CLI}" && -x "${MOCK_HOME}/.local/bin/agy-matt" ]]; then
+  pass "--global updated ~/.gemini/config/plugins/agy-matt and created executable ~/.local/bin/agy-matt symlink"
 else
-  fail "--global failed to update global plugin directory"
+  fail "--global failed to update global plugin directory or ~/.local/bin/agy-matt symlink"
+fi
+
+# [CLI-03] Read-only ~/.local/bin emits non-fatal stderr PATH advisory and exits 0
+MOCK_HOME_RO="${TEST_TMP_DIR}/mock_home_ro"
+mkdir -p "${MOCK_HOME_RO}/.local/bin"
+chmod 555 "${MOCK_HOME_RO}/.local/bin"
+set +e
+RO_STDERR=$(HOME="$MOCK_HOME_RO" "$INSTALL_SCRIPT" --global --release-url "${BASE_MOCK_URL}/agy-matt.tar.gz" 2>&1 >/dev/null)
+RO_EXIT=$?
+set -e
+chmod 755 "${MOCK_HOME_RO}/.local/bin"
+if [[ "$RO_EXIT" -eq 0 && -f "${MOCK_HOME_RO}/.gemini/config/plugins/agy-matt/plugin.json" && "$RO_STDERR" =~ PATH ]]; then
+  pass "--global with read-only ~/.local/bin emitted stderr PATH advisory and exited 0"
+else
+  fail "--global read-only ~/.local/bin fallback failed (exit=${RO_EXIT}, stderr=${RO_STDERR})"
+fi
+
+# Test 20: [PARITY-03] & [EDGE-PARITY-02] Branch fallback deploys executable agy-matt, strips agy_matt/__pycache__, and cleans obsolete modules
+echo "Test 20: [PARITY-03] & [EDGE-PARITY-02] Branch fallback agy-matt parity, recursive bytecode purge, and upgrade cleanup"
+MOCK_P3_BRANCH="${TEST_TMP_DIR}/mock_p3_branch"
+mkdir -p "${MOCK_P3_BRANCH}/agy-matt-main"
+cp -R "${PLUGIN_ROOT}/plugin.json" "${MOCK_P3_BRANCH}/agy-matt-main/"
+cp -R "${PLUGIN_ROOT}/hooks.json" "${MOCK_P3_BRANCH}/agy-matt-main/"
+cp -R "${PLUGIN_ROOT}/icon.png" "${MOCK_P3_BRANCH}/agy-matt-main/"
+cp -R "${PLUGIN_ROOT}/README.md" "${MOCK_P3_BRANCH}/agy-matt-main/"
+cp -R "${PLUGIN_ROOT}/skills" "${MOCK_P3_BRANCH}/agy-matt-main/"
+cp -R "${PLUGIN_ROOT}/agents" "${MOCK_P3_BRANCH}/agy-matt-main/"
+cp -R "${PLUGIN_ROOT}/rules" "${MOCK_P3_BRANCH}/agy-matt-main/"
+cp -R "${PLUGIN_ROOT}/scripts" "${MOCK_P3_BRANCH}/agy-matt-main/"
+cp -R "${PLUGIN_ROOT}/hooks" "${MOCK_P3_BRANCH}/agy-matt-main/"
+cp -R "${PLUGIN_ROOT}/templates" "${MOCK_P3_BRANCH}/agy-matt-main/"
+cp -R "${PLUGIN_ROOT}/schemas" "${MOCK_P3_BRANCH}/agy-matt-main/"
+mkdir -p "${MOCK_P3_BRANCH}/agy-matt-main/scripts/agy_matt/__pycache__" "${MOCK_P3_BRANCH}/agy-matt-main/scripts/internal/__pycache__"
+touch "${MOCK_P3_BRANCH}/agy-matt-main/scripts/agy_matt/__pycache__/cli.cpython-310.pyc"
+touch "${MOCK_P3_BRANCH}/agy-matt-main/scripts/agy_matt/stale.pyc"
+touch "${MOCK_P3_BRANCH}/agy-matt-main/scripts/internal/__pycache__/old.cpython-310.pyc"
+touch "${MOCK_P3_BRANCH}/agy-matt-main/scripts/internal/old.pyc"
+tar -czf "${MOCK_DIST}/parity03_branch.tar.gz" -C "$MOCK_P3_BRANCH" agy-matt-main
+
+PROJ_EDGE_UPGRADE="${TEST_TMP_DIR}/proj_edge_upgrade"
+mkdir -p "${PROJ_EDGE_UPGRADE}/.agents/plugins/agy-matt/scripts/agy_matt/__pycache__"
+echo "obsolete = True" > "${PROJ_EDGE_UPGRADE}/.agents/plugins/agy-matt/scripts/agy_matt/obsolete_module.py"
+touch "${PROJ_EDGE_UPGRADE}/.agents/plugins/agy-matt/scripts/agy_matt/__pycache__/obsolete_module.cpython-310.pyc"
+
+"$INSTALL_SCRIPT" "$PROJ_EDGE_UPGRADE" \
+  --release-url "${BASE_MOCK_URL}/non-existent-release.tar.gz" \
+  --branch-url "${BASE_MOCK_URL}/parity03_branch.tar.gz" >/dev/null
+
+UPGRADED_PLUGIN="${PROJ_EDGE_UPGRADE}/.agents/plugins/agy-matt"
+UPG_PYCACHE=$(find "${UPGRADED_PLUGIN}/scripts" -type d -name "__pycache__" | wc -l)
+UPG_PYC=$(find "${UPGRADED_PLUGIN}/scripts" -type f -name "*.pyc" | wc -l)
+if [[ -x "${UPGRADED_PLUGIN}/scripts/agy-matt" && -f "${UPGRADED_PLUGIN}/scripts/agy_matt/__init__.py" && ! -e "${UPGRADED_PLUGIN}/scripts/agy_matt/obsolete_module.py" && "$UPG_PYCACHE" -eq 0 && "$UPG_PYC" -eq 0 ]]; then
+  pass "Branch fallback & upgrade deployed +x scripts/agy-matt, purged all __pycache__/*.pyc, and removed obsolete_module.py"
+else
+  fail "Upgrade/parity check failed (pycache=${UPG_PYCACHE}, pyc=${UPG_PYC}, obsolete=$(ls -la "${UPGRADED_PLUGIN}/scripts/agy_matt/obsolete_module.py" 2>/dev/null || echo gone))"
+fi
+
+# Test 21: [DRIFT-01] & [EDGE-DRIFT-01] Consumer script-drift detection in single-project and --update-projects
+echo "Test 21: [DRIFT-01] & [EDGE-DRIFT-01] Consumer script-drift detection"
+DRIFT_PROJ="${TEST_TMP_DIR}/drift_consumer"
+mkdir -p "${DRIFT_PROJ}/scripts/internal"
+echo "# stale" > "${DRIFT_PROJ}/scripts/internal/resolve_ticket.py"
+echo "# stale" > "${DRIFT_PROJ}/scripts/internal/verify_integrity.py"
+echo "# consumer helper" > "${DRIFT_PROJ}/scripts/internal/app_helper.py"
+
+DRIFT_OUT=$("$INSTALL_SCRIPT" "$DRIFT_PROJ" --release-url "${BASE_MOCK_URL}/agy-matt.tar.gz" 2>&1)
+if echo "$DRIFT_OUT" | grep -q "\[DRIFT-WARNING\]" && \
+   echo "$DRIFT_OUT" | grep -q "scripts/internal/resolve_ticket.py" && \
+   echo "$DRIFT_OUT" | grep -q "scripts/internal/verify_integrity.py" && \
+   echo "$DRIFT_OUT" | grep -q "\.agents/plugins/agy-matt/scripts/agy-matt" && \
+   ! echo "$DRIFT_OUT" | grep -q "app_helper.py" && \
+   [[ -f "${DRIFT_PROJ}/scripts/internal/resolve_ticket.py" && -f "${DRIFT_PROJ}/scripts/internal/verify_integrity.py" ]]; then
+  pass "Single-project install emitted [DRIFT-WARNING] for stale legacy scripts without deleting external files"
+else
+  fail "Single-project drift detection failed (out: $DRIFT_OUT)"
+fi
+
+# --update-projects scan across drifted consumer, self-hosting agy-matt repo, and clean consumer
+DRIFT_SCAN_WS="${TEST_TMP_DIR}/drift_scan_ws"
+SCAN_DRIFTED="${DRIFT_SCAN_WS}/drifted-app"
+SCAN_SELFHOST="${DRIFT_SCAN_WS}/agy-matt-selfhost"
+SCAN_CLEAN="${DRIFT_SCAN_WS}/clean-app"
+mkdir -p "${SCAN_DRIFTED}/.agents/plugins/agy-matt" "${SCAN_DRIFTED}/scripts/internal"
+mkdir -p "${SCAN_SELFHOST}/.agents/plugins/agy-matt" "${SCAN_SELFHOST}/scripts/internal"
+mkdir -p "${SCAN_CLEAN}/.agents/plugins/agy-matt" "${SCAN_CLEAN}/scripts/internal"
+echo "# stale" > "${SCAN_DRIFTED}/scripts/internal/implement_spawn.py"
+echo "# stale" > "${SCAN_DRIFTED}/scripts/internal/report_phase.py"
+echo '{"name": "agy-matt"}' > "${SCAN_SELFHOST}/plugin.json"
+echo "# real" > "${SCAN_SELFHOST}/scripts/internal/resolve_ticket.py"
+echo "# consumer" > "${SCAN_CLEAN}/scripts/internal/app_helper.py"
+
+SCAN_DRIFT_OUT=$("$INSTALL_SCRIPT" --update-projects "$DRIFT_SCAN_WS" --release-url "${BASE_MOCK_URL}/agy-matt.tar.gz" 2>&1)
+if echo "$SCAN_DRIFT_OUT" | grep -q "\[DRIFT-WARNING\]" && \
+   echo "$SCAN_DRIFT_OUT" | grep -q "scripts/internal/implement_spawn.py" && \
+   echo "$SCAN_DRIFT_OUT" | grep -q "scripts/internal/report_phase.py" && \
+   ! echo "$SCAN_DRIFT_OUT" | grep -q "\[DRIFT-WARNING\].*agy-matt-selfhost" && \
+   ! echo "$SCAN_DRIFT_OUT" | grep -q "resolve_ticket.py" && \
+   ! echo "$SCAN_DRIFT_OUT" | grep -q "app_helper.py"; then
+  pass "--update-projects emitted [DRIFT-WARNING] for drifted consumer while skipping self-hosting and clean repos"
+else
+  fail "--update-projects drift detection failed (out: $SCAN_DRIFT_OUT)"
 fi
 
 echo "============================================================"

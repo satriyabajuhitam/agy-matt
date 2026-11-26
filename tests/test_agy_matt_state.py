@@ -1,0 +1,1016 @@
+"""
+tests/test_agy_matt_state.py
+
+Public-seam behavior tests for the Feature State Store (`scripts/agy_matt/state.py`):
+- [STATE-01] Schema-validated state.json v2 atomic persistence
+- [STATE-02] Safe lazy one-time migration from legacy session.json
+- [ERR-STATE-01] Strict boundary validation rejecting corrupt/invalid state.json
+- [ERR-STATE-02] Atomic write failure safety in read-only directory
+- [EDGE-STATE-03] Coexisting state.json strictly supersedes stale session.json
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from scripts.agy_matt.state import (
+    FeatureState,
+    PathConfinementError,
+    PhaseState,
+    StateConflictError,
+    StatePersistenceError,
+    StateValidationError,
+    TicketState,
+    claim_ticket,
+    load_state,
+    migrate_legacy_session,
+    normalize_commit_sha,
+    resolve_ticket,
+    save_state,
+    short_commit_sha,
+    unclaim_ticket,
+)
+
+
+def _default_phases() -> dict[str, PhaseState]:
+    return {
+        "1": PhaseState(status="✅ completed", deliverable="`GLOSSARY.md`, `docs/adr/`"),
+        "2": PhaseState(status="✅ completed", deliverable="`.scratch/demo/spec.md`"),
+        "3": PhaseState(status="✅ completed", deliverable="`.scratch/demo/issues/*.md`"),
+        "4": PhaseState(status="🟡 in-progress (1/2 resolved)", deliverable="Verified Commits on HEAD"),
+        "5": PhaseState(status="⬜ pending", deliverable="`.scratch/demo/code-review.md`", verdict=None, fixLoopCount=0),
+        "6": PhaseState(status="⬜ pending", deliverable="`.scratch/demo/security-audit.md`", verdict=None, fixLoopCount=0),
+        "7": PhaseState(status="⬜ pending", deliverable="Draft PR & Spec Reconciliation"),
+        "8": PhaseState(status="⬜ pending", deliverable="Automated Checks & Hooks"),
+    }
+
+
+def _valid_state_payload() -> dict[str, object]:
+    return {
+        "schemaVersion": 2,
+        "feature": "demo-feature",
+        "title": "Demo Feature",
+        "mission": "Deliver Demo Feature safely.",
+        "branch": "feat/demo-feature",
+        "createdAt": "2026-11-26T12:00:00Z",
+        "updatedAt": "2026-11-26T12:05:00Z",
+        "activePhase": "implementation",
+        "phases": {
+            "1": {"status": "✅ completed", "deliverable": "`GLOSSARY.md`, `docs/adr/`", "verdict": None, "fixLoopCount": 0, "updatedAt": None},
+            "2": {"status": "✅ completed", "deliverable": "`.scratch/demo-feature/spec.md`", "verdict": None, "fixLoopCount": 0, "updatedAt": None},
+            "3": {"status": "✅ completed", "deliverable": "`.scratch/demo-feature/issues/*.md`", "verdict": None, "fixLoopCount": 0, "updatedAt": None},
+            "4": {"status": "🟡 in-progress (1/2 resolved)", "deliverable": "Verified Commits on HEAD", "verdict": None, "fixLoopCount": 0, "updatedAt": None},
+            "5": {"status": "⬜ pending", "deliverable": "`.scratch/demo-feature/code-review.md`", "verdict": None, "fixLoopCount": 0, "updatedAt": None},
+            "6": {"status": "⬜ pending", "deliverable": "`.scratch/demo-feature/security-audit.md`", "verdict": None, "fixLoopCount": 0, "updatedAt": None},
+            "7": {"status": "⬜ pending", "deliverable": "Draft PR & Spec Reconciliation", "verdict": None, "fixLoopCount": 0, "updatedAt": None},
+            "8": {"status": "⬜ pending", "deliverable": "Automated Checks & Hooks", "verdict": None, "fixLoopCount": 0, "updatedAt": None},
+        },
+        "tickets": {
+            "01": {
+                "file": "01-core-store.md",
+                "title": "Core Store",
+                "blockers": [],
+                "seam": "scripts/agy_matt/state.py#load_state",
+                "status": "resolved",
+                "commitSha": "a480929a480929a480929a480929a480929a4809",
+                "claimedBy": "worker-1",
+                "claimedAt": "2026-11-26T12:01:00Z",
+                "resolvedAt": "2026-11-26T12:04:00Z",
+                "stage": "BUILDER_GREEN",
+            },
+        },
+        "reviewedCommits": ["a480929a480929a480929a480929a480929a4809"],
+    }
+
+
+def _as_object_dict(value: object) -> dict[str, object]:
+    assert isinstance(value, dict), f"Expected dict, got {type(value).__name__}"
+    return {str(k): v for k, v in value.items()}
+
+
+class TestFeatureStateStore(unittest.TestCase):
+    def test_state_01_save_state_v2_atomic_persistence(self) -> None:
+        """[STATE-01] save_state writes schemaVersion 2 JSON atomically with zero .tmp leftovers."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = Path(tmpdir) / ".scratch" / "demo-feature"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True)
+            (issues_dir / "01-core.md").write_text("# 01: Core\n**Status:** resolved\n**Blocked by:** None\n", encoding="utf-8")
+            (issues_dir / "02-api.md").write_text("# 02: API\n**Status:** ready-for-agent\n**Blocked by:** 01\n", encoding="utf-8")
+
+            state = FeatureState(
+                schemaVersion=2,
+                feature="demo-feature",
+                title="Demo Feature",
+                mission="Deliver Demo Feature end-to-end.",
+                branch="feat/demo-feature",
+                createdAt="2026-11-26T12:00:00Z",
+                updatedAt="2026-11-26T12:10:00Z",
+                activePhase="implementation",
+                phases=_default_phases(),
+                tickets={
+                    "01": TicketState(
+                        file="01-core.md",
+                        title="Core",
+                        blockers=[],
+                        seam="scripts/agy_matt/state.py#load_state",
+                        status="resolved",
+                        commitSha="deadbeef0123456789abcdef0123456789abcdef",
+                        resolvedAt="2026-11-26T12:05:00Z",
+                    ),
+                    "02": TicketState(
+                        file="02-api.md",
+                        title="API",
+                        blockers=["01"],
+                        seam="scripts/agy_matt/api.py#run",
+                        status="ready-for-agent",
+                    ),
+                },
+                reviewedCommits=["deadbeef0123456789abcdef0123456789abcdef"],
+            )
+
+            written_path = save_state(feat_dir, state)
+            self.assertEqual(written_path, feat_dir / "state.json")
+            self.assertTrue(written_path.is_file())
+
+            tmp_leftovers = [p.name for p in feat_dir.iterdir() if ".tmp" in p.name]
+            self.assertEqual(tmp_leftovers, [])
+
+            raw = json.loads(written_path.read_text(encoding="utf-8"))
+            self.assertEqual(raw["schemaVersion"], 2)
+            for key in (
+                "schemaVersion",
+                "feature",
+                "title",
+                "mission",
+                "branch",
+                "createdAt",
+                "updatedAt",
+                "activePhase",
+                "phases",
+                "tickets",
+                "reviewedCommits",
+            ):
+                self.assertIn(key, raw)
+
+            self.assertEqual(set(raw["phases"].keys()), {"1", "2", "3", "4", "5", "6", "7", "8"})
+            self.assertEqual(set(raw["tickets"].keys()), {"01", "02"})
+            self.assertIsInstance(raw["tickets"]["02"]["blockers"], list)
+            self.assertEqual(raw["tickets"]["02"]["blockers"], ["01"])
+
+            reloaded = load_state(feat_dir)
+            self.assertEqual(reloaded, state)
+
+    def test_state_02_lazy_migration_from_legacy_session_json(self) -> None:
+        """[STATE-02] load_state and migrate_legacy_session synthesize state.json v2 once without mutating session.json."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = Path(tmpdir) / ".scratch" / "legacy-feat"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True)
+
+            (issues_dir / "01-init.md").write_text(
+                textwrap.dedent("""\
+                    # 01: Init Module
+                    **Status:** resolved
+                    **Blocked by:** None
+                    **Seam:** scripts/agy_matt/state.py#load_state
+                    **Verified Commit:** A480929
+                """),
+                encoding="utf-8",
+            )
+            (issues_dir / "02-next.md").write_text(
+                textwrap.dedent("""\
+                    # 02: Next Module
+                    **Status:** ready-for-agent
+                    **Blocked by:** 01
+                    **Seam:** scripts/agy_matt/dag.py#validate_dag
+                """),
+                encoding="utf-8",
+            )
+
+            legacy_session = {
+                "feature": "legacy-feat",
+                "createdAt": "2026-11-26T10:00:00Z",
+                "activePhase": "code-review",
+                "fixLoopCount": 1,
+                "reviewedCommits": ["A480929", "deadbeef"],
+                "phaseOverrides": {
+                    "5": "🔄 fix-loop (attempt 1/2)",
+                    "security-audit": "⬜ pending",
+                },
+                "branch": "feat/legacy-feat",
+                "remediated": True,
+                "commitSha": "CAFEBABE",
+                "failingPhase": "5",
+                "auditBypassed": False,
+            }
+            session_path = feat_dir / "session.json"
+            original_session_bytes = (json.dumps(legacy_session, indent=2) + "\n").encode("utf-8")
+            session_path.write_bytes(original_session_bytes)
+
+            migrated = load_state(feat_dir)
+            state_path = feat_dir / "state.json"
+            self.assertTrue(state_path.is_file())
+            self.assertEqual(session_path.read_bytes(), original_session_bytes)
+
+            self.assertEqual(migrated.schemaVersion, 2)
+            self.assertEqual(migrated.feature, "legacy-feat")
+            self.assertEqual(migrated.createdAt, "2026-11-26T10:00:00Z")
+            self.assertEqual(migrated.branch, "feat/legacy-feat")
+            self.assertEqual(migrated.activePhase, "code-review")
+            self.assertEqual(migrated.phases["5"].status, "🔄 fix-loop (attempt 1/2)")
+            self.assertEqual(migrated.phases["5"].fixLoopCount, 1)
+            self.assertEqual(migrated.phases["6"].status, "⬜ pending")
+            self.assertIn("a480929", migrated.reviewedCommits)
+            self.assertIn("deadbeef", migrated.reviewedCommits)
+            self.assertIn("cafebabe", migrated.reviewedCommits)
+
+            self.assertEqual(set(migrated.tickets.keys()), {"01", "02"})
+            self.assertEqual(migrated.tickets["01"].status, "resolved")
+            self.assertEqual(migrated.tickets["01"].commitSha, "a480929")
+            self.assertEqual(migrated.tickets["02"].blockers, ["01"])
+            self.assertEqual(migrated.tickets["02"].seam, "scripts/agy_matt/dag.py#validate_dag")
+
+            # Mutate session.json to prove subsequent load_state() reads state.json directly
+            stale_session = dict(legacy_session)
+            stale_session["activePhase"] = "stale-phase-ignored"
+            session_path.write_text(json.dumps(stale_session), encoding="utf-8")
+
+            second_load = load_state(feat_dir)
+            self.assertEqual(second_load.activePhase, "code-review")
+
+        # Also verify explicit migrate_legacy_session() with featureSlug fallback
+        with tempfile.TemporaryDirectory() as tmpdir2:
+            feat_dir2 = Path(tmpdir2) / ".scratch" / "slug-fallback"
+            (feat_dir2 / "issues").mkdir(parents=True)
+            session_path2 = feat_dir2 / "session.json"
+            legacy_slug_session = {
+                "featureSlug": "slug-fallback",
+                "createdAt": "2026-11-26T11:00:00Z",
+                "activePhase": "implementation",
+                "fixLoopCount": 0,
+                "reviewedCommits": [],
+                "phaseOverrides": {"5": "✅ completed"},
+                "auditBypassed": True,
+            }
+            orig_bytes2 = json.dumps(legacy_slug_session).encode("utf-8")
+            session_path2.write_bytes(orig_bytes2)
+
+            migrated2 = migrate_legacy_session(feat_dir2)
+            self.assertEqual(migrated2.feature, "slug-fallback")
+            self.assertEqual(migrated2.phases["5"].status, "✅ completed")
+            self.assertIn("bypassed", migrated2.phases["6"].status.lower())
+            self.assertEqual(session_path2.read_bytes(), orig_bytes2)
+            self.assertTrue((feat_dir2 / "state.json").is_file())
+
+    def test_err_state_01_boundary_validation_rejects_corrupt_state(self) -> None:
+        """[ERR-STATE-01] load_state rejects invalid JSON, schemaVersion, phases, tickets, fixLoopCount, blockers, and commitSha without mutating file."""
+        cases: list[tuple[str, str, str]] = []
+
+        # 1. Truncated JSON
+        cases.append(("truncated_json", '{"schemaVersion": 2, "feature": ', "state.json"))
+
+        # 2. Unsupported schemaVersion (99, "2", bool)
+        for bad_ver in (99, "2", True):
+            payload = _valid_state_payload()
+            payload["schemaVersion"] = bad_ver
+            cases.append((f"bad_schemaVersion_{bad_ver!r}", json.dumps(payload), "schemaVersion"))
+
+        # 3. Non-mapping phases / tickets
+        payload_bad_phases = _valid_state_payload()
+        payload_bad_phases["phases"] = ["1", "2"]
+        cases.append(("non_mapping_phases", json.dumps(payload_bad_phases), "phases"))
+
+        payload_bad_tickets = _valid_state_payload()
+        payload_bad_tickets["tickets"] = ["01"]
+        cases.append(("non_mapping_tickets", json.dumps(payload_bad_tickets), "tickets"))
+
+        # 4. Phase key outside "1".."8" and missing phase key
+        payload_extra_phase = _valid_state_payload()
+        phases_extra = _as_object_dict(payload_extra_phase["phases"])
+        phases_extra["9"] = {"status": "⬜ pending", "deliverable": "extra", "verdict": None, "fixLoopCount": 0, "updatedAt": None}
+        payload_extra_phase["phases"] = phases_extra
+        cases.append(("phase_key_outside_1_8", json.dumps(payload_extra_phase), "phases"))
+
+        payload_missing_phase = _valid_state_payload()
+        phases_missing = _as_object_dict(payload_missing_phase["phases"])
+        del phases_missing["8"]
+        payload_missing_phase["phases"] = phases_missing
+        cases.append(("missing_phase_8", json.dumps(payload_missing_phase), "phases"))
+
+        # 5. Negative fixLoopCount and bool fixLoopCount
+        for bad_loop_name, bad_loop_val in (("negative", -1), ("bool", True)):
+            payload_bad_loop = _valid_state_payload()
+            phases_bad_loop = _as_object_dict(payload_bad_loop["phases"])
+            p5 = _as_object_dict(phases_bad_loop["5"])
+            p5["fixLoopCount"] = bad_loop_val
+            phases_bad_loop["5"] = p5
+            payload_bad_loop["phases"] = phases_bad_loop
+            cases.append((f"{bad_loop_name}_fixLoopCount", json.dumps(payload_bad_loop), "fixLoopCount"))
+
+        # 6. Non-list blockers and non-string items in blockers
+        payload_bad_blockers = _valid_state_payload()
+        t_dict = _as_object_dict(payload_bad_blockers["tickets"])
+        t01 = _as_object_dict(t_dict["01"])
+        t01["blockers"] = "00"
+        t_dict["01"] = t01
+        payload_bad_blockers["tickets"] = t_dict
+        cases.append(("non_list_blockers", json.dumps(payload_bad_blockers), "blockers"))
+
+        payload_bad_blocker_item = _valid_state_payload()
+        t_dict_bi = _as_object_dict(payload_bad_blocker_item["tickets"])
+        t01_bi = _as_object_dict(t_dict_bi["01"])
+        t01_bi["blockers"] = [1]
+        t_dict_bi["01"] = t01_bi
+        payload_bad_blocker_item["tickets"] = t_dict_bi
+        cases.append(("non_str_blocker_item", json.dumps(payload_bad_blocker_item), "blockers"))
+
+        # 7. Malformed non-hex / bool / newline commitSha
+        for sha_case, bad_sha in (
+            ("injection", "abc; rm -rf /"),
+            ("bool", True),
+            ("newline", "deadbeef\n"),
+            ("too_short", "abc"),
+        ):
+            payload_bad_sha = _valid_state_payload()
+            t_dict2 = _as_object_dict(payload_bad_sha["tickets"])
+            t01_2 = _as_object_dict(t_dict2["01"])
+            t01_2["commitSha"] = bad_sha
+            t_dict2["01"] = t01_2
+            payload_bad_sha["tickets"] = t_dict2
+            cases.append((f"malformed_commitSha_{sha_case}", json.dumps(payload_bad_sha), "commitSha"))
+
+        # 8. Malformed reviewedCommits entry
+        for rev_case, bad_rev in (
+            ("injection", ["abc; rm -rf /"]),
+            ("whitespace", ["  a480929  "]),
+            ("non_list", "a480929"),
+        ):
+            payload_bad_rev = _valid_state_payload()
+            payload_bad_rev["reviewedCommits"] = bad_rev
+            cases.append((f"malformed_reviewedCommits_{rev_case}", json.dumps(payload_bad_rev), "reviewedCommits"))
+
+        # 9. Non-object top-level JSON and schemaVersion None
+        for root_case, root_text in (("array", "[]"), ("null", "null"), ("string", '"hello"')):
+            cases.append((f"non_object_root_{root_case}", root_text, "root"))
+
+        payload_none_ver = _valid_state_payload()
+        payload_none_ver["schemaVersion"] = None
+        cases.append(("none_schemaVersion", json.dumps(payload_none_ver), "schemaVersion"))
+
+        # 10. Missing required top-level fields
+        for missing_key in ("title", "mission", "branch", "reviewedCommits", "feature"):
+            payload_missing = _valid_state_payload()
+            del payload_missing[missing_key]
+            cases.append((f"missing_top_level_{missing_key}", json.dumps(payload_missing), missing_key))
+
+        # 11. Invalid ticket IDs (non-2-digit and mismatched with file prefix)
+        for bad_tid in ("1", "001", "bad-id"):
+            payload_bad_tid = _valid_state_payload()
+            t_orig = _as_object_dict(payload_bad_tid["tickets"])
+            t_entry = _as_object_dict(t_orig["01"])
+            payload_bad_tid["tickets"] = {bad_tid: t_entry}
+            cases.append((f"invalid_ticket_id_{bad_tid}", json.dumps(payload_bad_tid), "tickets"))
+
+        payload_mismatch = _valid_state_payload()
+        t_mm = _as_object_dict(payload_mismatch["tickets"])
+        t01_mm = _as_object_dict(t_mm["01"])
+        t01_mm["file"] = "02-mismatched.md"
+        t_mm["01"] = t01_mm
+        payload_mismatch["tickets"] = t_mm
+        cases.append(("mismatched_ticket_file_id", json.dumps(payload_mismatch), "tickets.01.file"))
+
+        for case_name, raw_text, expected_field in cases:
+            with self.subTest(case=case_name):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    feat_dir = Path(tmpdir) / ".scratch" / "corrupt-feat"
+                    feat_dir.mkdir(parents=True)
+                    state_path = feat_dir / "state.json"
+                    raw_bytes = raw_text.encode("utf-8")
+                    state_path.write_bytes(raw_bytes)
+
+                    with self.assertRaises(StateValidationError) as ctx:
+                        load_state(feat_dir)
+
+                    err_msg = str(ctx.exception)
+                    self.assertIn(str(state_path), err_msg)
+                    self.assertIn(expected_field, err_msg)
+                    self.assertEqual(state_path.read_bytes(), raw_bytes)
+
+        # 12. Non-UTF8 bytes in state.json must raise StateValidationError without mutating file
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = Path(tmpdir) / ".scratch" / "nonutf8-feat"
+            feat_dir.mkdir(parents=True)
+            state_path = feat_dir / "state.json"
+            bad_bytes = b"\xff\xfe\x00\x80"
+            state_path.write_bytes(bad_bytes)
+
+            with self.assertRaises(StateValidationError) as ctx:
+                load_state(feat_dir)
+            self.assertIn(str(state_path), str(ctx.exception))
+            self.assertEqual(state_path.read_bytes(), bad_bytes)
+
+    def test_err_state_02_save_state_readonly_dir_preserves_existing_state(self) -> None:
+        """[ERR-STATE-02] save_state raises StatePersistenceError on read-only dir without partial .tmp or clobbering."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = Path(tmpdir) / ".scratch" / "ro-feat"
+            feat_dir.mkdir(parents=True)
+
+            initial_state = FeatureState(
+                schemaVersion=2,
+                feature="ro-feat",
+                title="Readonly Feature",
+                mission="Preserve existing state on write error.",
+                branch="feat/ro",
+                createdAt="2026-11-26T12:00:00Z",
+                updatedAt="2026-11-26T12:00:00Z",
+                activePhase="implementation",
+                phases=_default_phases(),
+                tickets={},
+                reviewedCommits=[],
+            )
+            state_path = save_state(feat_dir, initial_state)
+            original_bytes = state_path.read_bytes()
+
+            updated_state = FeatureState(
+                schemaVersion=2,
+                feature="ro-feat",
+                title="Updated Title",
+                mission="Should not overwrite.",
+                branch="feat/ro",
+                createdAt="2026-11-26T12:00:00Z",
+                updatedAt="2026-11-26T12:30:00Z",
+                activePhase="code-review",
+                phases=_default_phases(),
+                tickets={},
+                reviewedCommits=["a480929"],
+            )
+
+            if os.geteuid() != 0:
+                os.chmod(feat_dir, 0o555)
+                try:
+                    with self.assertRaises(StatePersistenceError) as ctx:
+                        save_state(feat_dir, updated_state)
+                    self.assertIsInstance(ctx.exception, OSError)
+                finally:
+                    os.chmod(feat_dir, 0o755)
+
+            tmp_leftovers = [p.name for p in feat_dir.iterdir() if ".tmp" in p.name]
+            self.assertEqual(tmp_leftovers, [])
+            self.assertEqual(state_path.read_bytes(), original_bytes)
+
+            with patch("scripts.agy_matt.state.os.replace", side_effect=OSError("simulated replace failure")):
+                with self.assertRaises(StatePersistenceError):
+                    save_state(feat_dir, updated_state)
+
+            tmp_leftovers_after = [p.name for p in feat_dir.iterdir() if ".tmp" in p.name]
+            self.assertEqual(tmp_leftovers_after, [])
+            self.assertEqual(state_path.read_bytes(), original_bytes)
+
+    def test_edge_state_03_existing_state_json_strictly_precedes_stale_session_json(self) -> None:
+        """[EDGE-STATE-03] Coexisting state.json takes strict precedence over stale session.json without merging or mutation."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = Path(tmpdir) / ".scratch" / "coexist-feat"
+            feat_dir.mkdir(parents=True)
+
+            phases = _default_phases()
+            phases["5"] = PhaseState(
+                status="✅ completed",
+                deliverable="`.scratch/coexist-feat/code-review.md`",
+                verdict="PASS",
+                fixLoopCount=0,
+                updatedAt="2026-11-26T13:00:00Z",
+            )
+            authoritative = FeatureState(
+                schemaVersion=2,
+                feature="coexist-feat",
+                title="Coexist Feature",
+                mission="State JSON wins.",
+                branch="feat/coexist",
+                createdAt="2026-11-26T12:00:00Z",
+                updatedAt="2026-11-26T13:00:00Z",
+                activePhase="code-review",
+                phases=phases,
+                tickets={},
+                reviewedCommits=["a480929"],
+            )
+            state_path = save_state(feat_dir, authoritative)
+            state_bytes = state_path.read_bytes()
+
+            stale_session = {
+                "feature": "coexist-feat",
+                "createdAt": "2026-11-26T12:00:00Z",
+                "activePhase": "implementation",
+                "fixLoopCount": 9,
+                "reviewedCommits": ["deadbeef"],
+                "phaseOverrides": {"5": "⬜ pending"},
+            }
+            session_path = feat_dir / "session.json"
+            session_bytes = (json.dumps(stale_session, indent=2) + "\n").encode("utf-8")
+            session_path.write_bytes(session_bytes)
+
+            loaded = load_state(feat_dir)
+            self.assertEqual(loaded.activePhase, "code-review")
+            self.assertEqual(loaded.phases["5"].status, "✅ completed")
+            self.assertEqual(loaded.reviewedCommits, ["a480929"])
+            self.assertEqual(state_path.read_bytes(), state_bytes)
+            self.assertEqual(session_path.read_bytes(), session_bytes)
+            self.assertIsNotNone(StateConflictError)
+
+            self.assertEqual(short_commit_sha(None), "-")
+            self.assertEqual(short_commit_sha(""), "-")
+            self.assertEqual(short_commit_sha("A480929a480929a480929a480929a480929a4809"), "a480929")
+            self.assertEqual(normalize_commit_sha("CAFEBABE", repo_dir=feat_dir), "cafebabe")
+            with self.assertRaises(StateValidationError):
+                normalize_commit_sha("abc; rm -rf /", repo_dir=feat_dir)
+            with self.assertRaises(StateValidationError):
+                normalize_commit_sha("--help", repo_dir=feat_dir)
+
+            # Direct migrate_legacy_session() must also respect existing state.json idempotently
+            remigrated = migrate_legacy_session(feat_dir)
+            self.assertEqual(remigrated.activePhase, "code-review")
+            self.assertEqual(state_path.read_bytes(), state_bytes)
+            self.assertEqual(session_path.read_bytes(), session_bytes)
+
+    def test_state_02_edge_corrupt_session_and_fenced_ticket_metadata(self) -> None:
+        """[STATE-02] Corrupt session.json raises StateValidationError and fenced ticket examples do not overwrite frontmatter."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = Path(tmpdir) / ".scratch" / "edge-legacy"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True)
+
+            (issues_dir / "01-fenced.md").write_text(
+                textwrap.dedent("""\
+                    # 01: Fenced Metadata Guard
+                    **Status:** ready-for-agent
+                    **Blocked by:** None
+                    **Seam:** scripts/agy_matt/state.py#load_state
+                    **Verified Commit:** `A480929`
+
+                    ```markdown
+                    **Status:** resolved
+                    **Blocked by:** 99
+                    ```
+                """),
+                encoding="utf-8",
+            )
+
+            session_path = feat_dir / "session.json"
+            session_path.write_text("{corrupt", encoding="utf-8")
+            with self.assertRaises(StateValidationError) as ctx:
+                load_state(feat_dir)
+            self.assertIn(str(session_path), str(ctx.exception))
+
+            session_path.write_text(
+                json.dumps({
+                    "feature": "edge-legacy",
+                    "activePhase": "code-review",
+                    "fixLoopCount": 1,
+                    "remediated": True,
+                }),
+                encoding="utf-8",
+            )
+            migrated = load_state(feat_dir)
+            self.assertEqual(migrated.tickets["01"].status, "ready-for-agent")
+            self.assertEqual(migrated.tickets["01"].blockers, [])
+            self.assertEqual(migrated.tickets["01"].commitSha, "a480929")
+            self.assertEqual(migrated.phases["5"].status, "✅ completed")
+            self.assertEqual(migrated.phases["5"].verdict, "PASS")
+
+    def _init_git_repo(self, repo_dir: Path) -> tuple[str, str, str]:
+        """Initialize an isolated temp Git repo and return (commit_sha, tree_sha, blob_sha)."""
+        subprocess.run(["git", "init"], cwd=str(repo_dir), check=True, capture_output=True, text=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(repo_dir), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo_dir), check=True, capture_output=True)
+        sample_file = repo_dir / "hello.txt"
+        sample_file.write_text("hello agy-matt\n", encoding="utf-8")
+        subprocess.run(["git", "add", "hello.txt"], cwd=str(repo_dir), check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "feat: initial commit"], cwd=str(repo_dir), check=True, capture_output=True)
+        commit_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=str(repo_dir), text=True).strip()
+        tree_sha = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=str(repo_dir), text=True).strip()
+        blob_sha = subprocess.check_output(["git", "rev-parse", "HEAD:hello.txt"], cwd=str(repo_dir), text=True).strip()
+        return commit_sha, tree_sha, blob_sha
+
+    def test_state_03_git_commit_sha_normalization_and_short_projection(self) -> None:
+        """[STATE-03] normalize_commit_sha resolves 7-char, 40-char, and HEAD to canonical 40-char SHA; short_commit_sha projects 7-char."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = Path(tmpdir)
+            full_sha, _, _ = self._init_git_repo(repo_dir)
+            short_sha = full_sha[:7]
+
+            self.assertEqual(len(full_sha), 40)
+            self.assertEqual(normalize_commit_sha(short_sha, repo_dir=repo_dir), full_sha)
+            self.assertEqual(normalize_commit_sha(short_sha.upper(), repo_root=repo_dir), full_sha)
+            self.assertEqual(normalize_commit_sha(full_sha.upper(), cwd=repo_dir), full_sha)
+            self.assertEqual(normalize_commit_sha("HEAD", repo_dir=repo_dir), full_sha)
+
+            self.assertEqual(short_commit_sha(full_sha), short_sha)
+            self.assertEqual(short_commit_sha(full_sha.upper()), short_sha)
+            self.assertEqual(short_commit_sha(short_sha.upper()), short_sha)
+            self.assertEqual(short_commit_sha(None), "-")
+            self.assertEqual(short_commit_sha(""), "-")
+
+            # Verify resolve_ticket persists canonical 40-char SHA in state.json
+            feat_dir = repo_dir / ".scratch" / "sha-feature"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True)
+            (issues_dir / "01-sha.md").write_text(
+                "# 01: SHA Normalization\n**Status:** in-progress\n**Blocked by:** None\n",
+                encoding="utf-8",
+            )
+            state = FeatureState(
+                schemaVersion=2,
+                feature="sha-feature",
+                title="SHA Feature",
+                mission="Verify canonical SHA persistence.",
+                branch="feat/sha-feature",
+                createdAt="2026-11-26T12:00:00Z",
+                updatedAt="2026-11-26T12:00:00Z",
+                activePhase="implementation",
+                phases=_default_phases(),
+                tickets={
+                    "01": TicketState(
+                        file="01-sha.md",
+                        title="SHA Normalization",
+                        blockers=[],
+                        seam="scripts/agy_matt/state.py#normalize_commit_sha",
+                        status="in-progress",
+                        claimedBy="worker-1",
+                        claimedAt="2026-11-26T12:01:00Z",
+                    ),
+                },
+                reviewedCommits=[],
+            )
+            save_state(feat_dir, state)
+
+            resolved_state = resolve_ticket(feat_dir, "01", short_sha)
+            self.assertEqual(resolved_state.tickets["01"].status, "resolved")
+            self.assertEqual(resolved_state.tickets["01"].commitSha, full_sha)
+            self.assertIsNotNone(resolved_state.tickets["01"].resolvedAt)
+            self.assertEqual(resolved_state.reviewedCommits, [full_sha])
+            self.assertEqual(short_commit_sha(resolved_state.tickets["01"].commitSha), short_sha)
+
+            reloaded = load_state(feat_dir)
+            self.assertEqual(reloaded.tickets["01"].commitSha, full_sha)
+            ticket_text = (issues_dir / "01-sha.md").read_text(encoding="utf-8")
+            self.assertIn("**Status:** resolved", ticket_text)
+
+    def test_edge_state_02_non_git_fallback_and_non_commit_rejection(self) -> None:
+        """[EDGE-STATE-02] Non-Git hex SHA normalizes cleanly without crash; Git non-hex, short/ambiguous, and tree/blob SHAs raise StateValidationError."""
+        with tempfile.TemporaryDirectory() as non_git_tmp:
+            non_git_dir = Path(non_git_tmp)
+            self.assertEqual(normalize_commit_sha("A1B2C3D", repo_dir=non_git_dir), "a1b2c3d")
+            self.assertEqual(
+                normalize_commit_sha("DEADBEEF0123456789ABCDEF0123456789ABCDEF", repo_dir=non_git_dir),
+                "deadbeef0123456789abcdef0123456789abcdef",
+            )
+            with self.assertRaises(StateValidationError):
+                normalize_commit_sha("not-a-sha!", repo_dir=non_git_dir)
+            with self.assertRaises(StateValidationError):
+                normalize_commit_sha("abc", repo_dir=non_git_dir)
+
+        with tempfile.TemporaryDirectory() as git_tmp:
+            repo_dir = Path(git_tmp)
+            _, tree_sha, blob_sha = self._init_git_repo(repo_dir)
+
+            for invalid_ref in ("not-a-sha!", "abc", tree_sha, blob_sha, tree_sha[:7], blob_sha[:7]):
+                with self.subTest(invalid_ref=invalid_ref):
+                    with self.assertRaises(StateValidationError):
+                        normalize_commit_sha(invalid_ref, repo_dir=repo_dir)
+
+    def test_edge_state_01_concurrent_claim_conflict_and_idempotent_resolve(self) -> None:
+        """[EDGE-STATE-01] Re-resolving with short SHA is idempotent; claiming in-progress or resolved raises StateConflictError without disk mutation."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = Path(tmpdir)
+            full_sha, _, _ = self._init_git_repo(repo_dir)
+            short_sha = full_sha[:7]
+
+            feat_dir = repo_dir / ".scratch" / "concurrency-feat"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True)
+
+            t01_path = issues_dir / "01-done.md"
+            t02_path = issues_dir / "02-wip.md"
+            t03_path = issues_dir / "03-open.md"
+            t01_path.write_text("# 01: Done\n**Status:** resolved\n**Blocked by:** None\n", encoding="utf-8")
+            t02_path.write_text("# 02: WIP\n**Status:** in-progress\n**Blocked by:** 01\n", encoding="utf-8")
+            t03_path.write_text("# 03: Open\n**Status:** ready-for-agent\n**Blocked by:** 01\n", encoding="utf-8")
+
+            original_resolved_at = "2026-11-26T12:04:00Z"
+            initial = FeatureState(
+                schemaVersion=2,
+                feature="concurrency-feat",
+                title="Concurrency Feature",
+                mission="Verify concurrency guards and idempotency.",
+                branch="feat/concurrency-feat",
+                createdAt="2026-11-26T12:00:00Z",
+                updatedAt="2026-11-26T12:05:00Z",
+                activePhase="implementation",
+                phases=_default_phases(),
+                tickets={
+                    "01": TicketState(
+                        file="01-done.md",
+                        title="Done",
+                        blockers=[],
+                        seam="scripts/agy_matt/state.py#resolve_ticket",
+                        status="resolved",
+                        commitSha=full_sha,
+                        claimedBy="worker-1",
+                        claimedAt="2026-11-26T12:01:00Z",
+                        resolvedAt=original_resolved_at,
+                        stage="BUILDER_GREEN",
+                    ),
+                    "02": TicketState(
+                        file="02-wip.md",
+                        title="WIP",
+                        blockers=["01"],
+                        seam="scripts/agy_matt/state.py#claim_ticket",
+                        status="in-progress",
+                        claimedBy="worker-2",
+                        claimedAt="2026-11-26T12:05:00Z",
+                    ),
+                    "03": TicketState(
+                        file="03-open.md",
+                        title="Open",
+                        blockers=["01"],
+                        seam="scripts/agy_matt/state.py#unclaim_ticket",
+                        status="ready-for-agent",
+                    ),
+                },
+                reviewedCommits=[full_sha],
+            )
+            state_path = save_state(feat_dir, initial)
+
+            # 1. Re-resolving Ticket 01 using 7-char prefix succeeds idempotently
+            re_resolved = resolve_ticket(feat_dir, "01", short_sha)
+            self.assertEqual(re_resolved.tickets["01"].status, "resolved")
+            self.assertEqual(re_resolved.tickets["01"].commitSha, full_sha)
+            self.assertEqual(re_resolved.tickets["01"].resolvedAt, original_resolved_at)
+            self.assertEqual(re_resolved.reviewedCommits, [full_sha])
+
+            state_bytes_before_conflict = state_path.read_bytes()
+            t01_bytes_before = t01_path.read_bytes()
+            t02_bytes_before = t02_path.read_bytes()
+
+            # 2. Claiming in-progress Ticket 02 or resolved Ticket 01 raises StateConflictError without mutating disk
+            with self.assertRaises(StateConflictError):
+                claim_ticket(feat_dir, "02", claimed_by="worker-3")
+            with self.assertRaises(StateConflictError):
+                claim_ticket(feat_dir, "01", claimed_by="worker-3")
+
+            self.assertEqual(state_path.read_bytes(), state_bytes_before_conflict)
+            self.assertEqual(t01_path.read_bytes(), t01_bytes_before)
+            self.assertEqual(t02_path.read_bytes(), t02_bytes_before)
+
+            # 3. Claiming open Ticket 03 succeeds, and unclaiming resets cleanly; unclaiming resolved raises StateConflictError
+            claimed_03 = claim_ticket(feat_dir, "03", claimed_by="worker-4")
+            self.assertEqual(claimed_03.tickets["03"].status, "in-progress")
+            self.assertEqual(claimed_03.tickets["03"].claimedBy, "worker-4")
+            self.assertIsNotNone(claimed_03.tickets["03"].claimedAt)
+            self.assertIn("**Status:** in-progress", t03_path.read_text(encoding="utf-8"))
+
+            unclaimed_03 = unclaim_ticket(feat_dir, "03")
+            self.assertEqual(unclaimed_03.tickets["03"].status, "ready-for-agent")
+            self.assertIsNone(unclaimed_03.tickets["03"].claimedBy)
+            self.assertIsNone(unclaimed_03.tickets["03"].claimedAt)
+            self.assertIn("**Status:** ready-for-agent", t03_path.read_text(encoding="utf-8"))
+
+            with self.assertRaises(StateConflictError):
+                unclaim_ticket(feat_dir, "01")
+
+            # 4. Resolving Ticket 01 with a conflicting different commit SHA raises StateConflictError
+            subprocess.run(["git", "commit", "--allow-empty", "-m", "feat: second commit"], cwd=str(repo_dir), check=True, capture_output=True)
+            second_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=str(repo_dir), text=True).strip()
+            self.assertNotEqual(second_sha, full_sha)
+            with self.assertRaises(StateConflictError):
+                resolve_ticket(feat_dir, "01", second_sha)
+            self.assertEqual(load_state(feat_dir).tickets["01"].commitSha, full_sha)
+
+            # 5. Resolving Ticket 03 using HEAD resolves to second_sha (40-char)
+            resolved_03 = resolve_ticket(feat_dir, "03", "HEAD")
+            self.assertEqual(resolved_03.tickets["03"].commitSha, second_sha)
+            self.assertIn(second_sha, resolved_03.reviewedCommits)
+
+    def test_fenced_code_block_status_not_misclassified(self) -> None:
+        """[ANCHOR-RULE-01] Plain Status: inside a fenced code block must not misclassify a ticket without **Status:**."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = Path(tmpdir) / ".scratch" / "fence-feat"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True)
+            (issues_dir / "01-fenced.md").write_text(
+                textwrap.dedent(
+                    """\
+                    # 01: Fenced Example
+                    **Blocked by:** None
+
+                    Example snippet:
+                    ```markdown
+                    Status: resolved
+                    ```
+                    """
+                ),
+                encoding="utf-8",
+            )
+            (feat_dir / "session.json").write_text(
+                json.dumps({"feature": "fence-feat", "activePhase": "implementation"}),
+                encoding="utf-8",
+            )
+            migrated = migrate_legacy_session(feat_dir)
+            self.assertEqual(migrated.tickets["01"].status, "ready-for-agent")
+
+    def test_sec01_ticket_file_traversal_and_absolute_paths_rejected(self) -> None:
+        """[SEC-01] Path traversal, separators, NUL bytes, and absolute paths in TicketState.file raise PathConfinementError."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            outside_target = root / "01-outside.md"
+            outside_target.write_text("# 01: Secret\n**Status:** untouched\n", encoding="utf-8")
+            original_outside = outside_target.read_text(encoding="utf-8")
+
+            feat_dir = root / "workspace" / ".scratch" / "sec01-feat"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True)
+
+            bad_files = [
+                "../01-outside.md",
+                "../../../01-outside.md",
+                str(outside_target),
+                "/etc/passwd",
+                "sub/01-nested.md",
+                r"sub\01-nested.md",
+                "01-evil\x00.md",
+                ".",
+                "..",
+                "01-a..b.md",
+            ]
+            for bad_file in bad_files:
+                with self.subTest(bad_file=bad_file):
+                    payload = _valid_state_payload()
+                    payload["tickets"] = {
+                        "01": {
+                            "file": bad_file,
+                            "title": "Malicious",
+                            "blockers": [],
+                            "seam": "",
+                            "status": "ready-for-agent",
+                            "commitSha": None,
+                            "claimedBy": None,
+                            "claimedAt": None,
+                            "resolvedAt": None,
+                        }
+                    }
+                    (feat_dir / "state.json").write_text(json.dumps(payload), encoding="utf-8")
+                    with self.assertRaises(PathConfinementError):
+                        load_state(feat_dir)
+                    with self.assertRaises(PathConfinementError):
+                        claim_ticket(feat_dir, "01", claimed_by="attacker")
+                    with self.assertRaises(PathConfinementError):
+                        resolve_ticket(feat_dir, "01", "a1b2c3d")
+
+                    bad_state = FeatureState(
+                        schemaVersion=2,
+                        feature="sec01-feat",
+                        title="Sec01",
+                        mission="Test",
+                        branch="feat/sec01",
+                        createdAt="2026-11-26T12:00:00Z",
+                        updatedAt="2026-11-26T12:00:00Z",
+                        activePhase="implementation",
+                        phases=_default_phases(),
+                        tickets={"01": TicketState(file=bad_file, title="Malicious")},
+                        reviewedCommits=[],
+                    )
+                    with self.assertRaises(PathConfinementError):
+                        save_state(feat_dir, bad_state)
+
+            self.assertEqual(outside_target.read_text(encoding="utf-8"), original_outside)
+
+    def test_sec01_symlinked_issues_dir_and_ticket_files_rejected(self) -> None:
+        """[SEC-01] Symlinked issues/ directory and symlinked ticket files raise PathConfinementError without mutating targets or state.json."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            outside_dir = root / "outside-dir"
+            outside_dir.mkdir()
+            outside_ticket = outside_dir / "01-secret.md"
+            outside_ticket.write_text("# 01: Secret External\n**Status:** untouched\n", encoding="utf-8")
+            original_outside = outside_ticket.read_text(encoding="utf-8")
+
+            # Case 1: Symlinked ticket file inside real issues/ directory
+            feat_file_link = root / "ws1" / ".scratch" / "feat-file-link"
+            issues_1 = feat_file_link / "issues"
+            issues_1.mkdir(parents=True)
+            (issues_1 / "01-secret.md").symlink_to(outside_ticket)
+
+            state_1 = FeatureState(
+                schemaVersion=2,
+                feature="feat-file-link",
+                title="File Symlink",
+                mission="Test",
+                branch="feat/file-link",
+                createdAt="2026-11-26T12:00:00Z",
+                updatedAt="2026-11-26T12:00:00Z",
+                activePhase="implementation",
+                phases=_default_phases(),
+                tickets={"01": TicketState(file="01-secret.md", title="Secret", status="ready-for-agent")},
+                reviewedCommits=[],
+            )
+            state_1_path = save_state(feat_file_link, state_1)
+            state_1_bytes = state_1_path.read_bytes()
+
+            with self.assertRaises(PathConfinementError):
+                claim_ticket(feat_file_link, "01", claimed_by="worker")
+            self.assertEqual(state_1_path.read_bytes(), state_1_bytes)
+            self.assertEqual(outside_ticket.read_text(encoding="utf-8"), original_outside)
+
+            with self.assertRaises(PathConfinementError):
+                resolve_ticket(feat_file_link, "01", "a1b2c3d")
+            self.assertEqual(state_1_path.read_bytes(), state_1_bytes)
+            self.assertEqual(outside_ticket.read_text(encoding="utf-8"), original_outside)
+
+            # Unclaiming an in-progress ticket backed by a symlinked ticket file must also raise PathConfinementError
+            state_1_ip = FeatureState(
+                schemaVersion=2,
+                feature="feat-file-link",
+                title="File Symlink",
+                mission="Test",
+                branch="feat/file-link",
+                createdAt="2026-11-26T12:00:00Z",
+                updatedAt="2026-11-26T12:00:00Z",
+                activePhase="implementation",
+                phases=_default_phases(),
+                tickets={
+                    "01": TicketState(
+                        file="01-secret.md",
+                        title="Secret",
+                        status="in-progress",
+                        claimedBy="worker",
+                    )
+                },
+                reviewedCommits=[],
+            )
+            state_1_ip_path = save_state(feat_file_link, state_1_ip)
+            state_1_ip_bytes = state_1_ip_path.read_bytes()
+            with self.assertRaises(PathConfinementError):
+                unclaim_ticket(feat_file_link, "01")
+            self.assertEqual(state_1_ip_path.read_bytes(), state_1_ip_bytes)
+            self.assertEqual(outside_ticket.read_text(encoding="utf-8"), original_outside)
+
+            # Migration scan must also reject symlinked ticket file
+            feat_mig_file = root / "ws1-mig" / ".scratch" / "feat-mig-file"
+            (feat_mig_file / "issues").mkdir(parents=True)
+            (feat_mig_file / "issues" / "01-secret.md").symlink_to(outside_ticket)
+            (feat_mig_file / "session.json").write_text(
+                json.dumps({"feature": "feat-mig-file", "activePhase": "implementation"}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(PathConfinementError):
+                migrate_legacy_session(feat_mig_file)
+
+            # Case 2: Symlinked issues/ directory pointing outside feature_dir
+            feat_dir_link = root / "ws2" / ".scratch" / "feat-dir-link"
+            feat_dir_link.mkdir(parents=True)
+            (feat_dir_link / "issues").symlink_to(outside_dir)
+
+            state_2 = FeatureState(
+                schemaVersion=2,
+                feature="feat-dir-link",
+                title="Dir Symlink",
+                mission="Test",
+                branch="feat/dir-link",
+                createdAt="2026-11-26T12:00:00Z",
+                updatedAt="2026-11-26T12:00:00Z",
+                activePhase="implementation",
+                phases=_default_phases(),
+                tickets={"01": TicketState(file="01-secret.md", title="Secret", status="ready-for-agent")},
+                reviewedCommits=[],
+            )
+            state_2_path = save_state(feat_dir_link, state_2)
+            state_2_bytes = state_2_path.read_bytes()
+
+            with self.assertRaises(PathConfinementError):
+                claim_ticket(feat_dir_link, "01", claimed_by="worker")
+            self.assertEqual(state_2_path.read_bytes(), state_2_bytes)
+            self.assertEqual(outside_ticket.read_text(encoding="utf-8"), original_outside)
+
+            feat_mig_dir = root / "ws2-mig" / ".scratch" / "feat-mig-dir"
+            feat_mig_dir.mkdir(parents=True)
+            (feat_mig_dir / "issues").symlink_to(outside_dir)
+            (feat_mig_dir / "session.json").write_text(
+                json.dumps({"feature": "feat-mig-dir", "activePhase": "implementation"}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(PathConfinementError):
+                migrate_legacy_session(feat_mig_dir)
+
+
+if __name__ == "__main__":
+    unittest.main()

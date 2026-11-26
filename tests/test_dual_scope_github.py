@@ -68,7 +68,7 @@ class TestDualScopeGitHubCompatibility(unittest.TestCase):
         )
 
         # Overlay any working tree modifications from REPO_ROOT into clone
-        for rel_dir in ["scripts", "rules", "skills", "agents", "schemas", "templates"]:
+        for rel_dir in ["scripts", "rules", "skills", "agents", "schemas", "templates", "tests"]:
             src_path = REPO_ROOT / rel_dir
             if src_path.is_dir():
                 dst_path = target_dir / rel_dir

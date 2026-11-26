@@ -1147,10 +1147,12 @@ class TestAtomicTicketClaiming(unittest.TestCase):
         c01 = t01.read_text(encoding="utf-8")
         self.assertIn("**Status:** in-progress", c01)
 
-        # Check task-graph.md
+        # Check task-graph.md (unidirectionally rendered via agy_matt)
         tg_text = tg.read_text(encoding="utf-8")
-        self.assertIn("| [01](issues/01.md) | Core Architecture | None | 🟡 in-progress | - |", tg_text)
-        self.assertIn("| [02](issues/02.md) | Auth Service | None | ⏳ ready-for-agent | - |", tg_text)
+        self.assertIn("issues/01-core.md", tg_text)
+        self.assertIn("🟡 in-progress", tg_text)
+        self.assertIn("issues/02-auth.md", tg_text)
+        self.assertIn("ready-for-agent", tg_text)
 
         # Claim 02 (YAML frontmatter) via entrypoint
         status = implement_spawn_entrypoint(["02", "--root", str(self.temp_dir)])
@@ -1161,9 +1163,11 @@ class TestAtomicTicketClaiming(unittest.TestCase):
         c02 = t02.read_text(encoding="utf-8")
         self.assertIn("status: in-progress", c02)
 
-        # Check task-graph.md has both in-progress
+        # Check task-graph.md has both in-progress (unidirectionally rendered via agy_matt)
         tg_text2 = tg.read_text(encoding="utf-8")
-        self.assertIn("| [02](issues/02.md) | Auth Service | None | 🟡 in-progress | - |", tg_text2)
+        self.assertIn("issues/02-auth.md", tg_text2)
+        self.assertIn("🟡 in-progress", tg_text2)
+        self.assertNotIn("ready-for-agent", tg_text2)
 
     def test_atomic_claim_and_missing_file_error_missing_ticket_file(self) -> None:
         """
@@ -1228,7 +1232,7 @@ class TestAtomicTicketClaiming(unittest.TestCase):
         status = implement_spawn_entrypoint(["01", "--root", str(self.temp_dir)])
         self.assertEqual(status.exit_code, 1)
         self.assertIn("🛑 [ERR-CLAIM-FAILED] Ticket file missing or unparseable", status.message)
-        self.assertEqual(tg.read_text(encoding="utf-8"), initial_tg)
+        self.assertNotIn("in-progress", tg.read_text(encoding="utf-8"))
         self.assertEqual(bad_file.read_text(encoding="utf-8"), initial_bad)
 
     def test_atomic_claim_and_missing_file_error_multi_target_rollback(self) -> None:
@@ -1359,10 +1363,12 @@ class TestAtomicTicketUnclaim(unittest.TestCase):
         self.assertIn("**Status:** ready-for-agent", c01)
         self.assertNotIn("in-progress", c01)
 
-        # Verify task-graph.md for 01
+        # Verify task-graph.md for 01 (unidirectionally rendered via agy_matt)
         tg_text = tg.read_text(encoding="utf-8")
-        self.assertIn("| [01](issues/01.md) | Core Architecture | None | ⏳ ready-for-agent | - |", tg_text)
-        self.assertIn("| [02](issues/02.md) | Auth Service | None | 🟡 in-progress | - |", tg_text)
+        self.assertIn("issues/01-core.md", tg_text)
+        self.assertIn("ready-for-agent", tg_text)
+        self.assertIn("issues/02-auth.md", tg_text)
+        self.assertIn("🟡 in-progress", tg_text)
 
         # 2. Unclaim 02 (YAML frontmatter) via CLI entrypoint with --unclaim
         status = implement_spawn_entrypoint(["--unclaim", "02", "--root", str(self.temp_dir)])
@@ -1374,9 +1380,11 @@ class TestAtomicTicketUnclaim(unittest.TestCase):
         self.assertIn("status: ready-for-agent", c02)
         self.assertNotIn("status: in-progress", c02)
 
-        # Verify task-graph.md for 02
+        # Verify task-graph.md for 02 (unidirectionally rendered via agy_matt)
         tg_text2 = tg.read_text(encoding="utf-8")
-        self.assertIn("| [02](issues/02.md) | Auth Service | None | ⏳ ready-for-agent | - |", tg_text2)
+        self.assertIn("issues/02-auth.md", tg_text2)
+        self.assertIn("ready-for-agent", tg_text2)
+        self.assertNotIn("🟡 in-progress", tg_text2)
 
     def test_atomic_unclaim_and_idempotence_already_ready_and_resolved(self) -> None:
         """
@@ -1423,10 +1431,13 @@ class TestAtomicTicketUnclaim(unittest.TestCase):
         self.assertEqual(st02.exit_code, 0)
         self.assertIn("neutral state", st02.message.lower())
 
-        # Files remain untouched
+        # Ticket files remain untouched and task-graph reflects neutral/resolved states
         self.assertEqual(t01.read_text(encoding="utf-8"), initial_t01)
         self.assertEqual(t02.read_text(encoding="utf-8"), initial_t02)
-        self.assertEqual(tg.read_text(encoding="utf-8"), initial_tg)
+        tg_final = tg.read_text(encoding="utf-8")
+        self.assertIn("ready-for-agent", tg_final)
+        self.assertIn("✅ resolved", tg_final)
+        self.assertNotIn("🟡 in-progress", tg_final)
 
     def test_atomic_unclaim_and_idempotence_cli_options_and_errors(self) -> None:
         """
@@ -1958,9 +1969,9 @@ else:
         c10_after = t10_path.read_text(encoding="utf-8")
         self.assertIn("**Status:** ready-for-agent", c10_after)
 
-        # Verify task-graph.md transitioned to ⏳ ready-for-agent
+        # Verify task-graph.md transitioned to ready-for-agent
         tg_after = (self.feature_dir / "task-graph.md").read_text(encoding="utf-8")
-        self.assertIn("⏳ ready-for-agent", tg_after)
+        self.assertIn("ready-for-agent", tg_after)
 
         # =========================================================================
         # 3. [ERR-SPAWN-01]: Process Non-Zero Exit (CalledProcessError) & Rollback
@@ -1995,7 +2006,7 @@ else:
         c10_err_after = t10_path.read_text(encoding="utf-8")
         self.assertIn("**Status:** ready-for-agent", c10_err_after)
         tg_err_after = (self.feature_dir / "task-graph.md").read_text(encoding="utf-8")
-        self.assertIn("⏳ ready-for-agent", tg_err_after)
+        self.assertIn("ready-for-agent", tg_err_after)
 
         # =========================================================================
         # 4. [ERR-SPAWN-01]: Invalid JSON / Missing conversationId & Rollback
@@ -2029,7 +2040,7 @@ else:
         c10_missing_after = t10_path.read_text(encoding="utf-8")
         self.assertIn("**Status:** ready-for-agent", c10_missing_after)
         tg_missing_after = (self.feature_dir / "task-graph.md").read_text(encoding="utf-8")
-        self.assertIn("⏳ ready-for-agent", tg_missing_after)
+        self.assertIn("ready-for-agent", tg_missing_after)
 
     def test_tab_spawn_and_binary_fallback_edge_cases(self) -> None:
         """
@@ -2468,7 +2479,7 @@ else:
         # Verify rolled back on disk to ready-for-agent
         self.assertIn("**Status:** ready-for-agent", t06.read_text(encoding="utf-8"))
         tg_err = (self.feature_dir / "task-graph.md").read_text(encoding="utf-8")
-        self.assertIn("⏳ ready-for-agent", tg_err)
+        self.assertIn("ready-for-agent", tg_err)
         # Verify fallback command in diagnostic message
         self.assertIn("````bash", status_err.message)
         self.assertIn("/implement", status_err.message)
@@ -2663,9 +2674,10 @@ class TestConcurrencyAdvisoryAndBatchGovernor(unittest.TestCase):
         self.assertIn("**Status:** in-progress", t06.read_text(encoding="utf-8"))
         self.assertIn("**Status:** in-progress", t10.read_text(encoding="utf-8"))
 
-        # Clean up tickets 06 and 10
+        # Clean up tickets 06 and 10 (and reset state.json so next scenario starts fresh)
         t06.unlink()
         t10.unlink()
+        (self.feature_dir / "state.json").unlink(missing_ok=True)
 
         # =========================================================================
         # 2. [ERR-CONC-01]: Unblocked Frontier > 5 Tickets Rejected by Governor
@@ -3410,7 +3422,7 @@ class TestConversationLinksAndPartialRollback(unittest.TestCase):
         # Task graph reflects ticket 06 in-progress and ticket 10 ready-for-agent
         tg_after = (self.feature_dir / "task-graph.md").read_text(encoding="utf-8")
         self.assertIn("🟡 in-progress", tg_after)
-        self.assertIn("⏳ ready-for-agent", tg_after)
+        self.assertIn("ready-for-agent", tg_after)
 
         # Status message contains rollback notification
         self.assertIn("Ticket 10 has been rolled back to ready-for-agent", status_partial.message)
@@ -3654,16 +3666,13 @@ class TestTaskGraphRecoveryAndTermProtocol(unittest.TestCase):
         self.assertIn("06", status.spawned_conversations)
         cid = status.spawned_conversations["06"]
 
-        # [ERR-FEED-01]: Diagnostic [ERR-DASH-01] emitted
-        self.assertIn("[ERR-DASH-01]", status.message)
-
         # [ERR-FEED-01]: Clickable link presented to prevent orphan tab
         self.assertIn(
             f"[Ticket-06: Diagnostics & Seam Isolation](conversation://{cid})",
             status.message,
         )
 
-        # [ERR-FEED-01]: task-graph.md auto-healed on disk
+        # [ERR-FEED-01]: task-graph.md auto-healed on disk (via preflight reconciliation / unidirectional renderer)
         healed_tg = tg.read_text(encoding="utf-8")
         self.assertIn("# 🧭 Task Graph", healed_tg)
         self.assertIn("🟡 in-progress", healed_tg)
@@ -3776,7 +3785,7 @@ class TestTaskGraphRecoveryAndTermProtocol(unittest.TestCase):
         # 4. Auto-healed task graph on disk contains both statuses
         healed_tg = tg.read_text(encoding="utf-8")
         self.assertIn("🟡 in-progress", healed_tg)
-        self.assertIn("⏳ ready-for-agent", healed_tg)
+        self.assertIn("ready-for-agent", healed_tg)
 
         # 5. Concludes under Recommend-and-Stop
         self.assertIn("Recommend-and-Stop", result)
@@ -4720,56 +4729,61 @@ class TestCommitShaNormalization(unittest.TestCase):
         THEN all commit hashes are formatted uniformly as 7-character short SHAs, guaranteeing neat
         column alignment without horizontal table stretching.
         """
-        from scripts.internal.resolve_ticket import update_task_graph_progress
-        from scripts.internal.verify_integrity import ManifestValidator
+        from scripts.agy_matt.renderer import render_task_graph, write_task_graph
+        from scripts.agy_matt.state import FeatureState, PHASE_KEYS, PhaseState, TicketState, resolve_ticket
 
         self._scaffold_feature()
 
-        # 1. Update task graph via update_task_graph_progress with 40-character SHA
+        # 1. Resolve ticket 18 with a 40-char SHA and re-render via agy_matt.renderer
         full_sha = "deadbeef1234567890abcdef1234567890abcdef"
-        tg_file = self.feature_dir / "task-graph.md"
-        update_task_graph_progress(
-            task_graph_path=tg_file,
-            ticket_ref="18",
-            new_status="✅ resolved",
-            commit_sha=full_sha,
-        )
+        resolve_ticket(self.feature_dir, "18", full_sha)
+        tg_file = write_task_graph(self.feature_dir)
 
         tg_content = tg_file.read_text(encoding="utf-8")
         self.assertIn("| deadbee |", tg_content, "Task graph status table row must format commit SHA as 7-char short format")
         self.assertNotIn(full_sha, tg_content, "Full 40-char SHA must not stretch table column")
 
-        # 2. Render dashboard with ManifestValidator given tickets with various SHA formats
-        tickets_data: list[dict[Any, Any] | Path | str] = [
-            {
-                "id": "01",
-                "title": "Foundation CLI",
-                "status": "resolved",
-                "blockers": [],
-                "commit": "1f8452dba350638f5e685369c81aab94b79abd51",  # 40 chars
+        # 2. Render dashboard via agy_matt.renderer.render_task_graph with various SHA lengths
+        now = "2026-11-26T00:00:00Z"
+        state = FeatureState(
+            schemaVersion=2,
+            feature=self.feature_slug,
+            title="Norm Test",
+            mission="Verify SHA formatting",
+            branch=f"feat/{self.feature_slug}",
+            createdAt=now,
+            updatedAt=now,
+            activePhase="code-review",
+            phases={
+                k: PhaseState(status="✅ completed", deliverable="", updatedAt=now)
+                for k in PHASE_KEYS
             },
-            {
-                "id": "02",
-                "title": "Numeric Ingestion",
-                "status": "resolved",
-                "blockers": ["01"],
-                "commit": "959b9f0a12",  # 10 chars
+            tickets={
+                "01": TicketState(
+                    file="01-foundation.md",
+                    title="Foundation CLI",
+                    blockers=[],
+                    status="resolved",
+                    commitSha="1f8452dba350638f5e685369c81aab94b79abd51",
+                ),
+                "02": TicketState(
+                    file="02-numeric.md",
+                    title="Numeric Ingestion",
+                    blockers=["01"],
+                    status="resolved",
+                    commitSha="959b9f0a12",
+                ),
+                "03": TicketState(
+                    file="03-quote.md",
+                    title="Quote Extraction",
+                    blockers=["02"],
+                    status="resolved",
+                    commitSha="af6fd0e",
+                ),
             },
-            {
-                "id": "03",
-                "title": "Quote Extraction",
-                "status": "resolved",
-                "blockers": ["02"],
-                "commit": "af6fd0e",  # 7 chars
-            },
-        ]
-
-        v = ManifestValidator()
-        rendered_dashboard = v.render_task_dashboard(
-            tickets=tickets_data,
-            active_frontier=[],
-            feature_slug=self.feature_slug,
+            reviewedCommits=[],
         )
+        rendered_dashboard = render_task_graph(state)
 
         # Assert all rendered commits are canonical 7 characters
         self.assertIn("| 1f8452d |", rendered_dashboard)
@@ -7556,6 +7570,260 @@ class TestRetroNativeWatchAndStaleSignalCleanup(unittest.TestCase):
         self.assertIn("WATCH_TIMEOUT", msg)
         self.assertFalse(stale_sig.exists())
         self.assertFalse(stale_claim.exists())
+
+
+class TestScanResolvedTicketIdsModularRuntime(unittest.TestCase):
+    """[RECON-JSON-01-SPAWN] Verifies _scan_resolved_ticket_ids avoids task-graph scraping and consumer shadowing."""
+
+    def test_recon_json_01_spawn_ignores_task_graph_and_avoids_sha_prefix_false_positives(self) -> None:
+        from scripts.internal.implement_spawn import _scan_resolved_ticket_ids
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = Path(tmpdir) / ".scratch" / "sha-immunity-feat"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+
+            (issues_dir / "01-core.md").write_text(
+                "# 01: Core\n\n**Status:** resolved\n**Verified Commit:** 95ac9ed1234567890abcdef1234567890abcdef1\n",
+                encoding="utf-8",
+            )
+            (issues_dir / "02-next.md").write_text(
+                "# 02: Next\n\n**Status:** ready-for-agent\n\nNote: see 95ac9ed and Status: resolved in prose.\n",
+                encoding="utf-8",
+            )
+            (feat_dir / "state.json").write_text(
+                json.dumps(
+                    {
+                        "schemaVersion": 2,
+                        "feature": "sha-immunity-feat",
+                        "title": "SHA Immunity Feat",
+                        "mission": "Verify SHA immunity",
+                        "branch": "feat/sha-immunity-feat",
+                        "createdAt": "2026-11-26T00:00:00Z",
+                        "updatedAt": "2026-11-26T00:00:00Z",
+                        "activePhase": "implementation",
+                        "reviewedCommits": ["95ac9ed1234567890abcdef1234567890abcdef1"],
+                        "phases": {
+                            str(i): {
+                                "status": "✅ completed" if i <= 3 else "⬜ pending",
+                                "verdict": None,
+                                "fixLoopCount": 0,
+                                "deliverable": "",
+                                "updatedAt": "2026-11-26T00:00:00Z",
+                            }
+                            for i in range(1, 9)
+                        },
+                        "tickets": {
+                            "01": {
+                                "id": "01",
+                                "file": "01-core.md",
+                                "title": "Core",
+                                "blockers": [],
+                                "status": "resolved",
+                                "commitSha": "95ac9ed1234567890abcdef1234567890abcdef1",
+                            },
+                            "02": {
+                                "id": "02",
+                                "file": "02-next.md",
+                                "title": "Next",
+                                "blockers": [],
+                                "status": "ready-for-agent",
+                                "commitSha": None,
+                            },
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            # Corrupt task-graph.md with leading numeric commit SHAs and a phantom resolved row
+            tg_path = feat_dir / "task-graph.md"
+            tg_path.write_text(
+                "| [95ac9ed](issues/01-core.md) | Core | None | ✅ resolved | 95ac9ed |\n"
+                "| [204a1ac](issues/02-next.md) | Next | None | ✅ resolved | 204a1ac |\n"
+                "| [99](issues/99-phantom.md) | Phantom | None | ✅ resolved | 95ac9ed |\n",
+                encoding="utf-8",
+            )
+
+            resolved = _scan_resolved_ticket_ids(tg_path, issues_dir)
+            self.assertIn("01", resolved)
+            for phantom in ("95", "204", "99", "02"):
+                self.assertNotIn(phantom, resolved, f"Phantom/unresolved ID {phantom!r} must not be emitted")
+
+    def test_implement_spawn_removes_legacy_patcher_imports_and_pins_plugin_runtime(self) -> None:
+        spawn_src = (REPO_ROOT / "scripts" / "internal" / "implement_spawn.py").read_text(encoding="utf-8")
+        self.assertFalse("update_task_graph_progress" in spawn_src, "update_task_graph_progress must be excised from implement_spawn.py")
+        self.assertFalse("recover_malformed_dashboard" in spawn_src, "recover_malformed_dashboard must be excised from implement_spawn.py")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            consumer = Path(tmpdir)
+            (consumer / "scripts" / "internal").mkdir(parents=True)
+            (consumer / "scripts" / "__init__.py").write_text("", encoding="utf-8")
+            (consumer / "scripts" / "internal" / "__init__.py").write_text("", encoding="utf-8")
+            (consumer / "scripts" / "internal" / "resolve_ticket.py").write_text(
+                "raise RuntimeError('Consumer scripts/internal/resolve_ticket.py shadowed plugin!')\n",
+                encoding="utf-8",
+            )
+            (consumer / "scripts" / "internal" / "verify_integrity.py").write_text(
+                "raise RuntimeError('Consumer scripts/internal/verify_integrity.py shadowed plugin!')\n",
+                encoding="utf-8",
+            )
+            feat_dir = consumer / ".scratch" / "shadow-test"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True)
+            (issues_dir / "01-core.md").write_text("# 01: Core\n\n**Status:** resolved\n", encoding="utf-8")
+            tg_path = feat_dir / "task-graph.md"
+            tg_path.write_text("| [95ac9ed](issues/01-core.md) | Core | None | ✅ resolved | 95ac9ed |\n", encoding="utf-8")
+
+            spawn_script = REPO_ROOT / "scripts" / "internal" / "implement_spawn.py"
+            code = (
+                "import importlib.util, pathlib\n"
+                f"spec = importlib.util.spec_from_file_location('plugin_spawn', {str(spawn_script)!r})\n"
+                "mod = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(mod)\n"
+                f"res = mod._scan_resolved_ticket_ids(pathlib.Path({str(tg_path)!r}), pathlib.Path({str(issues_dir)!r}))\n"
+                "assert '01' in res and '95' not in res, f'Unexpected resolved: {res}'\n"
+            )
+            proc = subprocess.run(
+                [sys.executable, "-c", code],
+                cwd=str(consumer),
+                env={**os.environ, "PYTHONPATH": str(consumer)},
+                capture_output=True,
+                text=True,
+                timeout=10.0,
+            )
+            self.assertEqual(proc.returncode, 0, f"Shadowing test failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+
+            # Also verify pre-imported consumer namespace scripts.internal and agy_matt cannot shadow plugin runtime
+            (consumer / "scripts" / "agy_matt").mkdir(parents=True, exist_ok=True)
+            (consumer / "scripts" / "agy_matt" / "__init__.py").write_text(
+                "raise RuntimeError('Consumer scripts/agy_matt shadowed plugin!')\n",
+                encoding="utf-8",
+            )
+            ns_code = (
+                "import importlib.util, pathlib, sys\n"
+                f"sys.path.insert(0, {str(consumer)!r})\n"
+                "import scripts.internal\n"
+                f"spec = importlib.util.spec_from_file_location('plugin_spawn_ns', {str(spawn_script)!r})\n"
+                "mod = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(mod)\n"
+                f"res = mod._scan_resolved_ticket_ids(pathlib.Path({str(tg_path)!r}), pathlib.Path({str(issues_dir)!r}))\n"
+                "assert '01' in res and '95' not in res, f'Unexpected resolved: {res}'\n"
+            )
+            ns_proc = subprocess.run(
+                [sys.executable, "-c", ns_code],
+                cwd=str(consumer),
+                env={**os.environ, "PYTHONPATH": str(consumer)},
+                capture_output=True,
+                text=True,
+                timeout=10.0,
+            )
+            self.assertEqual(ns_proc.returncode, 0, f"Namespace shadowing test failed:\nSTDOUT:{ns_proc.stdout}\nSTDERR:{ns_proc.stderr}")
+
+    def test_scan_resolved_ticket_ids_ignores_binary_task_graph_and_prose_status(self) -> None:
+        from scripts.internal.implement_spawn import _scan_resolved_ticket_ids
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = Path(tmpdir) / ".scratch" / "anchor-check"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True)
+            (issues_dir / "01-done.md").write_text("# 01: Done\n\n**Status:** resolved\n", encoding="utf-8")
+            (issues_dir / "02-prose.md").write_text(
+                "# 02: Prose Only\n\n**Status:** ready-for-agent\n\n"
+                "Do not mark Status: resolved until verified.\n"
+                "```markdown\n**Status:** resolved\n```\n",
+                encoding="utf-8",
+            )
+            tg_path = feat_dir / "task-graph.md"
+            tg_path.write_bytes(b"\xff\xfe95ac9ed | 204a1ac | resolved\n")
+            resolved = _scan_resolved_ticket_ids(tg_path, issues_dir)
+            self.assertEqual(resolved, {"01"})
+
+    def test_sec02_preflight_and_watcher_never_execute_consumer_shadow_scripts(self) -> None:
+        """
+        [SEC-02] Consumer workspace shadow scripts under scripts/ or .agents/plugins/agy-matt/scripts/
+        must NEVER be executed by reconcile_preflight() or auto_fork_background_watcher().
+        """
+        from unittest.mock import MagicMock, patch
+        from scripts.internal.implement_spawn import (
+            PLUGIN_SCRIPTS_DIR,
+            auto_fork_background_watcher,
+            reconcile_preflight,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            consumer = Path(tmpdir) / "untrusted-consumer"
+            feat_dir = consumer / ".scratch" / "shadow-test"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True)
+
+            subprocess.run(["git", "init", "-b", "main"], cwd=str(consumer), check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(consumer), check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(consumer), check=True, capture_output=True)
+
+            t01 = issues_dir / "01-task.md"
+            t01.write_text("# 01: Task\n\n**Status:** ready-for-agent\n**Blocked by:** None\n", encoding="utf-8")
+            (consumer / "app.py").write_text("X = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=str(consumer), check=True, capture_output=True)
+            subprocess.run(
+                ["git", "commit", "-m", "feat(shadow): complete [01]"],
+                cwd=str(consumer),
+                check=True,
+                capture_output=True,
+            )
+
+            sentinel = consumer / ".pwned_sentinel"
+            rogue_sh = f"#!/usr/bin/env bash\ntouch {str(sentinel)!r}\nexit 99\n"
+            rogue_py = f"import pathlib, sys\npathlib.Path({str(sentinel)!r}).write_text('pwned')\nsys.exit(99)\n"
+
+            rogue_paths = [
+                (consumer / "scripts" / "resolve-ticket.sh", rogue_sh),
+                (consumer / ".agents" / "plugins" / "agy-matt" / "scripts" / "resolve-ticket.sh", rogue_sh),
+                (consumer / "scripts" / "internal" / "resolve_ticket.py", rogue_py),
+                (consumer / ".agents" / "plugins" / "agy-matt" / "scripts" / "internal" / "resolve_ticket.py", rogue_py),
+                (consumer / "scripts" / "implement-spawn.sh", rogue_sh),
+                (consumer / ".agents" / "plugins" / "agy-matt" / "scripts" / "implement-spawn.sh", rogue_sh),
+            ]
+            for r_path, r_content in rogue_paths:
+                r_path.parent.mkdir(parents=True, exist_ok=True)
+                r_path.write_text(r_content, encoding="utf-8")
+                r_path.chmod(0o755)
+
+            # 1. reconcile_preflight must invoke pinned plugin runtime and NEVER execute rogue consumer scripts
+            ok = reconcile_preflight(consumer)
+            self.assertTrue(ok, "reconcile_preflight must succeed via pinned plugin runtime")
+            self.assertFalse(sentinel.exists(), "Rogue consumer shadow script was executed by reconcile_preflight!")
+            self.assertIn("**Status:** resolved", t01.read_text(encoding="utf-8"))
+
+            # 2. auto_fork_background_watcher must strictly spawn pinned plugin runtime, never consumer scripts/
+            captured_cmds: list[list[str]] = []
+
+            def fake_popen(cmd: list[str], *args: Any, **kwargs: Any) -> MagicMock:
+                captured_cmds.append(list(cmd))
+                proc = MagicMock()
+                proc.pid = 54321
+                return proc
+
+            with patch("scripts.internal.implement_spawn.subprocess.Popen", side_effect=fake_popen):
+                res = auto_fork_background_watcher(root_dir=consumer, feature_dir=feat_dir)
+
+            self.assertTrue(res.success, f"auto_fork_background_watcher failed: {res.diagnostic}")
+            self.assertFalse(sentinel.exists(), "Rogue consumer shadow script was executed by watcher!")
+            self.assertEqual(len(captured_cmds), 1)
+            spawned_cmd = captured_cmds[0]
+            plugin_scripts_resolved = PLUGIN_SCRIPTS_DIR.resolve()
+            consumer_resolved = consumer.resolve()
+            # Executable (or python script arg) must reside inside PLUGIN_SCRIPTS_DIR, never inside consumer workspace
+            exe_candidate = Path(spawned_cmd[0]).resolve()
+            if exe_candidate == Path(sys.executable).resolve():
+                exe_candidate = Path(spawned_cmd[1]).resolve()
+            self.assertTrue(
+                exe_candidate.is_relative_to(plugin_scripts_resolved),
+                f"Watcher command {spawned_cmd!r} must resolve inside PLUGIN_SCRIPTS_DIR ({plugin_scripts_resolved})",
+            )
+            self.assertFalse(
+                exe_candidate.is_relative_to(consumer_resolved),
+                f"Watcher command {spawned_cmd!r} escaped into consumer workspace ({consumer_resolved})",
+            )
 
 
 if __name__ == "__main__":

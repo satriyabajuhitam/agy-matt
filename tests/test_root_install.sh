@@ -316,6 +316,94 @@ else
   fail "install.sh --copy did not fail as expected on unwritable destination (exit: $ERR_EXIT_8, out: $ERR_OUT_8)"
 fi
 
+# Test 9: [PARITY-03] Copy mode deploys executable scripts/agy-matt and bytecode-free scripts/agy_matt package
+echo "Test 9: [PARITY-03] Copy mode deploys executable scripts/agy-matt and bytecode-free scripts/agy_matt package"
+MOCK_SRC_P3="${TEST_TMP_DIR}/mock_src_parity03"
+mkdir -p "${MOCK_SRC_P3}"
+cp "${ROOT_INSTALL}" "${MOCK_SRC_P3}/install.sh"
+chmod +x "${MOCK_SRC_P3}/install.sh"
+echo '{"name": "agy-matt"}' > "${MOCK_SRC_P3}/plugin.json"
+echo '{"hooks": []}' > "${MOCK_SRC_P3}/hooks.json"
+echo "fake-icon-data" > "${MOCK_SRC_P3}/icon.png"
+echo "# agy-matt" > "${MOCK_SRC_P3}/README.md"
+mkdir -p "${MOCK_SRC_P3}/skills/tdd" && echo "# skill" > "${MOCK_SRC_P3}/skills/tdd/SKILL.md"
+mkdir -p "${MOCK_SRC_P3}/agents" && echo "# agent" > "${MOCK_SRC_P3}/agents/spec-implementer.md"
+mkdir -p "${MOCK_SRC_P3}/rules" && echo "# rule" > "${MOCK_SRC_P3}/rules/AGENTS.md"
+mkdir -p "${MOCK_SRC_P3}/hooks" && echo '#!/bin/bash' > "${MOCK_SRC_P3}/hooks/research-cache.sh"
+mkdir -p "${MOCK_SRC_P3}/templates" && echo "{}" > "${MOCK_SRC_P3}/templates/template.json"
+mkdir -p "${MOCK_SRC_P3}/schemas" && echo "{}" > "${MOCK_SRC_P3}/schemas/schema.json"
+mkdir -p "${MOCK_SRC_P3}/scripts/agy_matt/__pycache__" "${MOCK_SRC_P3}/scripts/internal/__pycache__"
+printf '#!/usr/bin/env python3\nprint("ok")\n' > "${MOCK_SRC_P3}/scripts/agy-matt"
+chmod 644 "${MOCK_SRC_P3}/scripts/agy-matt"
+echo "" > "${MOCK_SRC_P3}/scripts/agy_matt/__init__.py"
+echo "def main(): return 0" > "${MOCK_SRC_P3}/scripts/agy_matt/cli.py"
+touch "${MOCK_SRC_P3}/scripts/agy_matt/__pycache__/cli.cpython-310.pyc"
+touch "${MOCK_SRC_P3}/scripts/agy_matt/stale.pyc"
+touch "${MOCK_SRC_P3}/scripts/internal/__pycache__/legacy.cpython-310.pyc"
+touch "${MOCK_SRC_P3}/scripts/internal/legacy.pyc"
+
+PROJ_P3="${TEST_TMP_DIR}/proj_parity03"
+mkdir -p "${PROJ_P3}"
+"${MOCK_SRC_P3}/install.sh" --copy --project "${PROJ_P3}" >/dev/null
+INST_P3="${PROJ_P3}/.agents/plugins/agy-matt"
+
+if [[ -f "${INST_P3}/scripts/agy-matt" && -x "${INST_P3}/scripts/agy-matt" && -f "${INST_P3}/scripts/agy_matt/cli.py" ]]; then
+  pass "scripts/agy-matt (+x) and scripts/agy_matt/*.py deployed in copy mode"
+else
+  fail "scripts/agy-matt (+x) or scripts/agy_matt/*.py missing after copy mode"
+fi
+
+P3_PYCACHE_LEAKS=$(find "${INST_P3}/scripts" -type d -name "__pycache__" | wc -l)
+P3_PYC_LEAKS=$(find "${INST_P3}/scripts" -type f -name "*.pyc" | wc -l)
+if [[ "$P3_PYCACHE_LEAKS" -eq 0 && "$P3_PYC_LEAKS" -eq 0 ]]; then
+  pass "Zero __pycache__ or *.pyc artifacts remain anywhere inside scripts/"
+else
+  fail "Found bytecode leaks inside scripts/: __pycache__=${P3_PYCACHE_LEAKS}, *.pyc=${P3_PYC_LEAKS}"
+fi
+
+# Test 10: [CLI-03] Global install creates/refreshes ~/.local/bin/agy-matt symlink with non-fatal fallback
+echo "Test 10: [CLI-03] Global install creates/refreshes ~/.local/bin/agy-matt symlink with non-fatal fallback"
+FAKE_HOME_CLI="${TEST_TMP_DIR}/fake_home_cli"
+mkdir -p "${FAKE_HOME_CLI}/.local/bin"
+ln -s "/tmp/stale-old-agy-matt" "${FAKE_HOME_CLI}/.local/bin/agy-matt"
+
+HOME="${FAKE_HOME_CLI}" "${MOCK_SRC_P3}/install.sh" --global >/dev/null
+CLI_LINK="${FAKE_HOME_CLI}/.local/bin/agy-matt"
+EXPECTED_CLI_TARGET="${FAKE_HOME_CLI}/.gemini/config/plugins/agy-matt/scripts/agy-matt"
+if [[ -L "${CLI_LINK}" && "$(readlink "${CLI_LINK}")" == "${EXPECTED_CLI_TARGET}" ]]; then
+  pass "Global --symlink install created/refreshed ~/.local/bin/agy-matt -> <global-plugin-dir>/scripts/agy-matt"
+else
+  fail "Global --symlink install failed to create/refresh ~/.local/bin/agy-matt (link=$(readlink "${CLI_LINK}" 2>/dev/null || echo missing))"
+fi
+
+# Also test global --copy mode creates executable symlink
+FAKE_HOME_COPY="${TEST_TMP_DIR}/fake_home_cli_copy"
+mkdir -p "${FAKE_HOME_COPY}"
+HOME="${FAKE_HOME_COPY}" "${MOCK_SRC_P3}/install.sh" --global --copy >/dev/null
+CLI_LINK_COPY="${FAKE_HOME_COPY}/.local/bin/agy-matt"
+EXPECTED_COPY_TARGET="${FAKE_HOME_COPY}/.gemini/config/plugins/agy-matt/scripts/agy-matt"
+if [[ -L "${CLI_LINK_COPY}" && "$(readlink "${CLI_LINK_COPY}")" == "${EXPECTED_COPY_TARGET}" && -x "${CLI_LINK_COPY}" ]]; then
+  pass "Global --copy install created executable ~/.local/bin/agy-matt symlink"
+else
+  fail "Global --copy install failed to create executable ~/.local/bin/agy-matt symlink"
+fi
+
+# Unwritable ~/.local/bin (chmod 555) emits non-fatal stderr PATH advisory and exits 0
+FAKE_HOME_RO="${TEST_TMP_DIR}/fake_home_cli_ro"
+mkdir -p "${FAKE_HOME_RO}/.local/bin"
+chmod 555 "${FAKE_HOME_RO}/.local/bin"
+set +e
+RO_ERR=$(HOME="${FAKE_HOME_RO}" "${MOCK_SRC_P3}/install.sh" --global 2>&1 >/dev/null)
+RO_EXIT=$?
+set -e
+chmod 755 "${FAKE_HOME_RO}/.local/bin"
+
+if [[ "$RO_EXIT" -eq 0 && -L "${FAKE_HOME_RO}/.gemini/config/plugins/agy-matt" && "$RO_ERR" =~ PATH ]]; then
+  pass "Read-only ~/.local/bin emitted non-fatal stderr PATH advisory and exited 0"
+else
+  fail "Read-only ~/.local/bin fallback failed (exit=${RO_EXIT}, err=${RO_ERR})"
+fi
+
 echo "============================================================"
 echo "Behavioral Test Summary: ${PASSED_COUNT} passed, ${FAILED_COUNT} failed"
 echo "============================================================"

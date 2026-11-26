@@ -165,7 +165,7 @@ else
          "${TARGET_DIR}/PROJECT_STATE.md" "${TARGET_DIR}/ARCHITECTURE.md" "${TARGET_DIR}/.agents" \
          "${TARGET_DIR}/.scratch" "${TARGET_DIR}/CODING_STANDARDS.md" "${TARGET_DIR}/GLOSSARY.md"
 
-  find "${TARGET_DIR}" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+  find "${TARGET_DIR}" -depth -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
   find "${TARGET_DIR}" -type f \( -name "*.pyc" -o -name ".DS_Store" -o -name "Thumbs.db" -o -name "*.swp" \) -delete 2>/dev/null || true
 
   if [[ -d "${TARGET_DIR}/scripts" ]]; then
@@ -181,6 +181,18 @@ else
     fi
   fi
   echo -e "${GREEN}✔ Successfully copied ${PLUGIN_NAME} to ${TARGET_DIR}${NC}"
+fi
+
+if [[ "$SCOPE" == "global" ]]; then
+  LOCAL_BIN_DIR="${HOME}/.local/bin"
+  CLI_SYMLINK="${LOCAL_BIN_DIR}/agy-matt"
+  CLI_TARGET="${TARGET_DIR}/scripts/agy-matt"
+  if mkdir -p "${LOCAL_BIN_DIR}" 2>/dev/null && [[ -d "${LOCAL_BIN_DIR}" && -w "${LOCAL_BIN_DIR}" ]] && ln -sfn "${CLI_TARGET}" "${CLI_SYMLINK}" 2>/dev/null; then
+    echo -e "${GREEN}✔ Linked global CLI: ${CLI_SYMLINK} -> ${CLI_TARGET}${NC}"
+  else
+    echo -e "${YELLOW}Warning: Unable to create global CLI symlink at ${CLI_SYMLINK} (${LOCAL_BIN_DIR} is not writable).${NC}" >&2
+    echo -e "${YELLOW}Advisory: Add ${TARGET_DIR}/scripts to your PATH (e.g. export PATH=\"${TARGET_DIR}/scripts:\$PATH\") to run 'agy-matt' globally.${NC}" >&2
+  fi
 fi
 
 echo ""

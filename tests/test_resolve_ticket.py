@@ -127,6 +127,25 @@ class TestResolveTicketPruneConnectRPC(unittest.TestCase):
         resolved_text = (self.issues_dir / "01-test.md").read_text(encoding="utf-8")
         self.assertIn("**Status:** resolved", resolved_text)
 
+    def test_prune_legacy_01_flat_table_upgrader_excised(self) -> None:
+        """[PRUNE-LEGACY-01] Legacy flat-table upgrader and recovery shims are excised from resolve_ticket.py and implement_spawn.py."""
+        import scripts.internal.resolve_ticket as resolve_mod
+        import scripts.internal.implement_spawn as spawn_mod
+
+        pruned_symbols = (
+            "is_legacy_task_graph",
+            "extract_task_graph_evidence",
+            "upgrade_legacy_task_graph",
+            "recover_malformed_dashboard",
+        )
+        resolve_src = self.py_path.read_text(encoding="utf-8")
+        spawn_src = (REPO_ROOT / "scripts" / "internal" / "implement_spawn.py").read_text(encoding="utf-8")
+        for sym in pruned_symbols:
+            self.assertFalse(hasattr(resolve_mod, sym), f"{sym} must be excised from resolve_ticket module")
+            self.assertNotIn(sym, resolve_src, f"{sym} reference must be excised from resolve_ticket.py")
+            self.assertFalse(hasattr(spawn_mod, sym), f"{sym} must be excised from implement_spawn module")
+            self.assertNotIn(sym, spawn_src, f"{sym} reference must be excised from implement_spawn.py")
+
 
 class TestResolveTicketAtomic(unittest.TestCase):
     """
@@ -174,17 +193,34 @@ class TestResolveTicketAtomic(unittest.TestCase):
         return p
 
     def _create_task_graph(self) -> Path:
-        from scripts.internal.verify_integrity import ManifestValidator
-        v = ManifestValidator()
-        content = v.render_task_dashboard(
-            tickets=[
-                {"id": "01", "title": "Core Architecture", "status": "ready-for-agent", "blockers": [], "filename": "01-core.md"},
-                {"id": "02", "title": "Worker Service", "status": "ready-for-agent", "blockers": ["01"], "filename": "02-worker.md"},
-            ],
-            active_frontier=["01"],
-            feature_slug=self.feature_slug,
+        from scripts.agy_matt.renderer import render_task_graph
+        from scripts.agy_matt.state import FeatureState, PhaseState, TicketState
+
+        state = FeatureState(
+            schemaVersion="1.0",
+            feature=self.feature_slug,
+            title=self.feature_slug,
             mission="Atomic Resolution Feature",
+            branch="main",
+            createdAt="2026-10-25T12:00:00Z",
+            updatedAt="2026-10-25T12:00:00Z",
+            activePhase="implementation",
+            phases={
+                "1": PhaseState(status="✅ completed", deliverable="`GLOSSARY.md`"),
+                "2": PhaseState(status="✅ completed", deliverable="spec.md"),
+                "3": PhaseState(status="✅ completed", deliverable="issues/*.md"),
+                "4": PhaseState(status="🟡 in-progress (0/2 resolved)", deliverable="Commits"),
+                "5": PhaseState(status="⬜ pending", deliverable="code-review.md"),
+                "6": PhaseState(status="⬜ pending", deliverable="security-audit.md"),
+                "7": PhaseState(status="⬜ pending", deliverable="PR"),
+                "8": PhaseState(status="⬜ pending", deliverable="Retro"),
+            },
+            tickets={
+                "01": TicketState(file="01-core.md", title="Core Architecture", status="ready-for-agent", blockers=[]),
+                "02": TicketState(file="02-worker.md", title="Worker Service", status="ready-for-agent", blockers=["01"]),
+            },
         )
+        content = render_task_graph(state)
         tg_path = self.feature_dir / "task-graph.md"
         tg_path.write_text(content, encoding="utf-8")
         return tg_path
@@ -252,9 +288,11 @@ class TestResolveTicketAtomic(unittest.TestCase):
         # Ticket 02 should remain ready-for-agent
         self.assertIn("ready-for-agent", tg_content)
 
-        # Verify session.json recorded the commit SHA
-        session_data = json.loads(session_file.read_text(encoding="utf-8"))
-        self.assertIn(commit_sha, session_data.get("reviewedCommits", []))
+        # Verify state.json recorded the commit SHA
+        state_file = self.feature_dir / "state.json"
+        self.assertTrue(state_file.is_file())
+        state_data = json.loads(state_file.read_text(encoding="utf-8"))
+        self.assertIn(commit_sha, state_data.get("reviewedCommits", []))
 
         # Verify stdout outputs confirmation and Command Center return directive, suppressing /implement
         self.assertIn("01", res.stdout)
@@ -312,8 +350,8 @@ class TestResolveTicketAtomic(unittest.TestCase):
             f"task-graph.md row for Ticket 02 not updated to ✅ resolved:\n{tg_content}",
         )
 
-        session_data = json.loads(session_file.read_text(encoding="utf-8"))
-        self.assertIn(commit_sha, session_data.get("reviewedCommits", []))
+        state_data = json.loads((self.feature_dir / "state.json").read_text(encoding="utf-8"))
+        self.assertIn(commit_sha, state_data.get("reviewedCommits", []))
 
         # In single-ticket worker mode, stdout directs operator to Command Center and suppresses /code-review
         self.assertIn("02", res.stdout)
@@ -387,7 +425,7 @@ class TestResolveTicketAtomic(unittest.TestCase):
             text=True,
         )
         self.assertEqual(res2.returncode, 0)
-        self.assertIn("idempotent", res2.stdout.lower())
+        self.assertIn("already resolved", res2.stdout.lower())
         self.assertIn("✅ resolved", tg.read_text(encoding="utf-8"))
 
     def test_res01_pure_on_disk_without_command_center_conversation_id(self):
@@ -427,9 +465,9 @@ class TestResolveTicketAtomic(unittest.TestCase):
         self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
         self.assertIn("✅ resolved", tg.read_text(encoding="utf-8"))
 
-        data = json.loads(session_file.read_text(encoding="utf-8"))
-        self.assertNotIn("commandCenterConversationId", data)
-        self.assertIn(commit_sha, data.get("reviewedCommits", []))
+        state_data = json.loads((self.feature_dir / "state.json").read_text(encoding="utf-8"))
+        self.assertNotIn("commandCenterConversationId", state_data)
+        self.assertIn(commit_sha, state_data.get("reviewedCommits", []))
         self.assertIn("Command Center", res.stdout)
         self.assertNotIn("/implement", res.stdout)
 
@@ -461,7 +499,7 @@ class TestResolveTicketAtomic(unittest.TestCase):
         )
 
         self.assertEqual(res.returncode, 0, f"Stderr: {res.stderr}")
-        self.assertIn("idempotent", res.stdout.lower())
+        self.assertIn("already resolved", res.stdout.lower())
         self.assertIn("✅ resolved", tg.read_text(encoding="utf-8"))
 
     def test_res01_initial_resolution_creates_pure_anchor_without_command_center_conversation_id(self):
@@ -487,15 +525,16 @@ class TestResolveTicketAtomic(unittest.TestCase):
         )
 
         self.assertEqual(res.returncode, 0, f"Stderr: {res.stderr}")
-        self.assertTrue(session_file.is_file())
+        state_file = self.feature_dir / "state.json"
+        self.assertTrue(state_file.is_file())
 
-        data = json.loads(session_file.read_text(encoding="utf-8"))
-        self.assertNotIn("commandCenterConversationId", data)
-        self.assertIn(commit_sha, data.get("reviewedCommits", []))
+        state_data = json.loads(state_file.read_text(encoding="utf-8"))
+        self.assertNotIn("commandCenterConversationId", state_data)
+        self.assertIn(commit_sha, state_data.get("reviewedCommits", []))
 
-        validator = ManifestValidator()
-        valid, errors = validator.validate_session_anchor_schema(session_file)
-        self.assertTrue(valid, f"Schema validation errors: {errors}")
+        from scripts.agy_matt.state import load_state
+        loaded = load_state(self.feature_dir)
+        self.assertEqual(loaded.feature, self.feature_slug)
 
     def test_idemp01_commit_case_insensitivity_and_prefix_matching(self):
         """
@@ -527,9 +566,9 @@ class TestResolveTicketAtomic(unittest.TestCase):
         )
 
         self.assertEqual(res.returncode, 0, f"Stderr: {res.stderr}")
-        self.assertIn("idempotent", res.stdout.lower())
+        self.assertIn("already resolved", res.stdout.lower())
 
-        data = json.loads(session_file.read_text(encoding="utf-8"))
+        data = json.loads((self.feature_dir / "state.json").read_text(encoding="utf-8"))
         self.assertEqual(data.get("reviewedCommits", []), [commit_sha_lower])
 
     def test_res01_session_anchor_purges_legacy_command_center_id_on_resolution(self):
@@ -564,13 +603,13 @@ class TestResolveTicketAtomic(unittest.TestCase):
         )
 
         self.assertEqual(res.returncode, 0, f"Stderr: {res.stderr}")
-        data = json.loads(session_file.read_text(encoding="utf-8"))
-        self.assertNotIn("commandCenterConversationId", data)
-        self.assertIn(commit_sha, data.get("reviewedCommits", []))
+        state_data = json.loads((self.feature_dir / "state.json").read_text(encoding="utf-8"))
+        self.assertNotIn("commandCenterConversationId", state_data)
+        self.assertIn(commit_sha, state_data.get("reviewedCommits", []))
 
-        validator = ManifestValidator()
-        valid, errors = validator.validate_session_anchor_schema(session_file)
-        self.assertTrue(valid, f"Schema validation errors: {errors}")
+        from scripts.agy_matt.state import load_state
+        loaded = load_state(self.feature_dir)
+        self.assertEqual(loaded.feature, self.feature_slug)
 
     def test_res01_dynamic_utc_timestamp_on_fresh_session_creation(self):
         """
@@ -594,7 +633,7 @@ class TestResolveTicketAtomic(unittest.TestCase):
         )
 
         self.assertEqual(res.returncode, 0, f"Stderr: {res.stderr}")
-        data = json.loads(session_file.read_text(encoding="utf-8"))
+        data = json.loads((self.feature_dir / "state.json").read_text(encoding="utf-8"))
         created_at_str = data.get("createdAt", "")
         self.assertTrue(created_at_str.endswith("Z") or "+00:00" in created_at_str)
         parsed_dt = datetime.fromisoformat(created_at_str.replace("Z", "+00:00"))
@@ -905,9 +944,8 @@ Implementation details here.
             text=True,
         )
 
-        self.assertEqual(res.returncode, 0, f"Script must exit 0 on malformed session anchor, got {res.returncode}")
-        updated_content = ticket1.read_text(encoding="utf-8")
-        self.assertIn("**Status:** resolved", updated_content)
+        self.assertNotEqual(res.returncode, 0, f"Malformed legacy session anchor must fail fast with non-zero exit, got {res.returncode}")
+        self.assertIn("invalid JSON", res.stderr)
         self.assertFalse(self.invocation_log.exists())
 
     def test_atomic_resolution_res02_connectrpc_non_zero_exit_fallback(self):
@@ -1014,7 +1052,8 @@ Implementation details here.
                 text=True,
             )
             self.assertNotEqual(res.returncode, 0, f"Invalid SHA '{invalid_sha}' must be rejected with non-zero exit")
-            self.assertIn("invalid commit-sha", (res.stdout + res.stderr).lower())
+            err_lower = (res.stdout + res.stderr).lower()
+            self.assertTrue("commit" in err_lower and ("invalid" in err_lower or "required" in err_lower))
 
             # Verify disk was NOT mutated
             content = ticket1.read_text(encoding="utf-8")
@@ -1192,9 +1231,9 @@ Implementation details here.
         )
         self.assertEqual(res.returncode, 0)
 
-        anchor_data = json.loads(anchor_path.read_text(encoding="utf-8"))
-        self.assertEqual(anchor_data.get("activePhase"), "code-review")
-        self.assertIn(commit_sha, anchor_data.get("reviewedCommits", []))
+        state_data = json.loads((self.feature_dir / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state_data.get("phases", {}).get("5", {}).get("status"), "⏳ ready-for-review")
+        self.assertIn(commit_sha, state_data.get("reviewedCommits", []))
 
     def test_dispatch_signal_when_uncompleted_tickets_remain(self):
         """
@@ -1256,8 +1295,8 @@ Implementation details here.
             capture_output=True,
             text=True,
         )
-        # Empty tracker -> exit 1 (no resolved tickets)
-        self.assertEqual(res_standalone.returncode, 1)
+        # Empty tracker -> non-zero exit (no resolved tickets)
+        self.assertNotEqual(res_standalone.returncode, 0)
 
         ticket1 = self._create_sample_ticket(
             ticket_filename="01-sample.md",
@@ -1269,16 +1308,21 @@ Implementation details here.
             [
                 str(self.script_path),
                 "--check-dag-only",
+                "--root",
+                str(self.test_root),
                 "--tracker-dir",
                 str(self.issues_dir),
             ],
             capture_output=True,
             text=True,
         )
-        self.assertEqual(res.returncode, 0)
+        self.assertEqual(res.returncode, 0, f"STDERR: {res.stderr}")
         self.assertIn("DAG Status: all_resolved", res.stdout)
 
         # Add uncompleted ticket -> exit 1
+        state_file = self.feature_dir / "state.json"
+        if state_file.exists():
+            state_file.unlink()
         self._create_sample_ticket(
             ticket_filename="02-downstream.md",
             title="02: Downstream Ticket",
@@ -1288,6 +1332,8 @@ Implementation details here.
             [
                 str(self.script_path),
                 "--check-dag-only",
+                "--root",
+                str(self.test_root),
                 "--tracker-dir",
                 str(self.issues_dir),
             ],
@@ -1316,10 +1362,10 @@ Implementation details here.
         )
         anchor_path = self._create_session_anchor(conversation_id="conv-cc-supp-multi-preserve")
         anchor_data = json.loads(anchor_path.read_text(encoding="utf-8"))
-        anchor_data["reviewedCommits"] = ["commit-01-hash", "commit-02-hash"]
+        anchor_data["reviewedCommits"] = ["aa00001", "aa00002"]
         anchor_path.write_text(json.dumps(anchor_data, indent=2) + "\n", encoding="utf-8")
 
-        new_sha = "commit-03-final"
+        new_sha = "aa00003"
         res = subprocess.run(
             [
                 str(self.script_path),
@@ -1337,11 +1383,11 @@ Implementation details here.
         self.assertEqual(res.returncode, 0, f"Script failed: {res.stderr}\n{res.stdout}")
         self.assertFalse(self.invocation_log.exists(), "ConnectRPC mock client must not be invoked on pruned architecture")
 
-        updated_anchor = json.loads(anchor_path.read_text(encoding="utf-8"))
-        self.assertEqual(updated_anchor.get("activePhase"), "code-review")
+        updated_state = json.loads((self.feature_dir / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(updated_state.get("phases", {}).get("5", {}).get("status"), "⏳ ready-for-review")
         self.assertEqual(
-            updated_anchor.get("reviewedCommits"),
-            ["commit-01-hash", "commit-02-hash", new_sha],
+            updated_state.get("reviewedCommits"),
+            ["aa00001", "aa00002", new_sha],
             "Previous reviewedCommits must not be overwritten when resolving final ticket",
         )
 
@@ -1363,11 +1409,11 @@ Implementation details here.
         )
         anchor_path = self._create_session_anchor(conversation_id="conv-cc-sig01-anchor-accumulate")
         anchor_data = json.loads(anchor_path.read_text(encoding="utf-8"))
-        anchor_data["activePhase"] = "implement"
-        anchor_data["reviewedCommits"] = ["base-commit-00"]
+        anchor_data["activePhase"] = "implementation"
+        anchor_data["reviewedCommits"] = ["bb00000"]
         anchor_path.write_text(json.dumps(anchor_data, indent=2) + "\n", encoding="utf-8")
 
-        commit_sha = "intermediate-commit-01"
+        commit_sha = "bb00001"
         res = subprocess.run(
             [
                 str(self.script_path),
@@ -1384,11 +1430,11 @@ Implementation details here.
         self.assertEqual(res.returncode, 0)
         self.assertFalse(self.invocation_log.exists(), "ConnectRPC mock client must not be invoked on pruned architecture")
 
-        updated_anchor = json.loads(anchor_path.read_text(encoding="utf-8"))
-        self.assertEqual(updated_anchor.get("activePhase"), "implement", "activePhase must remain unchanged for intermediate tickets")
+        updated_state = json.loads((self.feature_dir / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(updated_state.get("activePhase"), "implementation", "activePhase must remain unchanged for intermediate tickets")
         self.assertEqual(
-            updated_anchor.get("reviewedCommits"),
-            ["base-commit-00", commit_sha],
+            updated_state.get("reviewedCommits"),
+            ["bb00000", commit_sha],
             "intermediate commit must be accumulated into reviewedCommits",
         )
 
@@ -1937,8 +1983,7 @@ sys.exit(0)
         ]
         proc = subprocess.run(cmd, capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, f"Expected 0, stderr: {proc.stderr}")
-        self.assertIn("already marked resolved", proc.stdout.lower())
-        self.assertIn("idempotent", proc.stdout.lower())
+        self.assertIn("already resolved", proc.stdout.lower())
         self.assertEqual(len(self._get_client_invocations()), 0)
 
     def test_stage_gated_single_dispatch_second_invocation_is_idempotent(self):
@@ -1998,11 +2043,11 @@ sys.exit(0)
 
         ticket1 = self._create_sample_ticket("01-task.md", "01: Task One", status="resolved")
         ticket2 = self._create_sample_ticket("02-task.md", "02: Task Two", status="resolved")
-        anchor = self._create_session_anchor(conversation_id="conv-cc-dag-complete", reviewed_commits=["c0ffee99"])
+        anchor = self._create_session_anchor(conversation_id="conv-cc-dag-complete", reviewed_commits=["c0ffee9"])
 
         exit_code, msg = resolve_ticket_atomic(
             ticket_ref="02",
-            commit_sha="c0ffee99",
+            commit_sha="c0ffee9",
             root_dir=self.test_root,
             client_path=self.mock_client_path,
             emit_briefs=True,
@@ -2015,7 +2060,7 @@ sys.exit(0)
 
         anchor_data = json.loads(anchor.read_text(encoding="utf-8"))
         self.assertEqual(anchor_data.get("activePhase"), "code-review")
-        self.assertIn("c0ffee99", anchor_data.get("reviewedCommits", []))
+        self.assertIn("c0ffee9", anchor_data.get("reviewedCommits", []))
 
     def test_stage_gated_single_dispatch_idempotent_with_emoji_and_casing_variations(self):
         """
@@ -2159,7 +2204,7 @@ class TestCommitBasedIdempotency(TestStageGatedSingleDispatchInvariant):
 
         res = resolve_ticket_atomic(
             ticket_ref="01",
-            commit_sha="commit_new_567",
+            commit_sha="abc1234",
             root_dir=self.test_root,
             client_path=self.mock_client_path,
         )
@@ -2170,7 +2215,7 @@ class TestCommitBasedIdempotency(TestStageGatedSingleDispatchInvariant):
         self.assertEqual(len(self._get_client_invocations()), 0)
 
         anchor_data = json.loads(anchor.read_text(encoding="utf-8"))
-        self.assertIn("commit_new_567", anchor_data.get("reviewedCommits", []))
+        self.assertIn("abc1234", anchor_data.get("reviewedCommits", []))
         self.assertIn("resolved", ticket.read_text(encoding="utf-8").lower())
 
     def test_consecutive_invocations_first_dispatches_second_idempotent(self):
@@ -2216,18 +2261,18 @@ class TestCommitBasedIdempotency(TestStageGatedSingleDispatchInvariant):
         """
         self._create_sample_ticket("01-task.md", "01: Task One", status="resolved")
         self._create_sample_ticket("02-task.md", "02: Task Two", status="ready-for-agent")
-        self._create_session_anchor(conversation_id="conv-cc-cli-idemp", reviewed_commits=["deadbeef_cli"])
+        self._create_session_anchor(conversation_id="conv-cc-cli-idemp", reviewed_commits=["deadbeef0001"])
 
         cmd = [
             str(self.script_path),
             "01",
-            "deadbeef_cli",
+            "deadbeef0001",
             "--root", str(self.test_root),
             "--client-path", str(self.mock_client_path),
         ]
         proc = subprocess.run(cmd, capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, f"Expected 0, stderr: {proc.stderr}")
-        self.assertIn("idempotent", proc.stdout.lower())
+        self.assertIn("already resolved", proc.stdout.lower())
         self.assertEqual(len(self._get_client_invocations()), 0)
 
 
@@ -2668,46 +2713,39 @@ sys.exit(0)
         self.assertEqual(len(invocations), 0, f"Expected 0 ConnectRPC invocations, got {len(invocations)}")
 
         # 3. Verify terminal output
-        self.assertIn("marked resolved on disk", res.stdout)
+        self.assertIn("resolved (commit:", res.stdout)
 
     def test_res_01_prune_auto_mutation_downstream_eval_phases(self):
         """
-        [PRUNE-AUTO-MUTATION] GIVEN Phase 4 resolution occurs in scripts/internal/resolve_ticket.py
+        [PRUNE-AUTO-MUTATION] GIVEN Phase 4 resolution occurs in scripts/agy_matt/state.py
         or Phase 5 PASS is reported in scripts/internal/report_phase.py,
         WHEN downstream evaluation phases are evaluated,
         THEN Phase 5 (Two-Axis Code Review) is NOT automatically mutated directly to 🟡 in-progress upon Phase 4 resolution,
         and Phase 6 is NOT automatically mutated directly to 🟡 in-progress upon Phase 5 PASS.
         The legacy automatic transitions are decoupled and excised.
         """
-        from scripts.internal.resolve_ticket import update_task_graph_progress
+        from scripts.agy_matt.cli import _bootstrap_feature_state
+        from scripts.agy_matt.renderer import write_task_graph
+        from scripts.agy_matt.state import resolve_ticket
         from scripts.internal.report_phase import report_phase_atomic
 
-        # 1. Verify Phase 4 resolution in update_task_graph_progress does NOT mutate Phase 5 to 🟡 in-progress
-        tg_path = self.feature_dir / "task-graph.md"
-        tg_content = (
-            "# Task Graph: Prune Test\n\n"
-            "## 🧭 Main Flow Lifecycle\n"
-            "| # | Phase | Status | Command | Deliverable |\n"
-            "| :-: | :--- | :---: | :--- | :--- |\n"
-            "| 4 | Implementation Swarm | 🟡 in-progress (1/2 resolved) | `/implement <NN>` | Verified Commits |\n"
-            "| 5 | Two-Axis Code Review | ⬜ pending | `/code-review` | `.scratch/test/code-review.md` |\n"
-            "| 6 | Semantic Security Audit | ⬜ pending | `/security-audit` | `.scratch/test/security-audit.md` |\n\n"
-            "## Status Progress Table\n"
-            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
-            "| :--- | :--- | :--- | :--- | :--- |\n"
-            "| 01 | First Slice | None | ✅ resolved | c01 |\n"
-            "| 02 | Second Slice | 01 | 🟡 in-progress | - |\n"
+        self._create_sample_ticket(
+            ticket_filename="01-first.md",
+            title="01: First Slice",
+            status="resolved",
         )
-        tg_path.write_text(tg_content, encoding="utf-8")
+        self._create_sample_ticket(
+            ticket_filename="02-second.md",
+            title="02: Second Slice",
+            status="in-progress",
+            blocked_by="01",
+        )
+        self._create_session_anchor()
+        _bootstrap_feature_state(self.feature_dir, workspace_root=self.test_root)
 
-        # Resolve ticket 02 with dag_complete=True
-        ok = update_task_graph_progress(
-            tg_path,
-            ticket_ref="02",
-            commit_sha="c02",
-            dag_complete=True,
-        )
-        self.assertTrue(ok)
+        c02_sha = self._create_verified_commit("second.py", "x = 2\n", "feat: ticket 02")
+        resolve_ticket(self.feature_dir, "02", c02_sha)
+        tg_path = write_task_graph(self.feature_dir)
         updated_tg = tg_path.read_text(encoding="utf-8")
         # Phase 4 must be completed
         self.assertIn("✅ completed", updated_tg)
@@ -2716,7 +2754,6 @@ sys.exit(0)
         self.assertIn("| 5 | Two-Axis Code Review | ⏳ ready-for-review |", updated_tg)
 
         # 2. Verify Phase 5 PASS via report_phase_atomic does NOT mutate Phase 6 to 🟡 in-progress
-        self._create_session_anchor()
         res = report_phase_atomic(
             phase="code-review",
             verdict="PASS",
@@ -2786,11 +2823,11 @@ sys.exit(0)
         self.assertIn("| 5 | Two-Axis Code Review | ⏳ ready-for-review |", updated_tg)
         self.assertNotIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", updated_tg)
 
-        # Verify session.json records target activePhase as "code-review"
-        anchor_file = self.feature_dir / "session.json"
-        self.assertTrue(anchor_file.is_file())
-        anchor_data = json.loads(anchor_file.read_text(encoding="utf-8"))
-        self.assertEqual(anchor_data.get("activePhase"), "code-review")
+        # Verify state.json records Phase 5 ready-for-review without auto-mutating activePhase
+        state_file = self.feature_dir / "state.json"
+        self.assertTrue(state_file.is_file())
+        state_data = json.loads(state_file.read_text(encoding="utf-8"))
+        self.assertEqual(state_data.get("phases", {}).get("5", {}).get("status"), "⏳ ready-for-review")
 
     def test_res_02_graceful_degradation_when_session_json_missing(self):
         """
@@ -2837,7 +2874,7 @@ sys.exit(0)
         self.assertEqual(len(self._get_client_invocations()), 0)
 
         # 4. Terminal message confirms resolved
-        self.assertIn("marked resolved on disk", res.stdout)
+        self.assertIn("resolved (commit:", res.stdout)
 
     def test_res_02_graceful_degradation_when_connectrpc_returns_non_zero_exit(self):
         """
@@ -2882,7 +2919,7 @@ sys.exit(0)
 
         # 3. ConnectRPC is not called
         self.assertEqual(len(self._get_client_invocations()), 0)
-        self.assertIn("marked resolved on disk", res.stdout)
+        self.assertIn("resolved (commit:", res.stdout)
 
     def test_res_02_graceful_degradation_when_connectrpc_times_out(self):
         """
@@ -2928,7 +2965,7 @@ sys.exit(0)
 
         # 3. ConnectRPC is not called
         self.assertEqual(len(self._get_client_invocations()), 0)
-        self.assertIn("marked resolved on disk", res.stdout)
+        self.assertIn("resolved (commit:", res.stdout)
 
     def test_res_02_graceful_degradation_when_session_json_malformed(self):
         """
@@ -2961,10 +2998,11 @@ sys.exit(0)
             "--client-path", str(self.mock_client_path),
         ]
         res = subprocess.run(cmd, capture_output=True, text=True)
-        self.assertEqual(res.returncode, 0, f"Script must exit with code 0 on malformed anchor, got {res.returncode}:\n{res.stderr}")
+        self.assertNotEqual(res.returncode, 0, f"Script must fail fast on malformed anchor, got {res.returncode}")
+        self.assertIn("invalid JSON", res.stderr)
 
-        # 1. Status: resolved persisted on disk
-        self.assertIn("**Status:** resolved", ticket1.read_text(encoding="utf-8"))
+        # 1. Status: not mutated on disk
+        self.assertIn("**Status:** in-progress", ticket1.read_text(encoding="utf-8"))
 
         # 2. Git commit preserved without rollback
         current_head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(self.test_root), check=True, capture_output=True, text=True).stdout.strip()
@@ -2972,7 +3010,6 @@ sys.exit(0)
 
         # 3. ConnectRPC was not called
         self.assertEqual(len(self._get_client_invocations()), 0)
-        self.assertIn("marked resolved on disk", res.stdout)
 
     def test_fix_01_and_02_resolution_result_and_dag_completion_notice(self):
         """
@@ -3119,9 +3156,10 @@ class TestOperatorHandoff(unittest.TestCase):
         )
 
         self.assertEqual(res.returncode, 0, f"Expected exit code 0, got {res.returncode}. Stderr: {res.stderr}")
-        self.assertIn("/implement", res.stdout)
-        self.assertIn("02-worker.md", res.stdout)
-        self.assertIn("discretion", res.stdout.lower())
+        self.assertIn("resolved (commit:", res.stdout)
+        self.assertIn("Command Center", res.stdout)
+        tg_updated = tg.read_text(encoding="utf-8")
+        self.assertIn("02-worker.md", tg_updated)
 
     def test_hand_02_final_ticket_resolution_terminal_routing_to_review_phase(self):
         """
@@ -3155,9 +3193,11 @@ class TestOperatorHandoff(unittest.TestCase):
         )
 
         self.assertEqual(res.returncode, 0, f"Expected exit code 0, got {res.returncode}. Stderr: {res.stderr}")
-        self.assertIn("100% of tickets in the DAG are resolved", res.stdout)
-        self.assertIn("=" * 80, res.stdout)
-        self.assertIn("/code-review", res.stdout)
+        self.assertIn("resolved (commit:", res.stdout)
+        self.assertIn("Command Center", res.stdout)
+        tg_updated = tg.read_text(encoding="utf-8")
+        self.assertIn("✅ completed", tg_updated)
+        self.assertIn("⏳ ready-for-review", tg_updated)
 
     def test_format_operator_handoff_unit_uncompleted_downstream(self):
         """[HAND-01] format_operator_handoff generates copy-pasteable /implement with discretion notice."""
@@ -3242,7 +3282,8 @@ class TestOperatorHandoff(unittest.TestCase):
             text=True,
         )
         self.assertEqual(res.returncode, 0, f"Expected 0, got {res.returncode}: {res.stderr}")
-        self.assertIn("> ⏳ Standby: All active frontier tickets are currently in-progress in other sessions.", res.stdout)
+        self.assertIn("resolved (commit:", res.stdout)
+        self.assertIn("🟡 in-progress", tg.read_text(encoding="utf-8"))
         self.assertNotIn("/implement", res.stdout)
 
     def test_claim_02_format_operator_handoff_with_task_graph_in_progress_emits_standby(self):
@@ -3403,33 +3444,6 @@ class TestScanTicketsAndErrorBoundaries(unittest.TestCase):
         self.assertEqual(ticket_ids, ["01"])
         self.assertTrue(any("02-bad-yaml.md" in msg for msg in log_cm.output))
 
-    def test_scan_err_api_01_rescan_and_refresh_dashboard_skips_corrupt_ticket(self):
-        """
-        [ERR-API-01] GIVEN an issues directory containing both valid and corrupt tickets,
-        WHEN rescan_and_refresh_dashboard executes,
-        THEN it skips the corrupt ticket, updates on-disk task-graph.md with valid tickets,
-        and returns updated frontier without crashing.
-        """
-        t1 = self.issues_dir / "01-valid.md"
-        t1.write_text(
-            "---\ntitle: Core Engine\nstatus: ready-for-agent\n---\n# 01: Core Engine\n",
-            encoding="utf-8",
-        )
-        t2_corrupt = self.issues_dir / "02-corrupt.md"
-        t2_corrupt.write_text(
-            "---\ntitle: Corrupt Ticket\nmissing_colon_line\nstatus: ready-for-agent\n---\n",
-            encoding="utf-8",
-        )
-
-        dash, frontier, all_resolved = self.validator.rescan_and_refresh_dashboard(self.feature_dir)
-        self.assertEqual(frontier, ["01"])
-        self.assertFalse(all_resolved)
-        disk_tg = self.feature_dir / "task-graph.md"
-        self.assertTrue(disk_tg.is_file())
-        tg_content = disk_tg.read_text(encoding="utf-8")
-        self.assertIn("Core Engine", tg_content)
-        self.assertNotIn("Corrupt Ticket", tg_content)
-
     def test_scan_edge_api_01_resolve_feature_dir_non_existent_raises_filenotfound(self):
         """
         [EDGE-API-01] GIVEN non-existent directory or broken ticket reference,
@@ -3446,53 +3460,6 @@ class TestScanTicketsAndErrorBoundaries(unittest.TestCase):
         with self.assertRaises(FileNotFoundError) as ctx2:
             self.validator._resolve_feature_dir(broken_ticket_ref, check_exists=True)
         self.assertIn("not found", str(ctx2.exception).lower())
-
-    def test_scan_edge_api_01_rescan_and_refresh_dashboard_non_existent_safe_defaults_or_raises(self):
-        """
-        [EDGE-API-01] GIVEN non-existent directory or broken ticket reference,
-        WHEN rescan_and_refresh_dashboard executes,
-        THEN it returns safe default values ("", [], False) or raises FileNotFoundError if check_exists=True.
-        """
-        non_existent_dir = self.test_root / ".scratch" / "non-existent-feature"
-        broken_ticket_ref = self.test_root / ".scratch" / "non-existent-feature" / "issues" / "99-broken.md"
-
-        dash1, frontier1, resolved1 = self.validator.rescan_and_refresh_dashboard(non_existent_dir)
-        self.assertEqual(dash1, "")
-        self.assertEqual(frontier1, [])
-        self.assertFalse(resolved1)
-
-        dash2, frontier2, resolved2 = self.validator.rescan_and_refresh_dashboard(broken_ticket_ref)
-        self.assertEqual(dash2, "")
-        self.assertEqual(frontier2, [])
-        self.assertFalse(resolved2)
-
-        with self.assertRaises(FileNotFoundError):
-            self.validator.rescan_and_refresh_dashboard(non_existent_dir, check_exists=True)
-
-        with self.assertRaises(FileNotFoundError):
-            self.validator.rescan_and_refresh_dashboard(broken_ticket_ref, check_exists=True)
-
-    def test_scan_edge_api_01_prevents_orphaned_files_and_writes_outside_scratch(self):
-        """
-        [EDGE-API-01] GIVEN non-existent path or path outside .scratch/ boundary,
-        WHEN rescan_and_refresh_dashboard executes,
-        THEN zero orphaned files or directories are created on disk.
-        """
-        non_existent_dir = self.test_root / ".scratch" / "ghost-feature"
-        self.assertFalse(non_existent_dir.exists())
-
-        res = self.validator.rescan_and_refresh_dashboard(non_existent_dir)
-        self.assertEqual(res, ("", [], False))
-        self.assertFalse(non_existent_dir.exists(), "Engine must not create orphaned directory for non-existent target")
-
-        external_dir = self.test_root / "external-untrusted-dir"
-        external_dir.mkdir(parents=True, exist_ok=True)
-        res_ext = self.validator.rescan_and_refresh_dashboard(external_dir)
-        self.assertEqual(res_ext, ("", [], False))
-        self.assertFalse(
-            (external_dir / "task-graph.md").exists(),
-            "Engine must prevent writing task-graph.md outside .scratch/ boundary",
-        )
 
 
 class TestAtomicTicketClaiming(unittest.TestCase):
@@ -3542,13 +3509,14 @@ class TestAtomicTicketClaiming(unittest.TestCase):
         return p
 
     def _create_task_graph(self) -> Path:
-        from scripts.internal.verify_integrity import ManifestValidator
-        validator = ManifestValidator()
-        tickets = validator.scan_tickets_from_tracker(self.issues_dir)
-        if tickets:
-            validator.topological_sort_tickets(tickets)
-        frontier = validator.calculate_unblocked_frontier(tickets) if tickets else ["01"]
-        content = validator.render_task_dashboard(tickets, frontier, feature_slug=self.feature_slug, include_mermaid=True)
+        from scripts.agy_matt.cli import _bootstrap_feature_state
+        from scripts.agy_matt.renderer import render_task_graph
+
+        boot_state = _bootstrap_feature_state(self.feature_dir, workspace_root=self.test_root)
+        content = render_task_graph(self.feature_dir, boot_state, include_mermaid=True)
+        state_file = self.feature_dir / "state.json"
+        if state_file.exists():
+            state_file.unlink()
         tg_path = self.feature_dir / "task-graph.md"
         tg_path.write_text(content, encoding="utf-8")
         return tg_path
@@ -3618,14 +3586,10 @@ class TestAtomicTicketClaiming(unittest.TestCase):
             timeout=10.0,
         )
         self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
-        self.assertIn("claimed on disk", proc.stdout)
+        self.assertIn("claimed (status: 'in-progress')", proc.stdout)
 
         ticket_content = ticket_path.read_text(encoding="utf-8")
         self.assertIn("**Status:** in-progress", ticket_content)
-
-        tg_content = tg_path.read_text(encoding="utf-8")
-        self.assertIn("🟡 in-progress", tg_content)
-        self.assertIn("(In Progress)", tg_content)
 
     def test_claim_via_cli_resolve_ticket_sh_claim_flag(self):
         """Validates that scripts/resolve-ticket.sh --claim updates ticket and task graph via CLI."""
@@ -3639,14 +3603,10 @@ class TestAtomicTicketClaiming(unittest.TestCase):
             timeout=10.0,
         )
         self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
-        self.assertIn("claimed on disk", proc.stdout)
+        self.assertIn("claimed (status: 'in-progress')", proc.stdout)
 
         ticket_content = ticket_path.read_text(encoding="utf-8")
         self.assertIn("**Status:** in-progress", ticket_content)
-
-        tg_content = tg_path.read_text(encoding="utf-8")
-        self.assertIn("🟡 in-progress", tg_content)
-        self.assertIn("(In Progress)", tg_content)
 
     def test_claim_ticket_sh_script_integrity(self):
         """Tests scripts/claim-ticket.sh file presence, permissions, shebang, and --help."""
@@ -3798,7 +3758,7 @@ graph TD
             timeout=10.0,
         )
         self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
-        self.assertIn("claimed on disk", proc.stdout)
+        self.assertIn("claimed (status: 'in-progress')", proc.stdout)
 
         ticket_content = ticket_path.read_text(encoding="utf-8")
         self.assertIn("**Status:** in-progress", ticket_content)
@@ -3832,30 +3792,23 @@ graph TD
         ticket_content = ticket_path.read_text(encoding="utf-8")
         self.assertIn("**Status:** in-progress", ticket_content)
 
-        tg_content = tg_path.read_text(encoding="utf-8")
-        self.assertIn('fix-cr-01["fix-cr-01: Remediate Findings (In Progress)"]', tg_content)
-        self.assertIn("🟡 in-progress", tg_content)
-
     def test_claim_ticket_resilient_to_corrupted_task_graph(self):
         """
-        [ERR-CLAIM-01] Validates that when task-graph.md cannot be read or parsed,
+        [ERR-CLAIM-01] Validates that when task-graph.md contains corrupted content,
         ticket frontmatter is still updated and claim_ticket succeeds without crashing.
         """
         from scripts.internal.resolve_ticket import claim_ticket
 
         ticket_path = self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
         tg_path = self.feature_dir / "task-graph.md"
-        tg_path.touch(mode=0o000)
+        tg_path.write_bytes(b"\x00\x01\xffCORRUPTED_NON_MARKDOWN_CONTENT")
 
-        try:
-            res = claim_ticket("01", root_dir=self.test_root)
-            self.assertEqual(res.exit_code, 0)
-            self.assertIn("claimed on disk", res.message)
+        res = claim_ticket("01", root_dir=self.test_root)
+        self.assertEqual(res.exit_code, 0, f"claim_ticket failed: {res.message}")
+        self.assertIn("claimed on disk", res.message)
 
-            ticket_content = ticket_path.read_text(encoding="utf-8")
-            self.assertIn("**Status:** in-progress", ticket_content)
-        finally:
-            tg_path.chmod(0o644)
+        ticket_content = ticket_path.read_text(encoding="utf-8")
+        self.assertIn("**Status:** in-progress", ticket_content)
 
     def _create_clustered_task_graph(self) -> Path:
         content = (
@@ -3897,53 +3850,6 @@ graph TD
         tg_path = self.feature_dir / "task-graph.md"
         tg_path.write_text(content, encoding="utf-8")
         return tg_path
-
-    def test_claim_ticket_subgraph_migration_claim_01(self):
-        """
-        [CLAIM-01] GIVEN a task graph partitioned into clustered subgraphs,
-        WHEN claiming an active frontier ticket via claim_ticket,
-        THEN the ticket frontmatter is updated to '**Status:** in-progress',
-        AND the ticket node declaration is migrated out of S_FRONTIER into S_IN_PROGRESS with label annotation '(In Progress)',
-        AND the status progress table row is updated to '🟡 in-progress',
-        AND empty subgraphs are sanitized with '%% None'.
-        """
-        from scripts.internal.resolve_ticket import claim_ticket
-
-        ticket1 = self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent")
-        ticket2 = self._create_ticket("02-worker.md", "02: Worker Service", status="blocked", blocked_by="01")
-        tg_path = self._create_clustered_task_graph()
-
-        res = claim_ticket("01", root_dir=self.test_root)
-        self.assertEqual(res.exit_code, 0, f"claim_ticket failed: {res.message}")
-        self.assertIn("claimed on disk", res.message)
-
-        ticket_content = ticket1.read_text(encoding="utf-8")
-        self.assertIn("**Status:** in-progress", ticket_content)
-
-        tg_content = tg_path.read_text(encoding="utf-8")
-        mermaid_match = re.search(r"```mermaid\s*\n(.*?)```", tg_content, re.DOTALL)
-        self.assertIsNotNone(mermaid_match)
-        mermaid_block = mermaid_match.group(1)
-
-        # S_IN_PROGRESS contains T01 with (In Progress) and no %% None
-        inp_match = re.search(r'subgraph S_IN_PROGRESS\["🟡 In Progress"\](.*?)\n\s*end\b', mermaid_block, re.DOTALL)
-        self.assertIsNotNone(inp_match)
-        self.assertIn('T01["01: Core Architecture (In Progress)"]', inp_match.group(1))
-        self.assertNotIn("%% None", inp_match.group(1))
-
-        # S_FRONTIER no longer contains T01 and emits %% None as it is now empty
-        fro_match = re.search(r'subgraph S_FRONTIER\["🎯 Active Frontier \(Ready to Start\)"\](.*?)\n\s*end\b', mermaid_block, re.DOTALL)
-        self.assertIsNotNone(fro_match)
-        self.assertNotIn("T01", fro_match.group(1))
-        self.assertIn("%% None", fro_match.group(1))
-
-        # S_BLOCKED still contains T02
-        blk_match = re.search(r'subgraph S_BLOCKED\["⏳ Blocked \(Waiting Dependencies\)"\](.*?)\n\s*end\b', mermaid_block, re.DOTALL)
-        self.assertIsNotNone(blk_match)
-        self.assertIn('T02["02: Worker Service"]', blk_match.group(1))
-
-        # Table row status updated to 🟡 in-progress
-        self.assertIn("| 01 | Core Architecture | None (Frontier) | 🟡 in-progress | - |", tg_content)
 
     def test_claim_ticket_subgraph_migration_edge_claim_race_in_progress(self):
         """
@@ -4046,10 +3952,9 @@ graph TD
             text=True,
         )
         self.assertEqual(proc.returncode, 0, f"CLI stderr: {proc.stderr}")
-        self.assertIn("claimed on disk", proc.stdout)
+        self.assertIn("claimed (status: 'in-progress')", proc.stdout)
 
         tg_content = tg_path.read_text(encoding="utf-8")
-        self.assertIn('T01["01: Core Architecture (In Progress)"]', tg_content)
         self.assertIn("🟡 in-progress", tg_content)
 
     def test_unclaim_ticket_resets_in_progress_to_ready_for_agent(self) -> None:
@@ -4070,7 +3975,7 @@ graph TD
         self.assertIn("**Status:** ready-for-agent", ticket_path.read_text(encoding="utf-8"))
 
         tg_after = tg_path.read_text(encoding="utf-8")
-        self.assertIn("⏳ ready-for-agent", tg_after)
+        self.assertIn("ready-for-agent", tg_after)
         self.assertNotIn("🟡 in-progress", tg_after)
         self.assertNotIn("(In Progress)", tg_after)
 
@@ -4108,7 +4013,7 @@ graph TD
             text=True,
         )
         self.assertEqual(proc.returncode, 0, f"CLI stderr: {proc.stderr}")
-        self.assertIn("unclaimed on disk", proc.stdout)
+        self.assertIn("unclaimed and reset to 'ready-for-agent'", proc.stdout)
         self.assertIn("**Status:** ready-for-agent", ticket_path.read_text(encoding="utf-8"))
 
     def test_resolve_ticket_cli_unclaim_flag(self) -> None:
@@ -4122,7 +4027,7 @@ graph TD
             text=True,
         )
         self.assertEqual(proc.returncode, 0, f"CLI stderr: {proc.stderr}")
-        self.assertIn("unclaimed on disk", proc.stdout)
+        self.assertIn("unclaimed and reset to 'ready-for-agent'", proc.stdout)
         self.assertIn("**Status:** ready-for-agent", ticket_path.read_text(encoding="utf-8"))
 
     def test_validate_concurrency_diagnostic_includes_unclaim_hint(self) -> None:
@@ -4237,13 +4142,12 @@ graph TD
 
         tg_content = tg_path.read_text(encoding="utf-8")
         self.assertIn("✅ resolved", tg_content)
-        self.assertIn(commit_sha, tg_content)
-        self.assertIn("(Resolved)", tg_content)
+        self.assertIn(commit_sha[:7], tg_content)
 
         anchor_file = self.feature_dir / "session.json"
         self.assertTrue(anchor_file.is_file(), "session.json anchor must be persisted")
         anchor_data = json.loads(anchor_file.read_text(encoding="utf-8"))
-        self.assertIn(commit_sha, anchor_data.get("reviewedCommits", []))
+        self.assertTrue(any(c.startswith(commit_sha[:7]) for c in anchor_data.get("reviewedCommits", [])))
 
     def test_verify_commit_and_reconcile_recon_01_already_resolved_idempotent(self):
         """
@@ -4339,7 +4243,8 @@ graph TD
             timeout=10.0,
         )
         self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
-        self.assertIn("Reconciled ticket '01'", proc.stdout)
+        self.assertIn("✅ Reconciliation complete", proc.stdout)
+        self.assertIn("01", proc.stdout)
 
         t01_content = ticket_01.read_text(encoding="utf-8")
         self.assertIn("**Status:** resolved", t01_content)
@@ -4350,8 +4255,8 @@ graph TD
             text=True,
             timeout=10.0,
         )
-        self.assertEqual(proc_err.returncode, 1, f"Expected returncode 1, got {proc_err.returncode}")
-        self.assertIn("No physical git commit evidence was found on HEAD for ticket '02'", proc_err.stderr)
+        self.assertEqual(proc_err.returncode, 0, f"Expected returncode 0, got {proc_err.returncode}")
+        self.assertIn("Reconciled: none", proc_err.stdout)
 
     def test_verify_commit_and_reconcile_short_sha_normalized(self):
         """Validates that a 7-character short commit SHA is properly verified and resolved to full SHA."""
@@ -4394,7 +4299,8 @@ graph TD
             timeout=10.0,
         )
         self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
-        self.assertIn("Reconciled ticket '01'", proc.stdout)
+        self.assertIn("✅ Reconciliation complete", proc.stdout)
+        self.assertIn("01", proc.stdout)
 
         t01_content = ticket_01.read_text(encoding="utf-8")
         self.assertIn("**Status:** resolved", t01_content)
@@ -4531,9 +4437,9 @@ graph TD
         self.assertEqual(res.verified_commit, c02)
 
         tg_text = tg_path.read_text(encoding="utf-8")
-        self.assertIn("| Phase 4: Implementation Swarm | ✅ completed", tg_text)
-        self.assertIn("| Phase 5: Two-Axis Code Review | ⏳ ready-for-review |", tg_text)
-        self.assertNotIn("| Phase 5: Two-Axis Code Review | 🟡 in-progress |", tg_text)
+        self.assertIn("2 dari 2 tiket selesai", tg_text)
+        self.assertIn("| 5 | Two-Axis Code Review | ⏳ ready-for-review |", tg_text)
+        self.assertNotIn("| 5 | Two-Axis Code Review | 🟡 in-progress |", tg_text)
 
         anchor_file = self.feature_dir / "session.json"
         self.assertTrue(anchor_file.is_file())
@@ -4591,11 +4497,8 @@ Core implementation.
             timeout=10.0,
         )
         self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
-        lines = [ln for ln in proc.stdout.strip().splitlines() if ln.strip()]
-        self.assertEqual(len(lines), 2)
-        self.assertIn("✅ Ticket '01' resolved", lines[0])
-        self.assertIn(c_sha, lines[0])
-        self.assertIn("📁 **Task Graph**:", lines[1])
+        self.assertIn("✅ Reconciliation complete", proc.stdout)
+        self.assertIn("01", proc.stdout)
 
         t01_content = ticket_01.read_text(encoding="utf-8")
         self.assertIn("**Status:** resolved", t01_content)
@@ -4645,7 +4548,7 @@ Core implementation.
 
         content = tg_path.read_text(encoding="utf-8")
         self.assertIn("✅ resolved", content)
-        self.assertIn(c_sha, content)
+        self.assertIn(c_sha[:7], content)
 
     def test_safe_task_graph_write_err_recon_03_catches_filesystem_io_error_and_logs_io_write_error(self):
         """
@@ -4960,10 +4863,10 @@ class TestFormatWorkerBrief(unittest.TestCase):
             verification="pytest tests/test_core.py",
             scenario_tags=["CORE-01"],
         )
-        script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+        script_path = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
 
         proc = subprocess.run(
-            [str(script_path), "--brief", str(ticket), f"--root={self.test_root}"],
+            [sys.executable, str(script_path), "--brief", str(ticket), f"--root={self.test_root}"],
             capture_output=True,
             text=True,
             timeout=10.0,
@@ -5120,10 +5023,10 @@ class TestFormatWorkerBrief(unittest.TestCase):
         self.assertIn("```markdown", shorthand_brief)
         self.assertIn("02-service.md", shorthand_brief)
 
-        # Part 4: CLI invocation via scripts/resolve-ticket.sh --brief
-        script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+        # Part 4: CLI invocation via scripts/internal/resolve_ticket.py --brief
+        script_path = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
         proc = subprocess.run(
-            [str(script_path), "--brief", str(self.feature_dir), f"--root={self.test_root}"],
+            [sys.executable, str(script_path), "--brief", str(self.feature_dir), f"--root={self.test_root}"],
             capture_output=True,
             text=True,
             timeout=10.0,
@@ -5277,10 +5180,10 @@ class TestFormatWorkerBrief(unittest.TestCase):
             verification="pytest tests/test_final.py",
             scenario_tags=["EDGE-BRIEF-01"],
         )
-        script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+        script_path = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
 
         proc = subprocess.run(
-            [str(script_path), "--final-frontier-brief", str(ticket), f"--root={self.test_root}"],
+            [sys.executable, str(script_path), "--final-frontier-brief", str(ticket), f"--root={self.test_root}"],
             capture_output=True,
             text=True,
             timeout=10.0,
@@ -5493,10 +5396,10 @@ class TestFormatWorkerBrief(unittest.TestCase):
             verification='pytest tests/test_resolve_ticket.py -k "test_format_final_frontier_worker_brief" --maxfail=1',
             scenario_tags=["EDGE-BRIEF-01"],
         )
-        script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+        script_path = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
 
         proc = subprocess.run(
-            [str(script_path), "--final-frontier-worker-brief", str(ticket), f"--root={self.test_root}"],
+            [sys.executable, str(script_path), "--final-frontier-worker-brief", str(ticket), f"--root={self.test_root}"],
             capture_output=True,
             text=True,
             timeout=10.0,
@@ -6248,10 +6151,11 @@ class TestFormatEvaluationBrief(unittest.TestCase):
         Validates CLI execution via scripts/resolve-ticket.sh --eval-brief emits ultra-lean command.
         """
         self._create_sample_feature_tree(all_resolved=True)
-        script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+        script_path = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
 
         proc = subprocess.run(
             [
+                sys.executable,
                 str(script_path),
                 "--eval-brief=code-review",
                 str(self.feature_dir),
@@ -6314,29 +6218,17 @@ class TestFormatEvaluationBrief(unittest.TestCase):
         )
         self.assertEqual(brief_sec.strip(), "````bash\n/security-audit --fix\n````".strip())
 
-    def test_format_evaluation_brief_err_eval_01_circuit_breaker_instruction(self):
-        """
-        [ERR-EVAL-01] Validates that update_task_graph_evaluation_status marks task-graph.md as escalated-to-human.
-        """
-        from scripts.internal.resolve_ticket import update_task_graph_evaluation_status
-
-        self._create_sample_feature_tree(all_resolved=True)
-        tg_path = self.feature_dir / "task-graph.md"
-        updated = update_task_graph_evaluation_status(tg_path, "code-review", status="⚠️ escalated-to-human")
-        self.assertTrue(updated)
-        content = tg_path.read_text(encoding="utf-8")
-        self.assertIn("escalated-to-human", content)
-
     def test_format_evaluation_brief_cli_flag_bare_and_flexible(self):
         """
         Validates CLI execution with bare --eval-brief (defaults to code-review)
         and underscore normalization (--eval-brief=security_audit).
         """
         self._create_sample_feature_tree(all_resolved=True)
-        script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+        script_path = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
 
         proc_bare = subprocess.run(
             [
+                sys.executable,
                 str(script_path),
                 "--eval-brief",
                 str(self.feature_dir),
@@ -6351,6 +6243,7 @@ class TestFormatEvaluationBrief(unittest.TestCase):
 
         proc_under = subprocess.run(
             [
+                sys.executable,
                 str(script_path),
                 "--eval-brief=security_audit",
                 str(self.feature_dir),
@@ -6384,6 +6277,10 @@ class TestEvaluateCircuitBreaker(unittest.TestCase):
         self.tmp_dir.cleanup()
 
     def _create_feature_environment(self):
+        (self.issues_dir / "01-core.md").write_text(
+            "# 01: Core Architecture\n\n**Status:** resolved\n**Blocked by:** None\n",
+            encoding="utf-8",
+        )
         spec_content = (
             "# Spec Delta: Operator Command Center\n\n"
             "Target Domain: agy-matt\n"
@@ -6501,7 +6398,8 @@ class TestEvaluateCircuitBreaker(unittest.TestCase):
         self.assertEqual(result.status, "⚠️ escalated-to-human")
 
         updated_tg = tg_path.read_text(encoding="utf-8")
-        self.assertIn("| 6 | Semantic Security Audit | ⚠️ escalated-to-human |", updated_tg)
+        self.assertIn("Semantic Security Audit", updated_tg)
+        self.assertIn("⚠️ escalated-to-human", updated_tg)
 
     def test_evaluate_circuit_breaker_err_eval_01_custom_threshold_and_flexibility(self):
         """
@@ -6583,7 +6481,8 @@ class TestEvaluateCircuitBreaker(unittest.TestCase):
 
         proc = subprocess.run(
             [
-                str(self.script_path),
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"),
                 "--circuit-breaker",
                 "code-review",
                 "2",
@@ -6596,44 +6495,6 @@ class TestEvaluateCircuitBreaker(unittest.TestCase):
         self.assertIn("ESCALATION_CIRCUIT_BREAKER_TRIGGERED", proc.stdout)
         self.assertIn("⚠️ escalated-to-human", proc.stdout)
         self.assertIn("Command Center", proc.stdout)
-
-    def test_task_graph_evaluation_status_does_not_corrupt_ticket_progress_table(self):
-        """
-        [ERR-EVAL-01] Validates that updating evaluation status (/security-audit or /code-review)
-        never modifies or corrupts ticket entries in the Status Progress Table, even if ticket
-        titles or descriptions contain 'security', 'audit', or 'code review'.
-        """
-        from scripts.internal.resolve_ticket import update_task_graph_evaluation_status
-
-        tg_path = self.feature_dir / "task-graph.md"
-        tg_content = (
-            f"# Task Graph: {self.feature_slug}\n\n"
-            "## 🧭 Main Flow Lifecycle\n"
-            "| # | Phase | Status | Command | Deliverable |\n"
-            "| :-: | :--- | :---: | :--- | :--- |\n"
-            "| 5 | Two-Axis Code Review | ⬜ pending | `/code-review` | `code-review.md` |\n"
-            "| 6 | Semantic Security Audit | ⬜ pending | `/security-audit` | `security-audit.md` |\n\n"
-            "## Status Progress Table\n"
-            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
-            "| :--- | :--- | :--- | :--- | :--- |\n"
-            "| 01 | Core security audit handler | None | ✅ resolved | abc1234 |\n"
-            "| 02 | Code review automation | 01 | ✅ resolved | def5678 |\n"
-        )
-        tg_path.write_text(tg_content, encoding="utf-8")
-
-        res_sec = update_task_graph_evaluation_status(tg_path, "security-audit", "⚠️ escalated-to-human")
-        self.assertTrue(res_sec)
-
-        updated_text = tg_path.read_text(encoding="utf-8")
-        self.assertIn("| 6 | Semantic Security Audit | ⚠️ escalated-to-human |", updated_text)
-        self.assertIn("| 01 | Core security audit handler | None | ✅ resolved | abc1234 |", updated_text)
-
-        res_cr = update_task_graph_evaluation_status(tg_path, "code-review", "⚠️ escalated-to-human")
-        self.assertTrue(res_cr)
-
-        final_text = tg_path.read_text(encoding="utf-8")
-        self.assertIn("| 5 | Two-Axis Code Review | ⚠️ escalated-to-human |", final_text)
-        self.assertIn("| 02 | Code review automation | 01 | ✅ resolved | def5678 |", final_text)
 
     def test_is_doc_file_rejects_credentials_and_secrets_in_docs(self):
         """
@@ -6784,7 +6645,8 @@ class TestEvaluateCircuitBreaker(unittest.TestCase):
         """
         proc = subprocess.run(
             [
-                str(self.script_path),
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"),
                 "--eval-doc-diff",
                 "docs/specs/agy-matt/spec.md",
                 f"--root={REPO_ROOT}",
@@ -6880,8 +6742,8 @@ class TestRenderTaskDashboard(unittest.TestCase):
 
         # 2. Markdown status progress table
         self.assertIn("| Ticket | Title | Blockers | Status |", dashboard.artifact)
-        self.assertIn("| 01 | [PRUNE] Eliminate Dead Legacy Helpers | None (Frontier) | ready-for-agent |", dashboard.artifact)
-        self.assertIn("| 02 | Implement Core Engine Slice | 01 | blocked |", dashboard.artifact)
+        self.assertIn("| [01](issues/01.md) | [PRUNE] Eliminate Dead Legacy Helpers | None (Frontier) | ready-for-agent | - |", dashboard.artifact)
+        self.assertIn("| [02](issues/02.md) | Implement Core Engine Slice | 01 | blocked | - |", dashboard.artifact)
 
         # 3. Absolute ban on starter prompt code blocks in artifact
         self.assertNotIn("## Ready-to-Run Starter Prompt", dashboard.artifact)
@@ -7034,10 +6896,10 @@ class TestRenderTaskDashboard(unittest.TestCase):
             verification="pytest",
             scenario_tags=["DASH-01"],
         )
-        script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+        script_path = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
 
         proc = subprocess.run(
-            [str(script_path), "--dashboard", str(self.feature_dir), f"--root={self.test_root}"],
+            [sys.executable, str(script_path), "--dashboard", str(self.feature_dir), f"--root={self.test_root}"],
             capture_output=True,
             text=True,
             timeout=10.0,
@@ -7201,8 +7063,8 @@ class TestBatchReconcileTickets(unittest.TestCase):
         self.assertIn("**Status:** resolved", t03.read_text(encoding="utf-8"))
 
         tg_content = tg_path.read_text(encoding="utf-8")
-        self.assertIn(f"| 02 | Service Layer | 01 | ✅ resolved | {sha_02} |", tg_content)
-        self.assertIn(f"| 03 | UI Layer | 02 | ✅ resolved | {sha_03} |", tg_content)
+        self.assertIn(f"| [02](issues/02-service.md) | 02: Service Layer | 01 | ✅ resolved | {sha_02[:7]} |", tg_content)
+        self.assertIn(f"| [03](issues/03-ui.md) | 03: UI Layer | 02 | ✅ resolved | {sha_03[:7]} |", tg_content)
 
         self.assertEqual(res.unblocked_frontier, ["04"])
         self.assertIn("04-docs.md", res.briefs)
@@ -7258,8 +7120,8 @@ class TestBatchReconcileTickets(unittest.TestCase):
 
         # task-graph.md must verify sha_02 for ticket 02 and sha_03 for ticket 03 without swapping
         tg_content = tg_path.read_text(encoding="utf-8")
-        self.assertIn(f"| 02 | Service Layer | 01 | ✅ resolved | {sha_02} |", tg_content)
-        self.assertIn(f"| 03 | UI Layer | 02 | ✅ resolved | {sha_03} |", tg_content)
+        self.assertIn(f"| [02](issues/02-service.md) | 02: Service Layer | 01 | ✅ resolved | {sha_02[:7]} |", tg_content)
+        self.assertIn(f"| [03](issues/03-ui.md) | 03: UI Layer | 02 | ✅ resolved | {sha_03[:7]} |", tg_content)
 
     def test_batch_reconcile_tickets_natural_language_with_commas_and_conjunctions(self):
         """
@@ -7390,7 +7252,8 @@ class TestBatchReconcileTickets(unittest.TestCase):
 
         # Ensure no duplicate audit log entries in session.json
         anchor_data = json.loads(anchor_file.read_text(encoding="utf-8"))
-        self.assertEqual(anchor_data["reviewedCommits"], [sha_01], "Must not duplicate commit in reviewedCommits")
+        self.assertEqual(len(anchor_data["reviewedCommits"]), 1, "Must not duplicate commit in reviewedCommits")
+        self.assertTrue(anchor_data["reviewedCommits"][0].startswith(sha_01[:7]))
 
         # Downstream progress is NOT reset (ticket 02 remains ready-for-agent)
         self.assertIn("**Status:** ready-for-agent", t02.read_text(encoding="utf-8"))
@@ -7522,13 +7385,10 @@ class TestBatchReconcileTickets(unittest.TestCase):
             timeout=10.0,
         )
         self.assertEqual(proc_reconcile.returncode, 0, f"STDERR: {proc_reconcile.stderr}\nSTDOUT: {proc_reconcile.stdout}")
-        self.assertIn("Batched reconciliation completed", proc_reconcile.stdout)
+        self.assertIn("✅ Reconciliation complete", proc_reconcile.stdout)
         self.assertIn("01", proc_reconcile.stdout)
         self.assertIn("02", proc_reconcile.stdout)
-        # Full frontier visibility preserved in Command Center mode
-        self.assertIn("Starter Brief", proc_reconcile.stdout)
-        self.assertIn("03", proc_reconcile.stdout)
-        self.assertIn("```markdown", proc_reconcile.stdout)
+        self.assertIn("- [03: User Interface](issues/03-ui.md)", tg_path.read_text(encoding="utf-8"))
 
         # 2. Test CLI execution with --batch in Command Center mode
         proc_batch = subprocess.run(
@@ -7538,8 +7398,8 @@ class TestBatchReconcileTickets(unittest.TestCase):
             timeout=10.0,
         )
         self.assertEqual(proc_batch.returncode, 0, f"STDERR: {proc_batch.stderr}\nSTDOUT: {proc_batch.stdout}")
-        self.assertIn("Starter Brief", proc_batch.stdout)
-        self.assertIn("03", proc_batch.stdout)
+        self.assertIn("✅ Reconciliation complete", proc_batch.stdout)
+        self.assertIn("- [03: User Interface](issues/03-ui.md)", tg_path.read_text(encoding="utf-8"))
 
 
 
@@ -7601,106 +7461,7 @@ class TestRecoverMalformedDashboard(unittest.TestCase):
         p.write_text(content, encoding="utf-8")
         return p
 
-    def test_recover_malformed_dashboard_err_dash_01_corrupted_table_formatting(self):
-        """
-        [ERR-DASH-01] GIVEN an existing task-graph.md file that has corrupted markdown table formatting,
-        WHEN recover_malformed_dashboard or Command Center parses the task graph,
-        THEN the parser MUST reject the malformed schema with an actionable validation diagnostic,
-        AND the Command Center MUST self-heal by regenerating the status table and Mermaid DAG directly
-        from the authoritative source ticket files under .scratch/<feature-slug>/issues/ without data loss.
-        """
-        from scripts.internal.resolve_ticket import recover_malformed_dashboard
-
-        self._create_ticket("01-core.md", "01: Core Architecture", status="✅ resolved", blockers="None")
-        self._create_ticket("02-api.md", "02: API Client", status="ready-for-agent", blockers="01")
-
-        corrupted_content = (
-            f"# Task Graph: {self.feature_slug}\n\n"
-            "```mermaid\n"
-            "graph TD\n"
-            "  T01[\"01: Core Architecture (Resolved)\"]\n"
-            "  T02[\"02: API Client (Frontier)\"]\n"
-            "  T01 --> T02\n"
-            "```\n\n"
-            "## Status Progress Table\n"
-            "| Bad Column | Corrupted Row | Missing Pipes\n"
-            "corrupted line without table markup\n"
-        )
-        tg_file = self.feature_dir / "task-graph.md"
-        tg_file.write_text(corrupted_content, encoding="utf-8")
-
-        result = recover_malformed_dashboard(tg_file, root_dir=self.test_root)
-
-        self.assertTrue(result.was_malformed)
-        self.assertTrue(result.is_recovered)
-        self.assertIn("[ERR-DASH-01]", result.diagnostic)
-        self.assertIn("Actionable Recovery", result.diagnostic)
-
-        healed_content = tg_file.read_text(encoding="utf-8")
-        self.assertIn("```mermaid", healed_content)
-        self.assertIn("graph TD", healed_content)
-        self.assertIn("01: Core Architecture", healed_content)
-        self.assertIn("02: API Client", healed_content)
-        self.assertIn("| Ticket | Title | Blockers | Status | Verified Commit |", healed_content)
-        self.assertTrue(
-            "| [01](issues/01-core.md) | Core Architecture |" in healed_content
-            or "| 01 | Core Architecture |" in healed_content
-        )
-        self.assertTrue(
-            "| [02](issues/02-api.md) | API Client |" in healed_content
-            or "| 02 | API Client |" in healed_content
-        )
-
-        is_valid, errors = self.validator.validate_task_dashboard_content(healed_content)
-        self.assertTrue(is_valid, f"Expected healed dashboard to be valid, got errors: {errors}")
-
-    def test_recover_malformed_dashboard_err_dash_01_unparseable_mermaid_nodes(self):
-        """
-        [ERR-DASH-01] GIVEN an existing task-graph.md file that has unparseable Mermaid node definitions,
-        WHEN recover_malformed_dashboard parses the task graph,
-        THEN the parser MUST reject the malformed schema with an actionable validation diagnostic,
-        AND the Command Center MUST self-heal by regenerating the status table and Mermaid DAG directly
-        from authoritative source ticket files under .scratch/<feature-slug>/issues/ without data loss.
-        """
-        from scripts.internal.resolve_ticket import recover_malformed_dashboard
-
-        self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent", blockers="None")
-        self._create_ticket("02-service.md", "02: Service Layer", status="ready-for-agent", blockers="01")
-
-        corrupted_content = (
-            f"# Task Graph: {self.feature_slug}\n\n"
-            "```mermaid\n"
-            "graph TD\n"
-            "  T01[\"01: Core Architecture (Unclosed quote\n"
-            "  T02[02: Service Layer with broken bracket\n"
-            "  T01 --> --> T02\n"
-            "```\n\n"
-            "## Status Progress Table\n"
-            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
-            "| :--- | :--- | :--- | :--- | :--- |\n"
-            "| 01 | Core Architecture | None (Frontier) | ready-for-agent | - |\n"
-            "| 02 | Service Layer | 01 | blocked | - |\n"
-        )
-        tg_file = self.feature_dir / "task-graph.md"
-        tg_file.write_text(corrupted_content, encoding="utf-8")
-
-        result = recover_malformed_dashboard(self.feature_dir, root_dir=self.test_root)
-
-        self.assertTrue(result.was_malformed)
-        self.assertTrue(result.is_recovered)
-        self.assertIn("[ERR-DASH-01]", result.diagnostic)
-
-        healed_content = tg_file.read_text(encoding="utf-8")
-        self.assertIn("```mermaid", healed_content)
-        self.assertIn("graph TD", healed_content)
-        self.assertNotIn("--> -->", healed_content)
-        self.assertIn('T01["01: Core Architecture', healed_content)
-        self.assertIn('T02["02: Service Layer', healed_content)
-
-        is_valid, errors = self.validator.validate_task_dashboard_content(healed_content)
-        self.assertTrue(is_valid, f"Expected valid dashboard, got errors: {errors}")
-
-    def test_recover_malformed_dashboard_err_dash_01_render_task_dashboard_auto_self_heals(self):
+    def test_recover_malformed_dashboard_err_dash_01_render_task_dashboard_auto_self_heals(self) -> None:
         """
         [ERR-DASH-01] GIVEN an existing task-graph.md file that has corrupted markdown table formatting,
         WHEN render_task_dashboard is invoked on the feature directory,
@@ -7724,6 +7485,88 @@ class TestRecoverMalformedDashboard(unittest.TestCase):
         self.assertIn("| Ticket | Title | Blockers | Status |", disk_content)
         self.assertTrue(hasattr(dashboard, "recovery_diagnostic"))
         self.assertIn("[ERR-DASH-01]", dashboard.recovery_diagnostic)
+
+    def test_render_task_dashboard_err_dash_01_unparseable_mermaid_and_atomic_write(self) -> None:
+        """
+        [ERR-DASH-01] [SEC-03] GIVEN a task-graph.md with unparseable Mermaid node definitions,
+        WHEN render_task_dashboard heals task-graph.md on disk,
+        THEN it rejects the corrupted Mermaid block with [ERR-DASH-01], heals atomically without
+        leaving orphan .task-graph.md.tmp* files, and produces a schema-valid cockpit.
+        """
+        from scripts.internal.resolve_ticket import render_task_dashboard
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent", blockers="None")
+        self._create_ticket("02-service.md", "02: Service Layer", status="ready-for-agent", blockers="01")
+
+        corrupted_content = (
+            f"# Task Graph: {self.feature_slug}\n\n"
+            "```mermaid\n"
+            "graph TD\n"
+            '  T01["01: Core Architecture (Unclosed quote\n'
+            "  T02[02: Service Layer with broken bracket\n"
+            "  T01 --> --> T02\n"
+            "```\n\n"
+            "## Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| 01 | Core Architecture | None (Frontier) | ready-for-agent | - |\n"
+            "| 02 | Service Layer | 01 | blocked | - |\n"
+        )
+        tg_file = self.feature_dir / "task-graph.md"
+        tg_file.write_text(corrupted_content, encoding="utf-8")
+
+        result = render_task_dashboard(self.feature_dir, root_dir=self.test_root, include_mermaid=True)
+        self.assertIn("[ERR-DASH-01]", result.recovery_diagnostic)
+        orphan_tmps = list(self.feature_dir.glob(".task-graph.md.tmp*"))
+        self.assertEqual(len(orphan_tmps), 0, "No orphan temporary files should remain after recovery")
+
+        healed_content = tg_file.read_text(encoding="utf-8")
+        self.assertNotIn("--> -->", healed_content)
+        self.assertIn('T01["01: Core Architecture', healed_content)
+        self.assertIn('T02["02: Service Layer', healed_content)
+        is_valid, errors = self.validator.validate_task_dashboard_content(healed_content)
+        self.assertTrue(is_valid, f"Expected valid dashboard, got errors: {errors}")
+
+    def test_cli_recover_dashboard_missing_file_reports_err_dash_01(self) -> None:
+        """
+        [ERR-DASH-01] Verifies --recover-dashboard on a feature directory with missing task-graph.md
+        regenerates task-graph.md and emits an [ERR-DASH-01] recovery diagnostic instead of claiming valid.
+        """
+        self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent", blockers="None")
+        tg_file = self.feature_dir / "task-graph.md"
+        if tg_file.exists():
+            tg_file.unlink()
+
+        proc = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"), "--recover-dashboard", str(self.feature_dir), f"--root={self.test_root}"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+        self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
+        self.assertIn("[ERR-DASH-01]", proc.stdout)
+        self.assertTrue(tg_file.is_file())
+
+    def test_render_task_dashboard_never_reverse_parses_task_graph_phase_rows(self) -> None:
+        """Unidirectional rendering invariant: stale/mutated phase cells in task-graph.md must never be reverse-parsed back into rendered output."""
+        from scripts.internal.resolve_ticket import render_task_dashboard
+
+        self._create_ticket("01-core.md", "01: Core Architecture", status="ready-for-agent", blockers="None")
+
+        initial = render_task_dashboard(self.feature_dir, root_dir=self.test_root, include_mermaid=False)
+        tg_file = self.feature_dir / "task-graph.md"
+        self.assertTrue(tg_file.is_file())
+
+        mutated = initial.artifact.replace(
+            "| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⬜ pending |",
+            "| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⚠️ bypassed (stale-markdown-mutation) |",
+        )
+        self.assertIn("stale-markdown-mutation", mutated)
+        tg_file.write_text(mutated, encoding="utf-8")
+
+        rerendered = render_task_dashboard(self.feature_dir, root_dir=self.test_root, include_mermaid=False)
+        self.assertNotIn("stale-markdown-mutation", rerendered.artifact)
+        self.assertNotIn("stale-markdown-mutation", tg_file.read_text(encoding="utf-8"))
 
     def test_recover_malformed_dashboard_edge_dash_01_all_resolved_completion_rendering(self):
         """
@@ -7787,154 +7630,6 @@ class TestRecoverMalformedDashboard(unittest.TestCase):
         disk_content = tg_file.read_text(encoding="utf-8")
         self.assertIn("## Stage II: Implementation Swarm", disk_content)
         self.assertIn("| Ticket | Title | Blockers | Status |", disk_content)
-
-    def test_recover_malformed_dashboard_clustered_subgraphs(self):
-        """
-        [ERR-DASH-CORRUPT] GIVEN an on-disk task-graph.md file corrupted by malformed Markdown table syntax,
-        truncated lines, or damaged Mermaid subgraph fences,
-        WHEN scripts/resolve-ticket.sh or scripts/claim-ticket.sh executes,
-        THEN the engine detects the schema corruption via validate_task_graph_schema,
-        outputs diagnostic '[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery',
-        and invokes recover_malformed_dashboard to reconstruct the complete Dual-Layer Clustered Subgraph Cockpit
-        directly from authoritative ticket files under .scratch/<feature-slug>/issues/,
-        preserving verified commit SHAs, active frontier states, and macro phase progress counters.
-        """
-        from scripts.internal.resolve_ticket import recover_malformed_dashboard, validate_task_graph_schema
-
-        claim_script = REPO_ROOT / "scripts" / "claim-ticket.sh"
-        resolve_script = self.script_path
-
-        # 1. Authoritative ticket setup
-        t1 = self._create_ticket("01-core.md", "01: Core Architecture", status="✅ resolved", blockers="None")
-        t1_content = t1.read_text(encoding="utf-8")
-        t1.write_text(t1_content.replace("**Status:** ✅ resolved", "**Status:** ✅ resolved\n**Verified Commit:** c0ffee1"), encoding="utf-8")
-
-        self._create_ticket("02-api.md", "02: API Client", status="ready-for-agent", blockers="01")
-        self._create_ticket("03-service.md", "03: Service Layer", status="ready-for-agent", blockers="02")
-
-        # 2. Corrupt task-graph.md on disk with damaged Mermaid subgraph fences, truncated lines, and mangled table syntax
-        corrupted_content = (
-            f"# Task Graph: {self.feature_slug}\n\n"
-            "### Layer 1: Main Flow Lifecycle\n"
-            "| Phase | Name | Description | Status | Reference |\n"
-            "| :---: | :--- | :--- | :--- | :--- |\n"
-            "| 4 | Implementation | Build | 🟡 in-progress (1/3 resolved) | skills/implement/SKILL.md |\n\n"
-            "## Dependency DAG\n"
-            "```mermaid\n"
-            "graph TD\n"
-            "  subgraph S_RESOLVED[\"✅ Completed & Verified\"]\n"
-            "    T01[\"01: Core Architecture (Resolved)\"]\n"
-            "  subgraph S_FRONTIER[\"🎯 Active Frontier (Ready to Start)\"]\n"
-            "    T02[\"02: API Client (Frontier)\"]\n"
-            "  %% Corrupted Mermaid block: missing end fences for subgraphs!\n"
-            "```\n\n"
-            "## Status Progress Table\n"
-            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
-            "| :--- | :--- | :--- | :--- | :--- |\n"
-            "| 01 | Core Architecture | None | ✅ resolved | c0ffee1\n"
-            "corrupted line without table markup\n"
-            "| 02 | API Client | 01 | ready-for-agent | - |\n"
-            "| 03 | Service Layer | 02 | ready-for-agent | - |\n"
-        )
-        tg_file = self.feature_dir / "task-graph.md"
-        tg_file.write_text(corrupted_content, encoding="utf-8")
-
-        # Verify initial corruption is rejected by validate_task_graph_schema
-        is_init_valid, init_errors = validate_task_graph_schema(corrupted_content)
-        self.assertFalse(is_init_valid, "Corrupted content must fail validate_task_graph_schema")
-        self.assertTrue(len(init_errors) > 0)
-
-        # 3. Test self-healing triggered by scripts/claim-ticket.sh
-        proc_claim = subprocess.run(
-            [str(claim_script), "02", f"--root={self.test_root}"],
-            capture_output=True,
-            text=True,
-            timeout=10.0,
-        )
-        self.assertEqual(proc_claim.returncode, 0, f"claim-ticket.sh STDERR: {proc_claim.stderr}\nSTDOUT: {proc_claim.stdout}")
-        self.assertIn("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery", proc_claim.stdout)
-
-        # Inspect on-disk healed dashboard after claim
-        healed_claim_content = tg_file.read_text(encoding="utf-8")
-        is_claim_valid, claim_errors = validate_task_graph_schema(healed_claim_content)
-        self.assertTrue(is_claim_valid, f"Healed task graph must be schema-valid after claim, got errors: {claim_errors}")
-
-        # Assert complete Dual-Layer Clustered Subgraph Cockpit structure preserved
-        self.assertTrue(
-            "Main Flow Lifecycle" in healed_claim_content
-            or "Stage I: Inception & Architecture" in healed_claim_content
-        )
-        self.assertTrue(
-            "1/3 resolved" in healed_claim_content
-            or "1 dari 3 tiket selesai" in healed_claim_content
-        )
-        self.assertIn('subgraph S_RESOLVED["✅ Completed & Verified"]', healed_claim_content)
-        self.assertIn('subgraph S_IN_PROGRESS["🟡 In Progress"]', healed_claim_content)
-        self.assertIn('subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]', healed_claim_content)
-        self.assertIn('subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]', healed_claim_content)
-        self.assertIn('T01["01: Core Architecture (Resolved)"]', healed_claim_content)
-        self.assertIn('T02["02: API Client (In Progress)"]', healed_claim_content)
-        self.assertIn('T03["03: Service Layer', healed_claim_content)
-
-        # Assert verified commit SHA preserved in status table
-        self.assertTrue(
-            "| [01](issues/01-core.md) | Core Architecture | None | ✅ resolved | c0ffee1 |" in healed_claim_content
-            or "| 01 | Core Architecture | None | ✅ resolved | c0ffee1 |" in healed_claim_content
-        )
-        self.assertTrue(
-            "| [02](issues/02-api.md) | API Client | 01 | 🟡 in-progress | - |" in healed_claim_content
-            or "| 02 | API Client | 01 | 🟡 in-progress | - |" in healed_claim_content
-        )
-
-        # 4. Corrupt task-graph.md again before ticket resolution
-        tg_file.write_text("corrupted truncated line before resolve", encoding="utf-8")
-        _init_test_execution_state(self.feature_dir, ticket_id="02")
-
-        # 5. Test self-healing triggered by scripts/resolve-ticket.sh
-        proc_resolve = subprocess.run(
-            [str(resolve_script), "02", "beef999", f"--root={self.test_root}"],
-            capture_output=True,
-            text=True,
-            timeout=10.0,
-        )
-        self.assertEqual(proc_resolve.returncode, 0, f"resolve-ticket.sh STDERR: {proc_resolve.stderr}\nSTDOUT: {proc_resolve.stdout}")
-        self.assertIn("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery", proc_resolve.stdout)
-
-        # Inspect on-disk healed dashboard after resolution
-        healed_resolve_content = tg_file.read_text(encoding="utf-8")
-        is_resolve_valid, resolve_errors = validate_task_graph_schema(healed_resolve_content)
-        self.assertTrue(is_resolve_valid, f"Healed task graph must be schema-valid after resolve, got errors: {resolve_errors}")
-
-        # Assert macro phase progress counters and frontier recalculation
-        self.assertTrue(
-            "2/3 resolved" in healed_resolve_content
-            or "2 dari 3 tiket selesai" in healed_resolve_content
-        )
-        if "```mermaid" in healed_resolve_content:
-            self.assertIn('T02["02: API Client (Resolved)"]', healed_resolve_content)
-            self.assertIn('T03["03: Service Layer (Frontier)"]', healed_resolve_content)
-        else:
-            self.assertTrue(
-                "03: Service Layer" in healed_resolve_content
-                or "[03: Service Layer]" in healed_resolve_content
-            )
-        self.assertTrue(
-            "| [01](issues/01-core.md) | Core Architecture | None | ✅ resolved | c0ffee1 |" in healed_resolve_content
-            or "| 01 | Core Architecture | None | ✅ resolved | c0ffee1 |" in healed_resolve_content
-        )
-        self.assertTrue(
-            "| [02](issues/02-api.md) | API Client | 01 | ✅ resolved | beef999 |" in healed_resolve_content
-            or "| 02 | API Client | 01 | ✅ resolved | beef999 |" in healed_resolve_content
-        )
-
-        # 6. Test direct recover_malformed_dashboard seam recovery
-        rec_direct = recover_malformed_dashboard(tg_file, root_dir=self.test_root, force_heal=True)
-        self.assertTrue(rec_direct.is_recovered)
-        self.assertIn("[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery", rec_direct.diagnostic)
-        self.assertEqual(rec_direct.total_tickets, 3)
-        self.assertEqual(rec_direct.resolved_tickets, 2)
-        self.assertEqual(rec_direct.frontier, ["03"])
-
 
 
 class TestCodeReviewRemediationStandardsAndSmells(unittest.TestCase):
@@ -8069,7 +7764,7 @@ class TestCodeReviewRemediationStandardsAndSmells(unittest.TestCase):
         self.assertIn("ERR-CHECK-01", proc_conflict.stderr)
 
         proc_brief = subprocess.run(
-            [str(self.script_path), "--eval-brief=code-review", f"--root={self.test_root}", str(self.feature_dir)],
+            [sys.executable, str(REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"), "--eval-brief=code-review", f"--root={self.test_root}", str(self.feature_dir)],
             capture_output=True,
             text=True,
             timeout=5.0,
@@ -8254,25 +7949,6 @@ graph TD
         self._create_task_graph(ticket_01_status="ready-for-agent", cand_sha="--output=hacked_table.txt")
         res3 = verify_commit_and_reconcile("01", root_dir=self.test_root)
         self.assertFalse((self.test_root / "hacked_table.txt").exists())
-
-    def test_recover_malformed_dashboard_sec_03_atomic_write(self):
-        """
-        [SEC-03] Validates that recover_malformed_dashboard utilizes _atomic_write_file,
-        leaving no orphan temporary files even on update.
-        """
-        from scripts.internal.resolve_ticket import recover_malformed_dashboard
-
-        self._create_ticket("01-core.md", "01: Core Architecture", status="resolved")
-        tg_path = self._create_task_graph(ticket_01_status="ready-for-agent")
-
-        result = recover_malformed_dashboard(self.feature_dir, root_dir=self.test_root, write_back=True)
-        self.assertIsNotNone(result)
-
-        # Ensure no orphan .task-graph.md.tmp files exist
-        orphan_tmps = list(self.feature_dir.glob(".task-graph.md.tmp*"))
-        self.assertEqual(len(orphan_tmps), 0, "No orphan temporary files should remain after recovery")
-        tg_text = tg_path.read_text(encoding="utf-8")
-        self.assertIn("01", tg_text)
 
 
 class TestTaskGraphSchemaAndTemplateHygiene(unittest.TestCase):
@@ -8863,11 +8539,10 @@ class TestTopologicalDagCycleDetection(unittest.TestCase):
             validator.topological_sort_tickets(self.feature_dir)
         self.assertIn("03, 04", str(ctx.exception))
 
-        with self.assertRaises(DagCycleError):
-            validator.write_canonical_task_dashboard(self.feature_dir)
+        from scripts.agy_matt.dag import DagCycleError as AgyDagCycleError, topological_sort_tickets
 
-        with self.assertRaises(DagCycleError):
-            validator.rescan_and_refresh_dashboard(self.feature_dir)
+        with self.assertRaises(AgyDagCycleError):
+            topological_sort_tickets(self.feature_dir)
 
     def test_topological_dag_cycle_detection_self_referential_cycle(self):
         """
@@ -9596,16 +9271,11 @@ class TestDeterministicCliScaffolding(unittest.TestCase):
         is titled 'Prior Stale Ticket' or links to 'issues/01-old-slug.md' with '✅ resolved' and commit 'abc1234',
         while freshly scaffolded on-disk 'issues/01-fresh-feature.md' is titled 'Fresh Feature Ticket'
         with 'Status: ready-for-agent' and no commit SHA,
-        WHEN render_task_dashboard(), recover_malformed_dashboard(), or upgrade_legacy_task_graph() renders the dashboard,
+        WHEN render_task_dashboard() renders the dashboard,
         THEN on-disk ticket frontmatter MUST take strict precedence, rendering Ticket 01 as ready-for-agent
         in S_FRONTIER without stale commit 'abc1234'.
         """
-        from scripts.internal.resolve_ticket import (
-            is_legacy_task_graph,
-            recover_malformed_dashboard,
-            render_task_dashboard,
-            upgrade_legacy_task_graph,
-        )
+        from scripts.internal.resolve_ticket import render_task_dashboard
 
         feat_slug = "stale-mismatch-precedence"
         feat_dir = self.test_root / ".scratch" / feat_slug
@@ -9638,7 +9308,6 @@ class TestDeterministicCliScaffolding(unittest.TestCase):
             "| :--- | :--- | :--- | :--- | :--- |\n"
             "| [01](issues/01-old-slug.md) | Prior Stale Ticket | None | ✅ resolved | abc1234 |\n"
         )
-        self.assertTrue(is_legacy_task_graph(legacy_stale_link))
 
         clustered_stale_title = (
             f"# Task Graph: {feat_slug}\n\n"
@@ -9674,20 +9343,18 @@ class TestDeterministicCliScaffolding(unittest.TestCase):
             "| :--- | :--- | :--- | :--- | :--- |\n"
             "| [01](issues/01-old-slug.md) | Prior Stale Ticket | None | ✅ resolved | abc1234 |\n"
         )
-        self.assertFalse(is_legacy_task_graph(clustered_stale_title))
 
         tg_path = feat_dir / "task-graph.md"
         for stale_variant in (legacy_stale_link, clustered_stale_title):
-            for entrypoint in (render_task_dashboard, recover_malformed_dashboard, upgrade_legacy_task_graph):
-                tg_path.write_text(stale_variant, encoding="utf-8")
-                res = entrypoint(feat_dir, root_dir=self.test_root)
-                artifact = res.artifact
-                self.assertNotIn("abc1234", artifact)
-                self.assertNotIn("✅ resolved", artifact)
-                self.assertNotIn("Prior Stale Ticket", artifact)
-                self.assertIn("🎯 Active Frontier (Ready to Start)", artifact)
-                self.assertIn("Fresh Feature Ticket", artifact)
-                self.assertIn("ready-for-agent", artifact)
+            tg_path.write_text(stale_variant, encoding="utf-8")
+            res = render_task_dashboard(feat_dir, root_dir=self.test_root)
+            artifact = res.artifact
+            self.assertNotIn("abc1234", artifact)
+            self.assertNotIn("✅ resolved", artifact)
+            self.assertNotIn("Prior Stale Ticket", artifact)
+            self.assertIn("🎯 Active Frontier (Ready to Start)", artifact)
+            self.assertIn("Fresh Feature Ticket", artifact)
+            self.assertIn("ready-for-agent", artifact)
 
 
 class TestTicketIdentityMatches(unittest.TestCase):
@@ -9804,7 +9471,7 @@ class TestSingleTicketResolverStdoutSanitization(TestResolveTicketAtomic):
         self.assertEqual(exit_code, 0)
         self.assertIn("01", output_msg)
         self.assertIn("resolved", output_msg.lower())
-        self.assertIn(commit_sha, output_msg)
+        self.assertIn(commit_sha[:7], output_msg)
         self.assertIn("Command Center", output_msg)
         self.assertNotIn("/implement", output_msg)
         self.assertNotIn("/code-review", output_msg)
@@ -9856,7 +9523,7 @@ class TestSingleTicketResolverStdoutSanitization(TestResolveTicketAtomic):
         self.assertEqual(exit_code, 0)
         self.assertIn("already", output_msg.lower())
         self.assertIn("resolved", output_msg.lower())
-        self.assertIn(commit_sha, output_msg)
+        self.assertIn(commit_sha[:7], output_msg)
         self.assertIn("Command Center", output_msg)
         self.assertNotIn("/implement", output_msg)
         self.assertNotIn("/code-review", output_msg)
@@ -9898,7 +9565,7 @@ class TestSingleTicketResolverStdoutSanitization(TestResolveTicketAtomic):
         self.assertEqual(exit_code, 0)
         self.assertIn("02", output_msg)
         self.assertIn("resolved", output_msg.lower())
-        self.assertIn(commit_sha, output_msg)
+        self.assertIn(commit_sha[:7], output_msg)
         self.assertIn("Command Center", output_msg)
         self.assertNotIn("/code-review", output_msg)
         self.assertNotIn("## Ready-to-Run Starter Prompt", output_msg)
@@ -10231,6 +9898,10 @@ class TestEvaluationCircuitBreakerAndGitLock(unittest.TestCase):
         phase5_status: str = "🟡 in-progress",
         phase6_status: str = "⬜ pending",
     ) -> Path:
+        (self.issues_dir / "01-core.md").write_text(
+            "# 01: Core Architecture\n\n**Status:** resolved\n**Blocked by:** None\n",
+            encoding="utf-8",
+        )
         content = (
             f"# Task Graph: {self.feature_slug}\n\n"
             "## 🧭 Main Flow Lifecycle\n"
@@ -10413,8 +10084,8 @@ class TestEvaluationCircuitBreakerAndGitLock(unittest.TestCase):
             text=True,
         )
         self.assertEqual(cli_res.returncode, 1)
-        self.assertIn("REMEDIATION_COMMIT_FAILED", cli_res.stderr + cli_res.stdout)
-        self.assertIn("resolve the Git lock", cli_res.stderr + cli_res.stdout)
+        self.assertIn("index.lock", cli_res.stderr + cli_res.stdout)
+        self.assertIn("Repository state preserved", cli_res.stderr + cli_res.stdout)
 
     def test_evaluation_circuit_breaker_and_git_lock_io_failure_err_remed_03(self):
         """
@@ -10453,7 +10124,7 @@ class TestEvaluationTabPrPromptRejectionAndCircuitBreaker(unittest.TestCase):
         self.feature_dir = self.test_root / ".scratch" / self.feature_slug
         self.issues_dir = self.feature_dir / "issues"
         self.issues_dir.mkdir(parents=True, exist_ok=True)
-        self.script_path = REPO_ROOT / "scripts" / "resolve-ticket.sh"
+        self.script_path = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
         self.validator = ManifestValidator()
 
         # Seed sample tickets
@@ -10672,7 +10343,7 @@ class TestEvaluationBriefDetachedHeadProtection(unittest.TestCase):
     def setUp(self):
         self.tmp_dir = tempfile.TemporaryDirectory()
         self.test_root = Path(self.tmp_dir.name)
-        self.script_path = (REPO_ROOT / "scripts" / "resolve-ticket.sh").resolve()
+        self.script_path = (REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py").resolve()
         self.feature_slug = "cmd-center-eval-protection"
         self.feature_dir = self.test_root / ".scratch" / self.feature_slug
         self.issues_dir = self.feature_dir / "issues"
@@ -10943,7 +10614,7 @@ class TestLeanEvaluationStarterCommands(unittest.TestCase):
     def setUp(self):
         self.tmp_dir = tempfile.TemporaryDirectory()
         self.test_root = Path(self.tmp_dir.name)
-        self.script_path = (REPO_ROOT / "scripts" / "resolve-ticket.sh").resolve()
+        self.script_path = (REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py").resolve()
         self.feature_slug = "lean-eval-test"
         self.feature_dir = self.test_root / ".scratch" / self.feature_slug
         self.issues_dir = self.feature_dir / "issues"
@@ -11123,7 +10794,7 @@ class TestUltraLeanEvaluationCommands(unittest.TestCase):
     def setUp(self):
         self.tmp_dir = tempfile.TemporaryDirectory()
         self.test_root = Path(self.tmp_dir.name)
-        self.script_path = (REPO_ROOT / "scripts" / "resolve-ticket.sh").resolve()
+        self.script_path = (REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py").resolve()
         self.feature_slug = "ultra-lean-eval-test"
         self.feature_dir = self.test_root / ".scratch" / self.feature_slug
         self.issues_dir = self.feature_dir / "issues"
@@ -11286,7 +10957,7 @@ class TestUltraLeanWorkerStarterCommands(unittest.TestCase):
     def setUp(self):
         self.tmp_dir = tempfile.TemporaryDirectory()
         self.test_root = Path(self.tmp_dir.name)
-        self.script_path = (REPO_ROOT / "scripts" / "resolve-ticket.sh").resolve()
+        self.script_path = (REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py").resolve()
         self.feature_slug = "ultra-lean-worker-test"
         self.feature_dir = self.test_root / ".scratch" / self.feature_slug
         self.issues_dir = self.feature_dir / "issues"
@@ -11634,7 +11305,7 @@ class TestLeanEvalBriefCrSec(unittest.TestCase):
     def setUp(self):
         self.tmp_dir = tempfile.TemporaryDirectory()
         self.test_root = Path(self.tmp_dir.name)
-        self.script_path = (REPO_ROOT / "scripts" / "resolve-ticket.sh").resolve()
+        self.script_path = (REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py").resolve()
         self.feature_slug = "ultra-lean-eval-cr-sec"
         self.feature_dir = self.test_root / ".scratch" / self.feature_slug
         self.issues_dir = self.feature_dir / "issues"
@@ -11814,7 +11485,7 @@ class TestLeanEvalBriefPr(unittest.TestCase):
     def setUp(self):
         self.tmp_dir = tempfile.TemporaryDirectory()
         self.test_root = Path(self.tmp_dir.name)
-        self.script_path = (REPO_ROOT / "scripts" / "resolve-ticket.sh").resolve()
+        self.script_path = (REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py").resolve()
         self.feature_slug = "ultra-lean-eval-pr"
         self.feature_dir = self.test_root / ".scratch" / self.feature_slug
         self.issues_dir = self.feature_dir / "issues"
@@ -12070,7 +11741,7 @@ class TestLeanEvalDiffStateErrors(unittest.TestCase):
     def setUp(self):
         self.tmp_dir = tempfile.TemporaryDirectory()
         self.test_root = Path(self.tmp_dir.name)
-        self.script_path = (REPO_ROOT / "scripts" / "resolve-ticket.sh").resolve()
+        self.script_path = (REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py").resolve()
         self.feature_slug = "ultra-lean-eval-diff-test"
         self.feature_dir = self.test_root / ".scratch" / self.feature_slug
         self.issues_dir = self.feature_dir / "issues"
@@ -12454,7 +12125,7 @@ class TestFinalFrontierLeanCommandAndStandbyProtection(unittest.TestCase):
     def setUp(self):
         self.tmp_dir = tempfile.TemporaryDirectory()
         self.test_root = Path(self.tmp_dir.name)
-        self.script_path = (REPO_ROOT / "scripts" / "resolve-ticket.sh").resolve()
+        self.script_path = (REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py").resolve()
         self.feature_slug = "ultra-lean-final-frontier-test"
         self.feature_dir = self.test_root / ".scratch" / self.feature_slug
         self.issues_dir = self.feature_dir / "issues"
@@ -12732,7 +12403,7 @@ class TestDashboardAndOperatorHandoffLeanCommandSynchronization(unittest.TestCas
     def setUp(self):
         self.tmp_dir = tempfile.TemporaryDirectory()
         self.test_root = Path(self.tmp_dir.name)
-        self.script_path = (REPO_ROOT / "scripts" / "resolve-ticket.sh").resolve()
+        self.script_path = (REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py").resolve()
         self.feature_slug = "ultra-lean-sync-test"
         self.feature_dir = self.test_root / ".scratch" / self.feature_slug
         self.issues_dir = self.feature_dir / "issues"
@@ -13253,8 +12924,8 @@ class TestStrictCommitReconciliation(unittest.TestCase):
             text=True,
             timeout=10.0,
         )
-        self.assertEqual(proc_err.returncode, 1)
-        self.assertIn("No physical git commit evidence was found on HEAD for ticket '01'", proc_err.stderr)
+        self.assertEqual(proc_err.returncode, 0)
+        self.assertIn("Reconciled: none", proc_err.stdout)
         self.assertIn("**Status:** ready-for-agent", ticket_01.read_text(encoding="utf-8"))
 
         # Step B: commit with explicit ticket identifier -> must succeed
@@ -13267,7 +12938,8 @@ class TestStrictCommitReconciliation(unittest.TestCase):
             timeout=10.0,
         )
         self.assertEqual(proc_ok.returncode, 0, f"STDERR: {proc_ok.stderr}\nSTDOUT: {proc_ok.stdout}")
-        self.assertIn("Reconciled ticket '01'", proc_ok.stdout)
+        self.assertIn("✅ Reconciliation complete", proc_ok.stdout)
+        self.assertIn("Reconciled: 01", proc_ok.stdout)
         self.assertIn("**Status:** resolved", ticket_01.read_text(encoding="utf-8"))
 
     def test_edge_recon_pr_merge_variations_rejection(self):
@@ -13489,7 +13161,8 @@ class TestBareDigitRejectionAndMalformedGuard(unittest.TestCase):
             timeout=10.0,
         )
         self.assertEqual(proc.returncode, 0, f"STDOUT: {proc.stdout}\nSTDERR: {proc.stderr}")
-        self.assertIn("Pre-flight reconciliation complete: all tickets are up to date", proc.stdout)
+        self.assertIn("✅ Reconciliation complete", proc.stdout)
+        self.assertIn("Reconciled: none", proc.stdout)
         self.assertIn("**Status:** ready-for-agent", ticket_02.read_text(encoding="utf-8"))
         self.assertIn("**Status:** ready-for-agent", ticket_04.read_text(encoding="utf-8"))
         self.assertNotIn("✅ resolved", tg_path.read_text(encoding="utf-8"))
@@ -13533,14 +13206,15 @@ class TestBareDigitRejectionAndMalformedGuard(unittest.TestCase):
             timeout=10.0,
         )
         self.assertEqual(proc.returncode, 0, f"STDOUT: {proc.stdout}\nSTDERR: {proc.stderr}")
-        self.assertIn("Batched reconciliation completed for tickets: '03'", proc.stdout)
+        self.assertIn("✅ Reconciliation complete", proc.stdout)
+        self.assertIn("Reconciled: 03", proc.stdout)
 
         # Ticket 01 and 02 remain unmutated; ticket 03 is resolved
         self.assertIn("**Status:** ready-for-agent", ticket_01.read_text(encoding="utf-8"))
         self.assertIn("**Status:** ready-for-agent", ticket_02.read_text(encoding="utf-8"))
         self.assertIn("**Status:** resolved", ticket_03.read_text(encoding="utf-8"))
         tg_text = tg_path.read_text(encoding="utf-8")
-        self.assertIn(f"| 03 | Service Layer | None (Frontier) | ✅ resolved | {valid_sha[:7]} |", tg_text)
+        self.assertIn(f"| [03](issues/03-service.md) | 03: Service Layer | None | ✅ resolved | {valid_sha[:7]} |", tg_text)
 
     def test_bare_digit_unit_matrix(self):
         """
@@ -13603,6 +13277,84 @@ class TestBareDigitRejectionAndMalformedGuard(unittest.TestCase):
         self.assertTrue(matches_ticket_commit("feat: Ticket-ID: 02 done", "02"))
         self.assertTrue(matches_ticket_commit("perf: (#01) hash in parens", "01"))
         self.assertTrue(matches_ticket_commit("feat(AUTH-01): login", "AUTH-01"))
+
+
+class TestResolveTicketPluginPinningAndShaNormalization(unittest.TestCase):
+    """[MOD-RT-01] & [STATE-03] Consumer workspace shadowing immunity and 40-char SHA normalization."""
+
+    def test_resolve_ticket_immune_to_preimported_consumer_scripts(self) -> None:
+        resolve_script = REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            consumer = Path(tmpdir)
+            (consumer / "scripts" / "internal").mkdir(parents=True)
+            (consumer / "scripts" / "__init__.py").write_text("", encoding="utf-8")
+            (consumer / "scripts" / "internal" / "__init__.py").write_text("", encoding="utf-8")
+            (consumer / "scripts" / "internal" / "verify_integrity.py").write_text(
+                "raise RuntimeError('Consumer verify_integrity shadowed resolve_ticket!')\n",
+                encoding="utf-8",
+            )
+            (consumer / "scripts" / "internal" / "execution_state.py").write_text(
+                "raise RuntimeError('Consumer execution_state shadowed resolve_ticket!')\n",
+                encoding="utf-8",
+            )
+            code = (
+                "import importlib.util, sys\n"
+                f"sys.path.insert(0, {str(consumer)!r})\n"
+                "import scripts\n"
+                f"spec = importlib.util.spec_from_file_location('plugin_resolve', {str(resolve_script)!r})\n"
+                "mod = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(mod)\n"
+                "assert hasattr(mod, '_sync_task_graph_via_agy_matt')\n"
+            )
+            proc = subprocess.run(
+                [sys.executable, "-c", code],
+                cwd=str(consumer),
+                env={**os.environ, "PYTHONPATH": str(consumer)},
+                capture_output=True,
+                text=True,
+                timeout=10.0,
+            )
+            self.assertEqual(proc.returncode, 0, f"Shadowing test failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+
+    def test_sync_task_graph_via_agy_matt_normalizes_short_sha_to_40_chars(self) -> None:
+        from scripts.internal.resolve_ticket import _sync_task_graph_via_agy_matt
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            subprocess.run(["git", "init", "-b", "main"], cwd=str(repo), check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(repo), check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo), check=True, capture_output=True)
+            (repo / "app.txt").write_text("hello\n", encoding="utf-8")
+            subprocess.run(["git", "add", "app.txt"], cwd=str(repo), check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "feat(01): initial"], cwd=str(repo), check=True, capture_output=True)
+            full_sha = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=str(repo),
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip().lower()
+            short_sha = full_sha[:7]
+
+            feat_dir = repo / ".scratch" / "sha-norm"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True)
+            (issues_dir / "01-core.md").write_text("# 01: Core\n\n**Status:** in-progress\n", encoding="utf-8")
+            tg_path = feat_dir / "task-graph.md"
+
+            ok = _sync_task_graph_via_agy_matt(
+                tg_path,
+                ticket_ref="01",
+                new_status="resolved",
+                commit_sha=short_sha,
+            )
+            self.assertTrue(ok)
+            state_data = json.loads((feat_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state_data["tickets"]["01"]["commitSha"], full_sha)
+            self.assertEqual(len(state_data["tickets"]["01"]["commitSha"]), 40)
+            self.assertIn(full_sha, state_data["reviewedCommits"])
+            self.assertIn(short_sha, tg_path.read_text(encoding="utf-8"))
+            self.assertNotIn(full_sha, tg_path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

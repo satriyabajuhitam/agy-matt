@@ -457,6 +457,131 @@ else
   fail "enable-in-project.sh --copy did not fail as expected on unwritable destination (exit: $ERR_EXIT_12, out: $ERR_OUT_12)"
 fi
 
+# Test 19: [PARITY-03] & [EDGE-PARITY-02] Executable scripts/agy-matt, recursive bytecode purging, and obsolete module cleanup
+echo "Test 19: [PARITY-03] & [EDGE-PARITY-02] agy-matt parity, recursive bytecode purging, and upgrade cleanup"
+MOCK_SRC_P3="${TEST_TMP_DIR}/mock_src_parity03"
+mkdir -p "${MOCK_SRC_P3}"
+echo '{"name": "agy-matt"}' > "${MOCK_SRC_P3}/plugin.json"
+echo '{"hooks": []}' > "${MOCK_SRC_P3}/hooks.json"
+echo "fake-icon" > "${MOCK_SRC_P3}/icon.png"
+echo "# agy-matt" > "${MOCK_SRC_P3}/README.md"
+mkdir -p "${MOCK_SRC_P3}/skills/tdd" "${MOCK_SRC_P3}/agents" "${MOCK_SRC_P3}/rules" "${MOCK_SRC_P3}/hooks" "${MOCK_SRC_P3}/templates" "${MOCK_SRC_P3}/schemas"
+mkdir -p "${MOCK_SRC_P3}/scripts/agy_matt/__pycache__" "${MOCK_SRC_P3}/scripts/internal/__pycache__"
+printf '#!/usr/bin/env python3\nprint("ok")\n' > "${MOCK_SRC_P3}/scripts/agy-matt"
+chmod 644 "${MOCK_SRC_P3}/scripts/agy-matt"
+echo "" > "${MOCK_SRC_P3}/scripts/agy_matt/__init__.py"
+echo "def main(): return 0" > "${MOCK_SRC_P3}/scripts/agy_matt/cli.py"
+touch "${MOCK_SRC_P3}/scripts/agy_matt/__pycache__/cli.cpython-310.pyc"
+touch "${MOCK_SRC_P3}/scripts/agy_matt/stale.pyc"
+touch "${MOCK_SRC_P3}/scripts/internal/__pycache__/old.cpython-310.pyc"
+touch "${MOCK_SRC_P3}/scripts/internal/old.pyc"
+
+EDGE_PROJ="${TEST_TMP_DIR}/edge_parity02_proj"
+mkdir -p "${EDGE_PROJ}/.agents/plugins/agy-matt/scripts/agy_matt/__pycache__"
+echo "obsolete = True" > "${EDGE_PROJ}/.agents/plugins/agy-matt/scripts/agy_matt/obsolete_module.py"
+touch "${EDGE_PROJ}/.agents/plugins/agy-matt/scripts/agy_matt/__pycache__/obsolete_module.cpython-310.pyc"
+
+"$ENABLE_SCRIPT" "$EDGE_PROJ" --path "$MOCK_SRC_P3" --copy >/dev/null
+EDGE_INST="${EDGE_PROJ}/.agents/plugins/agy-matt"
+EDGE_PYCACHE=$(find "${EDGE_INST}/scripts" -type d -name "__pycache__" | wc -l)
+EDGE_PYC=$(find "${EDGE_INST}/scripts" -type f -name "*.pyc" | wc -l)
+if [[ -x "${EDGE_INST}/scripts/agy-matt" && -f "${EDGE_INST}/scripts/agy_matt/cli.py" && ! -e "${EDGE_INST}/scripts/agy_matt/obsolete_module.py" && "$EDGE_PYCACHE" -eq 0 && "$EDGE_PYC" -eq 0 ]]; then
+  pass "enable-in-project.sh --copy deployed +x scripts/agy-matt, purged all bytecode caches, and removed obsolete_module.py"
+else
+  fail "enable-in-project.sh --copy parity/upgrade check failed (pycache=${EDGE_PYCACHE}, pyc=${EDGE_PYC})"
+fi
+
+# Test 20: [DRIFT-01] Actionable [DRIFT-WARNING] emitted on --verify when consumer has stale scripts/internal copies
+echo "Test 20: [DRIFT-01] Consumer script-drift detection in --verify"
+DRIFT_VERIFY_PROJ="${TEST_TMP_DIR}/drift_verify_proj"
+mkdir -p "${DRIFT_VERIFY_PROJ}/scripts/internal"
+"$ENABLE_SCRIPT" "$DRIFT_VERIFY_PROJ" --path "$PLUGIN_ROOT" --copy >/dev/null
+echo "# stale" > "${DRIFT_VERIFY_PROJ}/scripts/internal/resolve_ticket.py"
+echo "# stale" > "${DRIFT_VERIFY_PROJ}/scripts/internal/verify_integrity.py"
+
+set +e
+DRIFT_VERIFY_OUT=$("$ENABLE_SCRIPT" "$DRIFT_VERIFY_PROJ" --verify 2>&1)
+DRIFT_VERIFY_EXIT=$?
+set -e
+
+if [[ "$DRIFT_VERIFY_EXIT" -eq 0 ]] && \
+   echo "$DRIFT_VERIFY_OUT" | grep -q "\[DRIFT-WARNING\]" && \
+   echo "$DRIFT_VERIFY_OUT" | grep -q "scripts/internal/resolve_ticket.py" && \
+   echo "$DRIFT_VERIFY_OUT" | grep -q "scripts/internal/verify_integrity.py" && \
+   echo "$DRIFT_VERIFY_OUT" | grep -q "\.agents/plugins/agy-matt/scripts/agy-matt" && \
+   [[ -f "${DRIFT_VERIFY_PROJ}/scripts/internal/resolve_ticket.py" && -f "${DRIFT_VERIFY_PROJ}/scripts/internal/verify_integrity.py" ]]; then
+  pass "--verify emitted [DRIFT-WARNING] listing stale legacy scripts and remediation without deleting files"
+else
+  fail "--verify drift detection failed (exit=${DRIFT_VERIFY_EXIT}, out=${DRIFT_VERIFY_OUT})"
+fi
+
+# Test 21: [ERR-DRIFT-01] Dangling legacy symlink and chmod 000 scripts/internal handled safely
+echo "Test 21: [ERR-DRIFT-01] Dangling symlink and unreadable scripts/internal handling"
+ERR_DRIFT_SYM="${TEST_TMP_DIR}/err_drift_symlink"
+mkdir -p "${ERR_DRIFT_SYM}/scripts/internal"
+"$ENABLE_SCRIPT" "$ERR_DRIFT_SYM" --path "$PLUGIN_ROOT" --copy >/dev/null
+ln -s "${ERR_DRIFT_SYM}/nonexistent/resolve_ticket.py" "${ERR_DRIFT_SYM}/scripts/internal/resolve_ticket.py"
+
+set +e
+SYM_OUT=$("$ENABLE_SCRIPT" "$ERR_DRIFT_SYM" --verify 2>&1)
+SYM_EXIT=$?
+set -e
+if [[ "$SYM_EXIT" -eq 0 ]] && echo "$SYM_OUT" | grep -q "\[DRIFT-WARNING\]" && echo "$SYM_OUT" | grep -q "scripts/internal/resolve_ticket.py"; then
+  pass "--verify flagged dangling symlink matching stale legacy filename in [DRIFT-WARNING]"
+else
+  fail "--verify failed on dangling legacy symlink (exit=${SYM_EXIT}, out=${SYM_OUT})"
+fi
+
+ERR_DRIFT_PERM="${TEST_TMP_DIR}/err_drift_perm"
+mkdir -p "${ERR_DRIFT_PERM}/scripts/internal"
+"$ENABLE_SCRIPT" "$ERR_DRIFT_PERM" --path "$PLUGIN_ROOT" --copy >/dev/null
+chmod 000 "${ERR_DRIFT_PERM}/scripts/internal"
+
+set +e
+PERM_OUT=$("$ENABLE_SCRIPT" "$ERR_DRIFT_PERM" --verify 2>&1)
+PERM_EXIT=$?
+set -e
+chmod 755 "${ERR_DRIFT_PERM}/scripts/internal"
+
+if [[ "$PERM_EXIT" -eq 0 ]] && echo "$PERM_OUT" | grep -qiE "(advisory|warning|permission|unreadable|cannot inspect)"; then
+  pass "--verify handled chmod 000 scripts/internal safely with non-crashing diagnostic advisory (exit 0)"
+else
+  fail "--verify crashed or missed advisory on chmod 000 scripts/internal (exit=${PERM_EXIT}, out=${PERM_OUT})"
+fi
+
+# Test 22: [EDGE-DRIFT-01] Authoring repository and clean consumer workspace emit zero [DRIFT-WARNING]
+echo "Test 22: [EDGE-DRIFT-01] Zero false-positive drift warnings on authoring repo and clean consumer"
+SELFHOST_MOCK="${TEST_TMP_DIR}/selfhost_mock"
+mkdir -p "${SELFHOST_MOCK}/scripts/internal" "${SELFHOST_MOCK}/.agents/plugins"
+echo '{"name": "agy-matt"}' > "${SELFHOST_MOCK}/plugin.json"
+echo "# real" > "${SELFHOST_MOCK}/scripts/internal/resolve_ticket.py"
+ln -s ../.. "${SELFHOST_MOCK}/.agents/plugins/agy-matt"
+
+set +e
+SELFHOST_VERIFY_OUT=$("$ENABLE_SCRIPT" "$SELFHOST_MOCK" --verify 2>&1)
+SELFHOST_VERIFY_EXIT=$?
+set -e
+if [[ "$SELFHOST_VERIFY_EXIT" -eq 0 ]] && ! echo "$SELFHOST_VERIFY_OUT" | grep -q "\[DRIFT-WARNING\]"; then
+  pass "--verify skipped self-hosting agy-matt authoring checkout with zero [DRIFT-WARNING]"
+else
+  fail "--verify emitted false-positive drift warning on authoring checkout (exit=${SELFHOST_VERIFY_EXIT}, out=${SELFHOST_VERIFY_OUT})"
+fi
+
+CLEAN_CONSUMER="${TEST_TMP_DIR}/clean_consumer"
+mkdir -p "${CLEAN_CONSUMER}/scripts/internal"
+"$ENABLE_SCRIPT" "$CLEAN_CONSUMER" --path "$PLUGIN_ROOT" --copy >/dev/null
+echo "# consumer helper" > "${CLEAN_CONSUMER}/scripts/internal/app_helper.py"
+
+set +e
+CLEAN_OUT=$("$ENABLE_SCRIPT" "$CLEAN_CONSUMER" --verify 2>&1)
+CLEAN_EXIT=$?
+set -e
+if [[ "$CLEAN_EXIT" -eq 0 ]] && ! echo "$CLEAN_OUT" | grep -q "\[DRIFT-WARNING\]"; then
+  pass "--verify emitted zero [DRIFT-WARNING] on clean consumer workspace with unrelated scripts/internal/app_helper.py"
+else
+  fail "--verify emitted false-positive drift warning on clean consumer (exit=${CLEAN_EXIT}, out=${CLEAN_OUT})"
+fi
+
 echo "============================================================"
 echo "Behavioral Test Summary: ${PASSED_COUNT} passed, ${FAILED_COUNT} failed"
 echo "============================================================"

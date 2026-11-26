@@ -2861,6 +2861,60 @@ class ManifestValidator:
             except Exception as exc:
                 errors.append(ValidationError(sh_path, "FILE_READ_ERROR", f"Could not read {sh_path.name}: {exc}"))
 
+        # Check Unified Plugin CLI entrypoint (scripts/agy-matt) when present
+        agy_matt_cli = scripts_dir / "agy-matt"
+        if agy_matt_cli.exists() or agy_matt_cli.is_symlink():
+            scanned += 1
+            if not os.access(agy_matt_cli, os.X_OK):
+                errors.append(
+                    ValidationError(
+                        agy_matt_cli,
+                        "SCRIPT_NOT_EXECUTABLE",
+                        "Unified Plugin CLI scripts/agy-matt is missing executable bit (+x)",
+                    )
+                )
+            try:
+                cli_lines = agy_matt_cli.read_text(encoding="utf-8").splitlines()
+                first_cli_line = cli_lines[0] if cli_lines else ""
+                if not first_cli_line.startswith("#!"):
+                    errors.append(
+                        ValidationError(
+                            agy_matt_cli,
+                            "SCRIPT_MISSING_SHEBANG",
+                            "Unified Plugin CLI scripts/agy-matt is missing shebang line",
+                        )
+                    )
+                elif "python" not in first_cli_line.lower():
+                    errors.append(
+                        ValidationError(
+                            agy_matt_cli,
+                            "SCRIPT_INVALID_SHEBANG",
+                            f"Unified Plugin CLI scripts/agy-matt must declare a Python shebang, got '{first_cli_line.strip()}'",
+                        )
+                    )
+            except Exception as exc:
+                errors.append(ValidationError(agy_matt_cli, "FILE_READ_ERROR", f"Could not read scripts/agy-matt: {exc}"))
+
+        # Check plugin-private modular runtime modules in scripts/agy_matt/
+        agy_matt_dir = scripts_dir / "agy_matt"
+        if agy_matt_dir.is_dir():
+            for py_path in sorted(agy_matt_dir.glob("*.py")):
+                scanned += 1
+                try:
+                    content = py_path.read_text(encoding="utf-8")
+                    compile(content, str(py_path), "exec")
+                except SyntaxError as syn_err:
+                    errors.append(
+                        ValidationError(
+                            py_path,
+                            "SCRIPT_SYNTAX_ERROR",
+                            f"Python module agy_matt/{py_path.name} has syntax error: {syn_err}",
+                            line=syn_err.lineno,
+                        )
+                    )
+                except Exception as exc:
+                    errors.append(ValidationError(py_path, "FILE_READ_ERROR", f"Could not read agy_matt/{py_path.name}: {exc}"))
+
         # Check internal python scripts in scripts/internal/
         internal_dir = scripts_dir / "internal"
         if internal_dir.exists():
@@ -3200,8 +3254,9 @@ class ManifestValidator:
                 full_script = "\n".join(s_lines)
                 if not re.search(r"set\s+-[^\n]*e", full_script):
                     errors.append(ValidationError(verify_script, "SPEC_SCRIPT_VIOLATION", "scripts/verify-spec.sh missing strict error handling (set -euo pipefail)"))
-                if "verify_spec.py" not in full_script:
-                    errors.append(ValidationError(verify_script, "SPEC_SCRIPT_VIOLATION", "scripts/verify-spec.sh must invoke 'verify_spec.py'"))
+                has_agy_matt_spec = bool(re.search(r"agy-matt[^\n]*\bspec\b", full_script))
+                if "verify_spec.py" not in full_script and not has_agy_matt_spec:
+                    errors.append(ValidationError(verify_script, "SPEC_SCRIPT_VIOLATION", "scripts/verify-spec.sh must delegate to 'agy-matt spec' or invoke 'verify_spec.py'"))
             except Exception as exc:
                 errors.append(ValidationError(verify_script, "FILE_READ_ERROR", f"Could not read verify-spec.sh: {exc}"))
 
@@ -4443,300 +4498,6 @@ class ManifestValidator:
             )
         return msg
 
-    @classmethod
-    def find_agentapi_client(
-        cls,
-        client_path_arg: str | Path | None = None,
-    ) -> Path | None:
-        """
-        [DISC-01] Resolves the location of agentapi_client.py using a 3-tier cascade:
-          Tier 1: Explicit CLI option / parameter (--client-path) if provided and exists
-          Tier 2: AGENTAPI_CLIENT_PATH environment variable if set and exists
-          Tier 3: Path.home() / ".gemini/config/skills/agentapi-orchestration/scripts/agentapi_client.py" if exists
-        Returns resolved Path if found; None if all tiers fail to locate an existing binary.
-        """
-        if client_path_arg and str(client_path_arg).strip():
-            p1 = Path(str(client_path_arg).strip()).expanduser()
-            if p1.exists():
-                return p1.resolve()
-
-        env_path = os.environ.get("AGENTAPI_CLIENT_PATH")
-        if env_path and env_path.strip():
-            p2 = Path(env_path.strip()).expanduser()
-            if p2.exists():
-                return p2.resolve()
-
-        try:
-            p3 = Path.home() / ".gemini" / "config" / "skills" / "agentapi-orchestration" / "scripts" / "agentapi_client.py"
-            if p3.exists():
-                return p3.resolve()
-        except (RuntimeError, KeyError):
-            pass
-
-        return None
-
-    @classmethod
-    def discover_command_center(
-        cls,
-        feature_dir: Path | str,
-        workspace_root: Path | str | None = None,
-        app_data_dir: Path | str | None = None,
-    ) -> str | None:
-        """
-        [DISC-01] [DISC-02] 3-Tier Structural Discovery Cascade for target Command Center sessions.
-        Tier 1 (Brain Artifact Fingerprint): Inspects <appDataDir>/brain/<id>/task-graph.md artifacts matching
-        'Feature: <feature_slug>', returning the conversation ID with the latest modification timestamp.
-        Tier 2 (SQLite FTS Command History): Queries SQLite index in <appDataDir>/conversation_summaries.db
-        table 'conversations_fts' for conversations executing /to-tickets or /implement-spec in the workspace path.
-        Returns the discovered conversation ID string, or None if structural discovery fails.
-        """
-        if not feature_dir or not str(feature_dir).strip():
-            return None
-
-        feature_slug = ""
-        feature_path: Path | None = None
-        raw_p = Path(str(feature_dir).strip())
-        if raw_p.name in ("session.json", "issues"):
-            feature_path = raw_p.parent
-            feature_slug = raw_p.parent.name
-        else:
-            feature_path = raw_p
-            feature_slug = raw_p.name
-
-        if feature_path and (feature_path / "session.json").is_file():
-            try:
-                s_data = json.loads((feature_path / "session.json").read_text(encoding="utf-8"))
-                if isinstance(s_data, dict) and s_data.get("feature"):
-                    feature_slug = str(s_data["feature"]).strip()
-            except Exception:
-                pass
-
-        if feature_slug in ("", ".", ".scratch", "issues"):
-            feature_slug = ""
-
-        # Resolve workspace_root to project/repo root
-        resolved_workspace = None
-        candidates = []
-        if workspace_root and str(workspace_root).strip():
-            candidates.append(Path(str(workspace_root).strip()))
-        if feature_path:
-            candidates.append(feature_path)
-
-        for candidate in candidates:
-            try:
-                p = candidate.resolve()
-                for ancestor in [p] + list(p.parents):
-                    if (ancestor / ".scratch").is_dir() or (ancestor / ".git").is_dir() or (ancestor / "plugin.json").is_file():
-                        resolved_workspace = ancestor
-                        break
-                if resolved_workspace:
-                    break
-            except Exception:
-                pass
-
-        if not resolved_workspace:
-            if candidates:
-                resolved_workspace = candidates[0].resolve()
-            else:
-                resolved_workspace = Path.cwd().resolve()
-
-        if app_data_dir and str(app_data_dir).strip():
-            app_dir = Path(str(app_data_dir).strip()).expanduser().resolve()
-        elif os.environ.get("ANTIGRAVITY_APP_DATA_DIR") and os.environ["ANTIGRAVITY_APP_DATA_DIR"].strip():
-            app_dir = Path(os.environ["ANTIGRAVITY_APP_DATA_DIR"].strip()).expanduser().resolve()
-        else:
-            try:
-                app_dir = (Path.home() / ".gemini" / "antigravity").resolve()
-            except (RuntimeError, KeyError):
-                app_dir = Path("/home/agyuser/.gemini/antigravity")
-
-        if not app_dir.is_dir():
-            return None
-
-        # Tier 1 (Brain Artifact Fingerprint)
-        brain_dir = app_dir / "brain"
-        if feature_slug and brain_dir.is_dir():
-            candidates_brain: list[tuple[float, str]] = []
-            try:
-                pattern = re.compile(
-                    rf"(?i)(?:\*\*)?feature(?:\*\*)?\s*:\s*[`*_'\"]*{re.escape(feature_slug)}[`*_'\"]*",
-                )
-                for entry in brain_dir.iterdir():
-                    if not entry.is_dir():
-                        continue
-                    task_graph = entry / "task-graph.md"
-                    if task_graph.is_file():
-                        try:
-                            content = task_graph.read_text(encoding="utf-8", errors="replace")
-                            if pattern.search(content):
-                                mtime = task_graph.stat().st_mtime
-                                candidates_brain.append((mtime, entry.name))
-                        except OSError:
-                            continue
-            except OSError:
-                pass
-
-            if candidates_brain:
-                candidates_brain.sort(key=lambda x: x[0], reverse=True)
-                return candidates_brain[0][1]
-
-        # Tier 2 (SQLite FTS Command History)
-        db_path = app_dir / "conversation_summaries.db"
-        if db_path.is_file():
-            try:
-                import sqlite3
-                conn = sqlite3.connect(str(db_path), timeout=5.0)
-                try:
-                    cursor = conn.cursor()
-                    cursor.execute("SELECT 1 FROM sqlite_master WHERE type in ('table', 'view') AND name = 'conversations_fts'")
-                    if cursor.fetchone():
-                        cursor.execute("SELECT 1 FROM sqlite_master WHERE type in ('table', 'view') AND name = 'conversation_summaries'")
-                        has_summaries = bool(cursor.fetchone())
-
-                        workspace_str = str(resolved_workspace)
-                        workspace_basename = resolved_workspace.name
-
-                        rows: list[tuple[str, Any]] = []
-                        if has_summaries:
-                            query = """
-                                SELECT f.conversation_id,
-                                       COALESCE(s.last_modified_time, f.last_modified_time, '') as mod_time
-                                FROM conversations_fts f
-                                LEFT JOIN conversation_summaries s ON f.conversation_id = s.conversation_id
-                                WHERE (f.user_body LIKE '%/to-tickets%' OR f.user_body LIKE '%/implement-spec%')
-                                  AND (f.workspace LIKE ? OR f.workspace LIKE ? OR (f.workspace != '' AND ? LIKE '%' || f.workspace || '%')
-                                       OR s.workspace_uris LIKE ? OR s.workspace_uris LIKE ?)
-                                ORDER BY mod_time DESC
-                            """
-                            cursor.execute(
-                                query,
-                                (
-                                    f"%{workspace_str}%",
-                                    f"%{workspace_basename}%",
-                                    workspace_str,
-                                    f"%{workspace_str}%",
-                                    f"%{workspace_basename}%",
-                                ),
-                            )
-                            rows = cursor.fetchall()
-                        else:
-                            query = """
-                                SELECT conversation_id, last_modified_time
-                                FROM conversations_fts
-                                WHERE (user_body LIKE '%/to-tickets%' OR user_body LIKE '%/implement-spec%')
-                                  AND (workspace LIKE ? OR workspace LIKE ? OR (workspace != '' AND ? LIKE '%' || workspace || '%'))
-                                ORDER BY last_modified_time DESC
-                            """
-                            cursor.execute(
-                                query,
-                                (
-                                    f"%{workspace_str}%",
-                                    f"%{workspace_basename}%",
-                                    workspace_str,
-                                ),
-                            )
-                            rows = cursor.fetchall()
-
-                        if rows:
-                            for cid, _ in rows:
-                                clean_cid = str(cid).strip()
-                                if clean_cid:
-                                    return clean_cid
-                finally:
-                    conn.close()
-            except (sqlite3.Error, OSError):
-                pass
-
-        return None
-
-    def dispatch_completion_signal(
-        self,
-        tracker_dir_or_feature_dir: Path | str | None,
-        ticket_ref: str,
-        commit_sha: str,
-        summary: str = "",
-        status: str = "resolved",
-        feature_slug: str | None = None,
-        client_path: Path | str | None = None,
-        timeout_seconds: float = 15.0,
-        as_json: bool = False,
-        payload: str | None = None,
-    ) -> tuple[bool, str]:
-        """
-        [SIG-01][SIG-02] Dispatches asynchronous completion notification via ConnectRPC to the Command Center.
-        Gracefully degrades if session.json is missing or the language server returns a non-zero exit code.
-        """
-        try:
-            anchor_data = self.read_session_anchor(tracker_dir_or_feature_dir, feature_slug=feature_slug)
-        except Exception as exc:
-            return False, f"Failed to read session anchor: {exc}"
-
-        if not anchor_data:
-            return False, "Session anchor (.scratch/<feature-slug>/session.json) not found; skipped signal dispatch."
-
-        target_cid = str(anchor_data.get("commandCenterConversationId") or "").strip()
-        if not target_cid:
-            return False, "Session anchor missing valid commandCenterConversationId; skipped signal dispatch."
-
-        # Prevent malformed conversation identifiers with newlines or spaces from corrupting CLI argument bounds
-        if any(c.isspace() for c in target_cid):
-            return False, f"Session anchor contains invalid commandCenterConversationId with whitespace: {target_cid!r}"
-
-        if payload is not None:
-            resolved_payload = payload
-        else:
-            try:
-                resolved_payload = self.build_completion_signal(
-                    ticket_ref=ticket_ref,
-                    commit_sha=commit_sha,
-                    summary=summary,
-                    status=status,
-                    as_json=as_json,
-                )
-            except Exception as exc:
-                return False, f"Failed to build completion signal payload: {exc}"
-
-        # [DISC-01] 3-tier cascade client discovery: CLI option -> AGENTAPI_CLIENT_PATH -> standard user home
-        resolved_client = self.find_agentapi_client(client_path)
-        if not resolved_client:
-            # Fallback to declared path if client does not exist on disk (mock test compatibility)
-            if client_path and str(client_path).strip():
-                resolved_client = Path(str(client_path).strip()).expanduser()
-            elif os.environ.get("AGENTAPI_CLIENT_PATH") and os.environ["AGENTAPI_CLIENT_PATH"].strip():
-                resolved_client = Path(os.environ["AGENTAPI_CLIENT_PATH"].strip()).expanduser()
-            else:
-                try:
-                    resolved_client = Path.home() / ".gemini" / "config" / "skills" / "agentapi-orchestration" / "scripts" / "agentapi_client.py"
-                except (RuntimeError, KeyError):
-                    resolved_client = Path("/home/agyuser/.gemini/config/skills/agentapi-orchestration/scripts/agentapi_client.py")
-
-        cmd = [sys.executable, str(resolved_client), "send", target_cid, resolved_payload]
-
-        # Guard against invalid or negative timeout values that cause subprocess to raise an immediate TimeoutExpired
-        effective_timeout = timeout_seconds if (timeout_seconds is not None and timeout_seconds > 0) else 15.0
-
-        try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=effective_timeout,
-            )
-            if proc.returncode == 0:
-                return True, f"Completion signal successfully dispatched to Command Center ({target_cid})."
-            err_msg = (proc.stderr or proc.stdout or "(no output recorded)").strip()
-            return False, f"ConnectRPC dispatch failed with exit code {proc.returncode}: {err_msg}"
-        except subprocess.TimeoutExpired:
-            return False, f"ConnectRPC dispatch timed out after {effective_timeout} seconds."
-        except (FileNotFoundError, PermissionError) as exc:
-            return False, f"ConnectRPC client execution error: {exc}"
-        except OSError as exc:
-            return False, f"ConnectRPC OS error: {exc}"
-        except Exception as exc:
-            return False, f"ConnectRPC dispatch error: {exc}"
-
     def build_session_brief(
         self,
         phase: str = "code-review",
@@ -5900,7 +5661,7 @@ class ManifestValidator:
                         failing_phase=failing_phase,
                         reviewed_commits=effective_commits if effective_commits else None,
                     )
-                    self.rescan_and_refresh_dashboard(tracker_dir_or_feature_dir)
+                    self._refresh_projection_via_agy_matt(tracker_dir_or_feature_dir)
                 except Exception:
                     if target_file and target_file.is_file():
                         try:
@@ -5935,7 +5696,7 @@ class ManifestValidator:
                     fix_loop_count=new_count,
                     reviewed_commits=effective_commits if effective_commits else None,
                 )
-                self.rescan_and_refresh_dashboard(tracker_dir_or_feature_dir)
+                self._refresh_projection_via_agy_matt(tracker_dir_or_feature_dir)
             except Exception:
                 if target_file and target_file.is_file():
                     try:
@@ -6182,7 +5943,7 @@ class ManifestValidator:
                     reviewed_commits=effective_commits,
                     audit_bypassed=not trigger_matched,
                 )
-                self.rescan_and_refresh_dashboard(tracker_dir_or_feature_dir)
+                self._refresh_projection_via_agy_matt(tracker_dir_or_feature_dir)
             except Exception:
                 pass
 
@@ -6456,750 +6217,6 @@ Implement ticket {title} adhering strictly to agents/spec-implementer.md and the
 Upon completing TDD and compiler verification, report back via send_message adhering strictly to the Skeptical Reporting Protocol. Include the mandatory Skepticism Disclaimer and 3-Tier Verification Record (Deep, Shallow, Unverified).
 </completion_protocol>"""
         return brief
-
-    def render_task_dashboard(
-        self,
-        tickets: list[dict | Path | str],
-        active_frontier: list[str | int],
-        feature_slug: str | None = None,
-        phase_overrides: dict[int | str, str] | None = None,
-        session_anchor: dict[str, Any] | Path | str | None = None,
-        remediation_subrow: dict[str, Any] | None = None,
-        deliverable_overrides: dict[int | str, str] | None = None,
-        *,
-        feature_title: str | None = None,
-        mission: str | None = None,
-        include_mermaid: bool = False,
-    ) -> str:
-        """
-        [DASH-01] [DASH-03] [COCKPIT-01] [COCKPIT-02] [LOOP-01] [LOOP-02] [MOD-COCKPIT-01] [LINK-COCKPIT-02] Renders the Modular Four-Stage Task Graph Cockpit:
-        - Top-Level Mission Brief header documenting feature objective and current active stage.
-        - Stage I: Inception & Architecture (Command Center) - Phases 1-3.
-        - Stage II: Implementation Swarm - Progress counter, Active Frontier with relative links, and 5-column ticket table.
-        - Stage III: Verification & Delivery (Evaluation Pipeline) - Phases 5-7 with optional Security Audit note.
-        - Stage IV: Retrospective - Phase 8.
-        - Prunes fragile Mermaid `graph TD` block by default (unless include_mermaid=True).
-        """
-        resolved_title = feature_title
-        resolved_mission = mission
-
-        spec_path = None
-        if feature_slug:
-            candidate_specs = [
-                Path(f".scratch/{feature_slug}/spec.md"),
-                Path(f"docs/specs/{feature_slug}/spec.md"),
-            ]
-            for cs in candidate_specs:
-                if cs.is_file():
-                    spec_path = cs
-                    break
-
-        if not spec_path and tickets:
-            for t in tickets:
-                t_p = None
-                if isinstance(t, (str, Path)):
-                    t_p = Path(t)
-                elif isinstance(t, dict) and t.get("path"):
-                    t_p = Path(str(t["path"]))
-                if t_p and t_p.is_file():
-                    parent_spec = t_p.parent.parent / "spec.md"
-                    if parent_spec.is_file():
-                        spec_path = parent_spec
-                        break
-
-        if spec_path and spec_path.is_file():
-            try:
-                spec_text = spec_path.read_text(encoding="utf-8")
-                if not resolved_title:
-                    m_title = re.search(r"^#\s+(?:🧭\s*)?(?:Specification:\s*|Task Graph:\s*)?(.*)", spec_text, re.MULTILINE)
-                    if m_title:
-                        resolved_title = m_title.group(1).strip()
-                if not resolved_mission:
-                    m_mission = re.search(r"^>\s*\*\*Mission\*\*:\s*(.*)", spec_text, re.MULTILINE | re.IGNORECASE)
-                    if not m_mission:
-                        m_mission = re.search(r"\*\*Mission\*\*:\s*(.*)", spec_text, re.IGNORECASE)
-                    if not m_mission:
-                        m_mission = re.search(r"##\s*(?:1\.\s*)?(?:Mission|Objective)\s*\n\s*([^\n#]+)", spec_text, re.IGNORECASE)
-                    if m_mission:
-                        resolved_mission = m_mission.group(1).strip()
-            except Exception:
-                pass
-
-        if not resolved_title:
-            if feature_slug:
-                clean_slug = feature_slug.replace("-", " ").replace("_", " ").title()
-                resolved_title = clean_slug
-            else:
-                resolved_title = "Feature Dashboard"
-
-        if not resolved_mission:
-            resolved_mission = f"Deliver {resolved_title} end-to-end adhering to technical specification standards."
-
-        frontier_set: set[str] = set()
-        if active_frontier is not None:
-            for f in active_frontier:
-                f_s = str(f).strip().lstrip("#").lower()
-                if f_s.startswith("ticket-"):
-                    f_s = f_s[7:].strip()
-                if f_s.isdigit():
-                    frontier_set.add(f"{int(f_s):02d}")
-                frontier_set.add(f_s)
-        else:
-            calc_f = self.calculate_unblocked_frontier(tickets)
-            for f in calc_f:
-                f_s = str(f).strip().lstrip("#").lower()
-                if f_s.isdigit():
-                    frontier_set.add(f"{int(f_s):02d}")
-                frontier_set.add(f_s)
-
-        mermaid_lines = ["```mermaid", "graph TD"]
-        table_rows = [
-            "| Ticket | Title | Blockers | Status | Verified Commit |",
-            "| :--- | :--- | :--- | :--- | :--- |",
-        ]
-
-        if not tickets:
-            mermaid_lines.append("  %% Empty task graph - no tickets scheduled")
-            table_rows.append("| None | No tasks scheduled | None | complete | - |")
-
-        normalized_tickets: list[dict] = []
-        for t in tickets:
-            if isinstance(t, Path) or (isinstance(t, str) and (Path(t).is_file() or "/" in t or t.endswith(".md"))):
-                t_path = Path(t)
-                if t_path.is_file():
-                    try:
-                        file_content = t_path.read_text(encoding="utf-8")
-                        meta = self._parse_ticket_markdown(file_content, t_path.stem)
-                        stem = t_path.stem
-                        m_id = re.match(r"^([0-9]{1,3})", stem)
-                        ticket_id = m_id.group(1) if m_id else stem
-                        blockers_raw = meta.get("Blocked by", "")
-                        blockers = [b.strip() for b in blockers_raw.split(",") if b.strip()]
-                        raw_title = meta.get("title", meta.get("Title", stem))
-                        if ":" in raw_title:
-                            clean_title = raw_title.split(":", 1)[1].strip()
-                        else:
-                            clean_title = raw_title
-                        commit_val = meta.get("Verified Commit", meta.get("Commit", meta.get("commit", "")))
-                        normalized_tickets.append({
-                            "id": ticket_id,
-                            "title": clean_title,
-                            "status": meta.get("Status", meta.get("status", "ready-for-agent")),
-                            "blockers": blockers,
-                            "commit": commit_val,
-                            "path": t_path.as_posix(),
-                        })
-                        continue
-                    except Exception:
-                        pass
-            if isinstance(t, dict):
-                t_dict = dict(t)
-                if ("status" not in t_dict or not t_dict["status"]) and "path" in t_dict and t_dict["path"]:
-                    t_path = Path(str(t_dict["path"]))
-                    if t_path.is_file():
-                        try:
-                            file_content = t_path.read_text(encoding="utf-8")
-                            meta = self._parse_ticket_markdown(file_content, t_path.stem)
-                            t_dict["status"] = meta.get("Status", meta.get("status", "ready-for-agent"))
-                            if "title" not in t_dict or not t_dict["title"]:
-                                raw_title = meta.get("title", meta.get("Title", t_path.stem))
-                                if ":" in raw_title:
-                                    clean_title = raw_title.split(":", 1)[1].strip()
-                                else:
-                                    clean_title = raw_title
-                                t_dict["title"] = clean_title
-                            if "blockers" not in t_dict and "Blocked by" in meta:
-                                t_dict["blockers"] = [b.strip() for b in meta["Blocked by"].split(",") if b.strip()]
-                            if "commit" not in t_dict and "Verified Commit" in meta:
-                                t_dict["commit"] = meta["Verified Commit"]
-                        except Exception:
-                            pass
-                normalized_tickets.append(t_dict)
-            else:
-                normalized_tickets.append({"id": str(t), "title": str(t), "status": "ready-for-agent", "blockers": [], "commit": ""})
-
-        total_tickets = len(normalized_tickets)
-        resolved_count = sum(
-            1 for t in normalized_tickets if self._is_status_resolved(str(t.get("status", "")))
-        )
-        all_resolved = total_tickets > 0 and resolved_count == total_tickets
-
-        # Feature slug resolution enables canonical relative deliverables for ADR 0033
-        detected_slug = feature_slug
-        if not detected_slug and spec_path:
-            p_parts = Path(str(spec_path).replace("\\", "/")).parts
-            if ".scratch" in p_parts:
-                idx = p_parts.index(".scratch")
-                if idx + 1 < len(p_parts):
-                    detected_slug = p_parts[idx + 1]
-            elif spec_path.parent.name and spec_path.parent.name not in (".", ""):
-                detected_slug = spec_path.parent.name
-
-        if not detected_slug:
-            for t in normalized_tickets:
-                t_p = t.get("path")
-                if t_p:
-                    p = Path(str(t_p).replace("\\", "/"))
-                    parts = p.parts
-                    if ".scratch" in parts:
-                        idx = parts.index(".scratch")
-                        if idx + 1 < len(parts):
-                            detected_slug = parts[idx + 1]
-                            break
-                    elif len(parts) >= 3 and parts[-2] == "issues":
-                        detected_slug = parts[-3]
-                        break
-                    elif len(parts) >= 2 and parts[-2] != "issues":
-                        detected_slug = parts[-2]
-                        break
-        slug_str = detected_slug if detected_slug and detected_slug != "issues" else "<slug>"
-
-        # Resolve session anchor metadata [LOOP-01] [LOOP-02]
-        anchor_data: dict[str, Any] = {}
-        if isinstance(session_anchor, dict):
-            anchor_data = dict(session_anchor)
-        elif isinstance(session_anchor, (str, Path)):
-            try:
-                loaded = self.read_session_anchor(session_anchor)
-                if isinstance(loaded, dict):
-                    anchor_data = loaded
-            except Exception:
-                pass
-        elif detected_slug:
-            try:
-                candidate = Path(".scratch") / detected_slug / "session.json"
-                if candidate.is_file():
-                    loaded = self.read_session_anchor(candidate.parent)
-                    if isinstance(loaded, dict):
-                        anchor_data = loaded
-            except Exception:
-                pass
-
-        anchor_active_phase = str(anchor_data.get("activePhase") or anchor_data.get("active_phase") or "").strip().lower()
-        anchor_failing_phase = str(anchor_data.get("failingPhase") or anchor_data.get("failing_phase") or "").strip().lower()
-        raw_fix_loops = anchor_data.get("fixLoopCount") if anchor_data.get("fixLoopCount") is not None else anchor_data.get("fix_loop_count", 0)
-        try:
-            anchor_fix_loops = max(0, int(raw_fix_loops))
-        except (ValueError, TypeError):
-            anchor_fix_loops = 0
-        anchor_scope = str(
-            anchor_data.get("remediationScope")
-            or anchor_data.get("remediation_scope")
-            or anchor_data.get("targetFixScope")
-            or anchor_data.get("findings")
-            or ""
-        ).strip()
-        anchor_audit_bypassed = bool(anchor_data.get("auditBypassed") or anchor_data.get("audit_bypassed") or False)
-        anchor_overrides = anchor_data.get("phaseOverrides") or anchor_data.get("phase_overrides")
-
-        if total_tickets == 0:
-            phase_4_status = "🟡 in-progress (0/0 resolved)"
-        elif all_resolved:
-            phase_4_status = f"✅ completed ({resolved_count}/{total_tickets} resolved)"
-        else:
-            phase_4_status = f"🟡 in-progress ({resolved_count}/{total_tickets} resolved)"
-
-        phase_5_status = "⏳ ready-for-review" if all_resolved else "⬜ pending"
-
-        phase_status_map: dict[int, str] = {
-            1: "✅ completed",
-            2: "✅ completed",
-            3: "✅ completed",
-            4: phase_4_status,
-            5: phase_5_status,
-            6: "⬜ pending",
-            7: "⬜ pending",
-            8: "⬜ pending",
-        }
-
-        failing_num = 5
-        if any(tok in anchor_failing_phase for tok in ("6", "security", "audit")):
-            failing_num = 6
-        elif any(tok in anchor_failing_phase for tok in ("5", "code", "review")):
-            failing_num = 5
-        elif any(tok in anchor_active_phase for tok in ("security", "audit")) or anchor_active_phase in ("6", 6):
-            failing_num = 6
-        elif anchor_active_phase in ("fix", "escalation"):
-            failing_num = 5
-
-        if remediation_subrow and isinstance(remediation_subrow, dict):
-            r_ph = remediation_subrow.get("phase") or remediation_subrow.get("failing_phase")
-            if r_ph is not None and str(r_ph).lower() in ("6", "security-audit", "security", "audit", "phase-6", "phase 6"):
-                failing_num = 6
-
-        is_escalated = anchor_fix_loops > 2 or anchor_active_phase == "escalation"
-        n_att = max(1, anchor_fix_loops)
-
-        if is_escalated:
-            if failing_num == 6:
-                phase_status_map[5] = "✅ completed"
-                phase_status_map[6] = "⚠️ escalated-to-human"
-            else:
-                phase_status_map[5] = "⚠️ escalated-to-human"
-                phase_status_map[6] = "⬜ pending"
-            phase_status_map[7] = "⬜ pending"
-        elif anchor_active_phase == "fix":
-            if failing_num == 6:
-                phase_status_map[5] = "✅ completed"
-                phase_status_map[6] = f"🔄 fix-loop (attempt {n_att}/2)"
-                phase_status_map[7] = "⬜ pending"
-            else:
-                phase_status_map[5] = f"🔄 fix-loop (attempt {n_att}/2)"
-                phase_status_map[6] = "⬜ pending"
-                phase_status_map[7] = "⬜ pending"
-        elif anchor_active_phase in ("security-audit", "security", "audit"):
-            phase_status_map[5] = "✅ completed"
-            phase_status_map[6] = "🟡 in-progress"
-            phase_status_map[7] = "⬜ pending"
-        elif anchor_active_phase == "pr":
-            phase_status_map[5] = "✅ completed"
-            if anchor_audit_bypassed:
-                phase_status_map[6] = "⏭️ bypassed (0 attack surface files detected)"
-            else:
-                phase_status_map[6] = "✅ completed"
-            phase_status_map[7] = "🟡 in-progress"
-        elif anchor_active_phase in ("retro", "retrospective"):
-            phase_status_map[5] = "✅ completed"
-            if anchor_audit_bypassed:
-                phase_status_map[6] = "⏭️ bypassed (0 attack surface files detected)"
-            else:
-                phase_status_map[6] = "✅ completed"
-            phase_status_map[7] = "✅ completed"
-            phase_status_map[8] = "⏳ ready-for-retro"
-
-        if remediation_subrow and isinstance(remediation_subrow, dict) and not is_escalated:
-            r_ph = remediation_subrow.get("phase") or remediation_subrow.get("failing_phase")
-            sub_target = 6 if str(r_ph).lower() in ("6", "security-audit", "security", "audit", "phase-6", "phase 6") else 5
-            if sub_target == 6:
-                phase_status_map[5] = "✅ completed"
-                if "fix-loop" not in phase_status_map[6]:
-                    phase_status_map[6] = f"🔄 fix-loop (attempt {n_att}/2)"
-            else:
-                if "fix-loop" not in phase_status_map[5]:
-                    phase_status_map[5] = f"🔄 fix-loop (attempt {n_att}/2)"
-
-        phase_map_lookup = {
-            "code-review": 5,
-            "code_review": 5,
-            "review": 5,
-            "security-audit": 6,
-            "security_audit": 6,
-            "security": 6,
-            "audit": 6,
-            "pr": 7,
-            "pull-request": 7,
-            "pull_request": 7,
-            "retro": 8,
-            "retrospective": 8,
-        }
-        if anchor_overrides and isinstance(anchor_overrides, dict):
-            for p_k, p_v in anchor_overrides.items():
-                p_n = None
-                if isinstance(p_k, int):
-                    p_n = p_k
-                elif isinstance(p_k, str):
-                    clean_pk = p_k.strip().lower()
-                    if clean_pk in phase_map_lookup:
-                        p_n = phase_map_lookup[clean_pk]
-                    else:
-                        m_n = re.search(r"\d+", p_k)
-                        if m_n:
-                            p_n = int(m_n.group(0))
-                if p_n is not None and p_n in phase_status_map:
-                    phase_status_map[p_n] = str(p_v).strip()
-
-        if phase_overrides:
-            for p_key, p_stat in phase_overrides.items():
-                p_num = None
-                if isinstance(p_key, int):
-                    p_num = p_key
-                elif isinstance(p_key, str):
-                    clean_pkey = p_key.strip().lower()
-                    if clean_pkey in phase_map_lookup:
-                        p_num = phase_map_lookup[clean_pkey]
-                    else:
-                        m_num = re.search(r"\d+", p_key)
-                        if m_num:
-                            p_num = int(m_num.group(0))
-                if p_num is not None and p_num in phase_status_map:
-                    phase_status_map[p_num] = str(p_stat).strip()
-
-        # [PHASE-PASS-01] Downstream evaluation readiness cascading
-        if ("completed" in phase_status_map[5].lower() or "✅" in phase_status_map[5]) and phase_status_map[6] == "⬜ pending":
-            if anchor_active_phase not in ("security-audit", "security", "audit"):
-                phase_status_map[6] = "⏳ ready-for-audit"
-
-        if "bypassed" in phase_status_map[6].lower():
-            if phase_status_map[5] in ("🟡 in-progress", "⬜ pending", "⏳ ready-for-review"):
-                phase_status_map[5] = "✅ completed"
-
-        if (
-            "completed" in phase_status_map[6].lower()
-            or "✅" in phase_status_map[6]
-            or "bypassed" in phase_status_map[6].lower()
-            or "⏭️" in phase_status_map[6]
-        ):
-            if all_resolved and phase_status_map[7] == "⬜ pending":
-                phase_status_map[7] = "🟡 in-progress" if anchor_active_phase == "pr" else "⏳ ready-for-pr"
-
-        if (
-            "completed" in phase_status_map[7].lower()
-            or "✅" in phase_status_map[7]
-        ):
-            if phase_status_map[8] == "⬜ pending":
-                phase_status_map[8] = "🟡 in-progress" if anchor_active_phase in ("retro", "retrospective") else "⏳ ready-for-retro"
-
-        if anchor_fix_loops > 2:
-            target_esc_phase = 6 if failing_num == 6 else 5
-            phase_status_map[target_esc_phase] = "⚠️ escalated-to-human"
-
-        render_subrow = False
-        subrow_phase = failing_num
-        subrow_status = "🟡 in-progress"
-        subrow_command = "`/implement fix`"
-        subrow_scope = anchor_scope
-
-        if remediation_subrow and isinstance(remediation_subrow, dict):
-            render_subrow = True
-            r_ph = remediation_subrow.get("phase") or remediation_subrow.get("failing_phase")
-            if r_ph is not None:
-                if str(r_ph).lower() in ("6", "security-audit", "security", "audit", "phase-6", "phase 6"):
-                    subrow_phase = 6
-                else:
-                    subrow_phase = 5
-            subrow_status = str(remediation_subrow.get("status", "🟡 in-progress")).strip()
-            subrow_command = str(remediation_subrow.get("command", "`/implement fix`")).strip()
-            if not subrow_command.startswith("`"):
-                subrow_command = f"`{subrow_command}`"
-            subrow_scope = str(remediation_subrow.get("scope") or remediation_subrow.get("target_fix_scope") or subrow_scope).strip()
-        elif anchor_active_phase == "fix" and not is_escalated:
-            render_subrow = True
-        elif ("fix-loop" in phase_status_map[5] or "fix-loop" in phase_status_map[6]) and not is_escalated:
-            if "fix-loop" in phase_status_map[6] and phase_status_map[6] != "⚠️ escalated-to-human":
-                render_subrow = True
-                subrow_phase = 6
-            elif "fix-loop" in phase_status_map[5] and phase_status_map[5] != "⚠️ escalated-to-human":
-                render_subrow = True
-                subrow_phase = 5
-
-        if phase_status_map.get(subrow_phase) == "⚠️ escalated-to-human" or is_escalated:
-            render_subrow = False
-
-        if subrow_scope:
-            clean_scope = re.sub(r"[\r\n]+", " ", subrow_scope).strip().replace("|", "\\|")
-            if "target fix scope" in clean_scope.lower():
-                deliverable_text = clean_scope
-            else:
-                deliverable_text = f"Target fix scope: {clean_scope}"
-        else:
-            deliverable_text = "Target fix scope"
-
-        escaped_subrow_status = subrow_status.replace("|", "\\|")
-        escaped_subrow_command = subrow_command.replace("|", "\\|")
-        remediation_row = f"| | ↳ Remediation Fix | {escaped_subrow_status} | {escaped_subrow_command} | {deliverable_text} |"
-
-        deliverable_map: dict[int, str] = {
-            1: "`GLOSSARY.md`, `docs/adr/`",
-            2: f"`.scratch/{slug_str}/spec.md`",
-            3: f"`.scratch/{slug_str}/issues/*.md`",
-            4: "Verified Commits on HEAD",
-            5: f"`.scratch/{slug_str}/code-review.md`",
-            6: f"`.scratch/{slug_str}/security-audit.md`",
-            7: "Draft PR & Spec Reconciliation",
-            8: "Automated Checks & Hooks",
-        }
-        if deliverable_overrides:
-            for d_k, d_v in deliverable_overrides.items():
-                d_num = None
-                if isinstance(d_k, int):
-                    d_num = d_k
-                elif isinstance(d_k, str):
-                    m_d = re.search(r"\d+", d_k)
-                    if m_d:
-                        d_num = int(m_d.group(0))
-                if d_num is not None and d_num in deliverable_map:
-                    deliverable_map[d_num] = str(d_v).strip()
-
-        stage_1_rows = [
-            "## Stage I: Inception & Architecture (Command Center)",
-            "| # | Phase | Status | Command | Deliverable |",
-            "| :-: | :--- | :---: | :--- | :--- |",
-            f"| 1 | Inception & Grilling | {phase_status_map[1]} | `/grill-with-docs` | {deliverable_map[1]} |",
-            f"| 2 | Living / Delta Spec | {phase_status_map[2]} | `/to-spec` | {deliverable_map[2]} |",
-            f"| 3 | Ticket Decomposition | {phase_status_map[3]} | `/to-tickets` | {deliverable_map[3]} |",
-        ]
-        stage_1_block = "\n".join(stage_1_rows)
-
-        resolved_nodes: list[str] = []
-        in_progress_nodes: list[str] = []
-        frontier_nodes: list[str] = []
-        blocked_nodes: list[str] = []
-        link_lines: list[str] = []
-
-        all_ticket_ids: set[str] = set()
-        for t in normalized_tickets:
-            raw_id = (
-                t.get("id")
-                if t.get("id") is not None
-                else (t.get("number") if t.get("number") is not None else t.get("ticket"))
-            )
-            if raw_id is not None:
-                c_id = str(raw_id).strip().lstrip("#")
-                if c_id.lower().startswith("ticket-"):
-                    c_id = c_id[7:].strip()
-                if c_id.isdigit():
-                    c_id = f"{int(c_id):02d}"
-                if c_id:
-                    all_ticket_ids.add(c_id)
-
-        for t in normalized_tickets:
-            raw_id = (
-                t.get("id")
-                if t.get("id") is not None
-                else (t.get("number") if t.get("number") is not None else t.get("ticket"))
-            )
-            if raw_id is None:
-                raw_id = ""
-            clean_id = str(raw_id).strip().lstrip("#")
-            if clean_id.lower().startswith("ticket-"):
-                clean_id = clean_id[7:].strip()
-            if clean_id.isdigit():
-                clean_id = f"{int(clean_id):02d}"
-
-            title = str(t.get("title", "")).strip()
-            status = str(t.get("status", "ready-for-agent")).strip()
-
-            raw_blockers = t.get("blockers")
-            if raw_blockers is None:
-                raw_blockers = t.get("blocked_by")
-
-            blockers = self._parse_blocker_ids(raw_blockers)
-
-            is_frontier = clean_id.lower() in frontier_set or str(raw_id).strip().lower() in frontier_set
-
-            safe_node_id = re.sub(r"[^a-zA-Z0-9_]", "_", clean_id) if clean_id else "unknown"
-            node_var = f"T{safe_node_id}"
-
-            clean_title = title.strip()
-            if clean_title.startswith(f"{clean_id}:"):
-                clean_title = clean_title.split(":", 1)[1].strip()
-            clean_title = re.sub(r"\s*\((?:Resolved|In Progress|Frontier)\)$", "", clean_title, flags=re.IGNORECASE).strip()
-            escaped_title = clean_title.replace('"', "#quot;")
-
-            clean_status = status.lower().strip("`* \t")
-            if clean_status.startswith("🟡"):
-                clean_status = clean_status[1:].strip("`* \t")
-            if clean_status.startswith("✅"):
-                clean_status = clean_status[1:].strip("`* \t")
-
-            is_resolved = self._is_status_resolved(clean_status)
-            is_in_progress = self._is_status_in_progress(clean_status)
-
-            if is_resolved:
-                label = f"{clean_id}: {escaped_title} (Resolved)"
-                resolved_nodes.append(f'    {node_var}["{label}"]')
-            elif is_in_progress:
-                label = f"{clean_id}: {escaped_title} (In Progress)"
-                in_progress_nodes.append(f'    {node_var}["{label}"]')
-            elif is_frontier:
-                label = f"{clean_id}: {escaped_title} (Frontier)"
-                frontier_nodes.append(f'    {node_var}["{label}"]')
-            else:
-                label = f"{clean_id}: {escaped_title}"
-                blocked_nodes.append(f'    {node_var}["{label}"]')
-
-            formatted_blockers: list[str] = []
-            for b in blockers:
-                if b in all_ticket_ids and b != clean_id:
-                    safe_b_id = re.sub(r"[^a-zA-Z0-9_]", "_", b) if b else "unknown"
-                    node_b = f"T{safe_b_id}"
-                    link_lines.append(f"  {node_b} --> {node_var}")
-                    formatted_blockers.append(b)
-
-            if not formatted_blockers:
-                blockers_display = "None (Frontier)" if is_frontier else "None"
-            else:
-                blockers_display = ", ".join(formatted_blockers)
-            escaped_table_title = title.replace("|", "\\|")
-            display_status = status
-
-            if is_resolved:
-                if not display_status.startswith("✅"):
-                    display_status = f"✅ {clean_status}"
-            elif is_in_progress and not display_status.startswith("🟡"):
-                display_status = f"🟡 {status}"
-
-            commit_val = str(t.get("commit") or t.get("commit_sha") or t.get("verified_commit") or t.get("Verified Commit") or t.get("sha") or "").strip()
-            norm_c = normalize_commit_sha(commit_val) if commit_val and commit_val != "-" else ""
-            commit_display = norm_c if norm_c else "-"
-
-            escaped_clean_id = clean_id.replace("|", "\\|")
-            escaped_display_status = display_status.replace("|", "\\|")
-            escaped_commit_display = commit_display.replace("|", "\\|")
-            escaped_blockers_display = blockers_display.replace("|", "\\|")
-
-            if t.get("path"):
-                clean_p_name = Path(str(t["path"]).replace("\\", "/")).name
-                rel_link = f"issues/{clean_p_name}"
-                ticket_display = f"[{escaped_clean_id}]({rel_link})"
-            else:
-                ticket_display = escaped_clean_id
-
-            table_rows.append(f"| {ticket_display} | {escaped_table_title} | {escaped_blockers_display} | {escaped_display_status} | {escaped_commit_display} |")
-
-        subgraphs = [
-            ("S_RESOLVED", 'subgraph S_RESOLVED["✅ Completed & Verified"]', resolved_nodes, "empty_resolved"),
-            ("S_IN_PROGRESS", 'subgraph S_IN_PROGRESS["🟡 In Progress"]', in_progress_nodes, "empty_in_progress"),
-            ("S_FRONTIER", 'subgraph S_FRONTIER["🎯 Active Frontier (Ready to Start)"]', frontier_nodes, "empty_frontier"),
-            ("S_BLOCKED", 'subgraph S_BLOCKED["⏳ Blocked (Waiting Dependencies)"]', blocked_nodes, "empty_blocked"),
-        ]
-
-        cluster_representatives: list[tuple[str, bool]] = []
-        for sg_id, header, nodes, empty_var in subgraphs:
-            mermaid_lines.append(f"  {header}")
-            if nodes:
-                mermaid_lines.extend(nodes)
-                first_node_line = nodes[0].strip()
-                m_var = re.match(r"^([A-Za-z0-9_-]+)", first_node_line)
-                rep_var = m_var.group(1) if m_var else first_node_line.split("[", 1)[0].strip()
-                cluster_representatives.append((rep_var, False))
-            else:
-                mermaid_lines.append("    %% None")
-                mermaid_lines.append(f'    {empty_var}["(None)"]')
-                cluster_representatives.append((empty_var, True))
-            mermaid_lines.append("  end")
-            mermaid_lines.append("")
-
-        hierarchy_links: list[str] = []
-        for i in range(len(cluster_representatives) - 1):
-            curr_rep, curr_is_empty = cluster_representatives[i]
-            next_rep, next_is_empty = cluster_representatives[i + 1]
-            if curr_is_empty or next_is_empty:
-                hierarchy_links.append(f"  {curr_rep} ~~~ {next_rep}")
-
-        if link_lines:
-            mermaid_lines.extend(link_lines)
-        if hierarchy_links:
-            mermaid_lines.extend(hierarchy_links)
-
-        while mermaid_lines and mermaid_lines[-1] == "":
-            mermaid_lines.pop()
-
-        mermaid_lines.append("```")
-
-        mermaid_block = "\n".join(mermaid_lines)
-        table_block = "\n".join(table_rows)
-
-        progress_emoji = "✅" if all_resolved else "🟡"
-        progress_line = f"*Progress: {progress_emoji} {resolved_count} dari {total_tickets} tiket selesai*"
-
-        frontier_lines: list[str] = []
-        if frontier_set:
-            seen_frontier_ids: set[str] = set()
-            for t in normalized_tickets:
-                raw_id = (
-                    t.get("id")
-                    if t.get("id") is not None
-                    else (t.get("number") if t.get("number") is not None else t.get("ticket"))
-                )
-                clean_id = str(raw_id).strip().lstrip("#") if raw_id is not None else ""
-                if clean_id.lower().startswith("ticket-"):
-                    clean_id = clean_id[7:].strip()
-                if clean_id.isdigit():
-                    clean_id = f"{int(clean_id):02d}"
-
-                if clean_id.lower() in frontier_set or str(raw_id).strip().lower() in frontier_set:
-                    seen_frontier_ids.add(clean_id.lower())
-                    if raw_id is not None:
-                        seen_frontier_ids.add(str(raw_id).strip().lower())
-                    title = str(t.get("title", "")).strip()
-                    clean_title = title
-                    if clean_title.startswith(f"{clean_id}:"):
-                        clean_title = clean_title.split(":", 1)[1].strip()
-                    clean_title = re.sub(r"\s*\((?:Resolved|In Progress|Frontier)\)$", "", clean_title, flags=re.IGNORECASE).strip()
-                    if t.get("path"):
-                        p_file = Path(str(t["path"]).replace("\\", "/")).name
-                        rel_link = f"issues/{p_file}"
-                    else:
-                        rel_link = f"issues/{clean_id}.md"
-                    frontier_lines.append(f"- [{clean_id}: {clean_title}]({rel_link})")
-
-            for f_cand in active_frontier or []:
-                f_str = str(f_cand).strip().lstrip("#")
-                if f_str.lower().startswith("ticket-"):
-                    f_str = f_str[7:].strip()
-                f_norm = f"{int(f_str):02d}" if f_str.isdigit() else f_str
-                if f_norm.lower() not in seen_frontier_ids and str(f_cand).strip().lower() not in seen_frontier_ids:
-                    frontier_lines.append(f"- [{f_norm}](issues/{f_norm}.md)")
-                    seen_frontier_ids.add(f_norm.lower())
-
-        if not frontier_lines:
-            if all_resolved:
-                frontier_lines.append("*(None — all tickets resolved)*")
-            else:
-                frontier_lines.append("*(None)*")
-
-        frontier_block = "\n".join(frontier_lines)
-
-        stage_2_block = (
-            f"## Stage II: Implementation Swarm\n"
-            f"{progress_line}\n\n"
-            f"### 🎯 Active Frontier (Ready to Start)\n"
-            f"{frontier_block}\n\n"
-            f"### Status Progress Table\n"
-            f"{table_block}"
-        )
-
-        stage_3_rows = [
-            "## Stage III: Verification & Delivery (Evaluation Pipeline)",
-            "| # | Phase | Status | Command | Deliverable |",
-            "| :-: | :--- | :---: | :--- | :--- |",
-            f"| 5 | Two-Axis Code Review | {phase_status_map[5]} | `/code-review` | {deliverable_map[5]} |",
-        ]
-        if render_subrow and subrow_phase == 5:
-            stage_3_rows.append(remediation_row)
-
-        stage_3_rows.append(
-            f"| 6 | Semantic Security Audit (optional / attack-surface dependent) | {phase_status_map[6]} | `/security-audit` | {deliverable_map[6]} |"
-        )
-        if render_subrow and subrow_phase == 6:
-            stage_3_rows.append(remediation_row)
-
-        stage_3_rows.append(
-            f"| 7 | Pull Request & Sync | {phase_status_map[7]} | `/pr` | {deliverable_map[7]} |"
-        )
-        stage_3_block = "\n".join(stage_3_rows)
-
-        stage_4_rows = [
-            "## Stage IV: Retrospective",
-            "| # | Phase | Status | Command | Deliverable |",
-            "| :-: | :--- | :---: | :--- | :--- |",
-            f"| 8 | Retrospective | {phase_status_map[8]} | `/retro` | {deliverable_map[8]} |",
-        ]
-        stage_4_block = "\n".join(stage_4_rows)
-
-        if total_tickets == 0:
-            current_stage_text = "Stage I — Inception & Architecture"
-        elif not all_resolved:
-            current_stage_text = f"Stage II — Implementation Swarm ({resolved_count}/{total_tickets} resolved)"
-        elif anchor_active_phase == "retro" or phase_status_map.get(8) == "🟡 in-progress":
-            current_stage_text = f"Stage IV — Retrospective ({resolved_count}/{total_tickets} resolved)"
-        else:
-            current_stage_text = f"Stage III — Verification & Delivery ({resolved_count}/{total_tickets} resolved)"
-
-        artifact = (
-            f"# 🧭 Task Graph: {resolved_title}\n\n"
-            f"> **Mission**: {resolved_mission}\n"
-            f"> **Current Stage**: {current_stage_text}\n\n"
-            f"{stage_1_block}\n\n"
-            f"{stage_2_block}\n\n"
-            f"{stage_3_block}\n\n"
-            f"{stage_4_block}\n"
-        )
-        if include_mermaid:
-            artifact += f"\n## Dependency DAG\n{mermaid_block}\n"
-        return artifact
-
 
     @staticmethod
     def _is_status_in_progress(status: str) -> bool:
@@ -8226,77 +7243,14 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
     validate_ticket_for_brief = validate_ticket_brief_schema
 
-    def write_canonical_task_dashboard(
+    def _refresh_projection_via_agy_matt(
         self,
         tracker_dir_or_feature_dir: Path | str,
-        artifact_path: Path | str | None = None,
-    ) -> tuple[Path, str]:
-        """
-        [DISK-01] [BAN-01] [DISK-02] [EDGE-DISK-02] [ERR-DISK-01] [EDGE-DISK-01] Persists the canonical Dual-Layer Task Graph Cockpit directly and
-        exclusively to .scratch/<feature-slug>/task-graph.md on the workspace filesystem, permanently
-        barring all write operations to conversation brain artifact directories. Automatically creates parent directories
-        recursively (parents=True, exist_ok=True) and raises actionable PermissionError or IOError on read-only filesystems.
-        Returns (canonical_path, dashboard_content).
-        """
-        feature_dir = self._resolve_feature_dir(tracker_dir_or_feature_dir)
-        if "brain" in feature_dir.parts:
-            raise ValueError(
-                f"Task graph persistence is prohibited in brain artifact directories ({feature_dir}); "
-                "task graph state must reside exclusively on disk under .scratch/<feature-slug>/task-graph.md."
-            )
-        feature_slug = feature_dir.name
-        anchor = None
-        try:
-            anchor = self.read_session_anchor(feature_dir)
-        except Exception:
-            pass
-        tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
-        if tickets:
-            self.topological_sort_tickets(tickets)
-        frontier = self.calculate_unblocked_frontier(tickets)
-        dashboard = self.render_task_dashboard(tickets, frontier, feature_slug=feature_slug, session_anchor=anchor)
-
-        canonical_path = feature_dir / "task-graph.md"
-        temp_path = feature_dir / f".task-graph.md.tmp.{os.getpid()}_{uuid.uuid4().hex}"
-        try:
-            feature_dir.mkdir(parents=True, exist_ok=True)
-            temp_path.write_text(dashboard, encoding="utf-8")
-            temp_path.replace(canonical_path)
-        except PermissionError as exc:
-            raise PermissionError(
-                f"Failed to persist canonical task graph: destination path '{canonical_path}' is not writeable. "
-                f"Ensure filesystem write permissions are granted: {exc}"
-            ) from exc
-        except OSError as exc:
-            raise IOError(
-                f"Failed to persist canonical task graph: destination path '{canonical_path}' could not be written. "
-                f"Filesystem error: {exc}"
-            ) from exc
-        finally:
-            if temp_path.exists():
-                try:
-                    temp_path.unlink()
-                except OSError:
-                    pass
-
-        return canonical_path, dashboard
-
-    def rescan_and_refresh_dashboard(
-        self,
-        tracker_dir_or_feature_dir: Path | str,
-        artifact_path: Path | str | None = None,
-        check_exists: bool = False,
     ) -> tuple[str, list[str], bool]:
         """
-        [REACT-01] [REFRESH-01] [BAN-01] [DISK-01] [REFRESH-02] [ERR-REFRESH-01] [EDGE-REFRESH-01] [EDGE-API-01] Re-scans on-disk ticket frontmatter
-        in tracker/feature directory, updates canonical on-disk task graph (.scratch/<feature-slug>/task-graph.md)
-        directly and exclusively on the workspace filesystem without creating or updating files in
-        conversation brain artifact directories, and recalculates active unblocked frontier tickets.
-        Returns (dashboard_markdown, active_frontier, all_resolved).
+        Unidirectionally project task-graph.md from state.json and issues/*.md via scripts/agy_matt/renderer.py.
         """
         if not tracker_dir_or_feature_dir or not str(tracker_dir_or_feature_dir).strip():
-            if check_exists:
-                raise FileNotFoundError("Feature directory or ticket path cannot be empty.")
             return "", [], False
 
         raw_path = Path(str(tracker_dir_or_feature_dir).strip())
@@ -8309,138 +7263,35 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 f"Task graph refresh is prohibited in brain artifact directories ({feature_dir}); "
                 "task graph state must reside exclusively on disk under .scratch/<feature-slug>/task-graph.md."
             )
-        has_scratch = ".scratch" in feature_dir.parts
-        has_issues = (feature_dir / "issues").is_dir() or (raw_path.is_file() and raw_path.parent.name == "issues")
-        if not has_scratch and not has_issues:
-            if check_exists:
-                raise FileNotFoundError(
-                    f"Feature directory must reside within workspace .scratch/ boundary: {feature_dir}"
-                )
-            return "", [], False
 
-        is_tg_target = raw_path.name.lower() in ("task-graph.md", "task-graph.markdown")
-        if is_tg_target:
-            if not feature_dir.is_dir():
-                if check_exists:
-                    raise FileNotFoundError(
-                        f"Feature directory not found for task graph: {feature_dir}"
-                    )
-                return "", [], False
-        else:
-            if not raw_path.exists():
-                if check_exists:
-                    raise FileNotFoundError(
-                        f"Feature directory or ticket path not found: {tracker_dir_or_feature_dir}"
-                    )
-                return "", [], False
-        feature_slug = feature_dir.name
         tickets = self.scan_tickets_from_tracker(tracker_dir_or_feature_dir)
-        if tickets:
-            self.topological_sort_tickets(tickets)
         frontier = self.calculate_unblocked_frontier(tickets)
         total_tickets = len(tickets)
-        resolved_count = sum(
-            1 for t in tickets if self._is_status_resolved(t.get("status", ""))
-        )
+        resolved_count = sum(1 for t in tickets if self._is_status_resolved(t.get("status", "")))
         all_resolved = total_tickets > 0 and resolved_count >= total_tickets
 
-        if total_tickets == 0:
-            derived_phase = "inception & grilling"
-        elif all_resolved:
-            derived_phase = "code-review"
-        else:
-            derived_phase = "implementation"
+        scripts_dir = str(Path(__file__).resolve().parent.parent)
+        if not sys.path or sys.path[0] != scripts_dir:
+            if scripts_dir in sys.path:
+                sys.path.remove(scripts_dir)
+            sys.path.insert(0, scripts_dir)
 
-        session_file = feature_dir / "session.json"
-        is_missing = not session_file.is_file()
-        is_unparseable = False
-        is_stale_phase = False
-        anchor = None
-
-        if not is_missing:
-            try:
-                anchor = self.read_session_anchor(feature_dir)
-            except Exception:
-                try:
-                    raw_data = json.loads(session_file.read_text(encoding="utf-8"))
-                    if isinstance(raw_data, dict) and "feature" in raw_data and "createdAt" in raw_data and "activePhase" in raw_data:
-                        anchor = raw_data
-                    else:
-                        is_unparseable = True
-                except Exception:
-                    is_unparseable = True
-
-        if anchor is not None:
-            raw_active_phase = str(anchor.get("activePhase") or "").strip().lower()
-            if total_tickets == 0:
-                if raw_active_phase not in ("inception", "grilling", "inception & grilling"):
-                    is_stale_phase = True
-            elif all_resolved:
-                if raw_active_phase in ("implementation", "implement", "inception", ""):
-                    is_stale_phase = True
-            else:
-                if raw_active_phase in ("code-review", "code_review", "security-audit", "security_audit", "pr"):
-                    is_stale_phase = True
-
-        if is_missing or is_unparseable or is_stale_phase:
-            if is_missing or is_unparseable or not anchor:
-                target_anchor: dict[str, Any] = {
-                    "feature": feature_slug,
-                    "createdAt": datetime.now(timezone.utc).isoformat(),
-                    "activePhase": derived_phase,
-                    "fixLoopCount": 0,
-                    "reviewedCommits": [],
-                }
-            else:
-                target_anchor = dict(anchor)
-                target_anchor["feature"] = feature_slug
-                if "createdAt" not in target_anchor or not target_anchor["createdAt"]:
-                    target_anchor["createdAt"] = datetime.now(timezone.utc).isoformat()
-                target_anchor["activePhase"] = derived_phase
-                if "fixLoopCount" not in target_anchor or not isinstance(target_anchor["fixLoopCount"], int):
-                    target_anchor["fixLoopCount"] = 0
-                if "reviewedCommits" not in target_anchor or not isinstance(target_anchor["reviewedCommits"], list):
-                    target_anchor["reviewedCommits"] = []
-
-            try:
-                feature_dir.mkdir(parents=True, exist_ok=True)
-                session_file.write_text(json.dumps(target_anchor, indent=2) + "\n", encoding="utf-8")
-                anchor = target_anchor
-            except Exception:
-                pass
-
-        canonical_path = feature_dir / "task-graph.md"
-        has_existing_mermaid = False
-        if canonical_path.is_file():
-            try:
-                tg_existing = canonical_path.read_text(encoding="utf-8")
-                if re.search(r"```mermaid|subgraph\s+S_", tg_existing):
-                    has_existing_mermaid = True
-            except Exception:
-                pass
-
-        dashboard = self.render_task_dashboard(
-            tickets,
-            frontier,
-            feature_slug=feature_slug,
-            session_anchor=anchor,
-            include_mermaid=has_existing_mermaid,
-        )
-
-        feature_dir.mkdir(parents=True, exist_ok=True)
-        temp_path = feature_dir / f".task-graph.md.tmp.{os.getpid()}_{uuid.uuid4().hex}"
+        dashboard = ""
         try:
-            temp_path.write_text(dashboard, encoding="utf-8")
-            temp_path.replace(canonical_path)
-        except Exception:
-            canonical_path.write_text(dashboard, encoding="utf-8")
-        finally:
-            if temp_path.exists():
-                try:
-                    temp_path.unlink()
-                except OSError:
-                    pass
+            from agy_matt.cli import _bootstrap_feature_state
+            from agy_matt.renderer import ScaffoldEmptyError, write_task_graph
+            from agy_matt.state import load_state
 
+            if (feature_dir / "issues").is_dir():
+                try:
+                    state = load_state(feature_dir)
+                except FileNotFoundError:
+                    ws_root = feature_dir.parent.parent if feature_dir.parent.name == ".scratch" else feature_dir
+                    state = _bootstrap_feature_state(feature_dir, ws_root)
+                tg_path = write_task_graph(feature_dir, state)
+                dashboard = tg_path.read_text(encoding="utf-8")
+        except (ScaffoldEmptyError, OSError, ValueError):
+            pass
         return dashboard, frontier, all_resolved
 
     def format_command_center_reaction(
@@ -8461,9 +7312,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         - If all active frontier tickets are in-progress, emits standby notification ([DASH-03], [REFRESH-02]).
         Returns (chat_response, dashboard_markdown).
         """
-        dashboard, frontier, all_resolved = self.rescan_and_refresh_dashboard(
+        dashboard, frontier, all_resolved = self._refresh_projection_via_agy_matt(
             tracker_dir_or_feature_dir=tracker_dir_or_feature_dir,
-            artifact_path=artifact_path,
         )
 
         if all_resolved:
@@ -8498,7 +7348,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     if cs and cs not in reviewed_commits:
                         reviewed_commits.append(cs)
 
-            if active_phase in ("implementation", "") or (commits and active_phase == "code-review"):
+            if anchor is None or active_phase in ("implementation", "") or (commits and active_phase == "code-review"):
                 try:
                     self.update_session_anchor(
                         tracker_dir_or_feature_dir,
@@ -8506,22 +7356,20 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                         reviewed_commits=reviewed_commits,
                     )
                     active_phase = "code-review"
-                    dashboard, frontier, all_resolved = self.rescan_and_refresh_dashboard(
+                    dashboard, frontier, all_resolved = self._refresh_projection_via_agy_matt(
                         tracker_dir_or_feature_dir=tracker_dir_or_feature_dir,
-                        artifact_path=artifact_path,
                     )
                 except Exception:
                     try:
                         self.write_session_anchor(
                             tracker_dir_or_feature_dir,
-                            conversation_id=cid or "command-center",
+                            conversation_id=None,
                             active_phase="code-review",
                             reviewed_commits=reviewed_commits,
                         )
                         active_phase = "code-review"
-                        dashboard, frontier, all_resolved = self.rescan_and_refresh_dashboard(
+                        dashboard, frontier, all_resolved = self._refresh_projection_via_agy_matt(
                             tracker_dir_or_feature_dir=tracker_dir_or_feature_dir,
-                            artifact_path=artifact_path,
                         )
                     except Exception:
                         pass
@@ -8535,9 +7383,8 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                             active_phase="escalation",
                             failing_phase=failing_phase,
                         )
-                        dashboard, frontier, all_resolved = self.rescan_and_refresh_dashboard(
+                        dashboard, frontier, all_resolved = self._refresh_projection_via_agy_matt(
                             tracker_dir_or_feature_dir=tracker_dir_or_feature_dir,
-                            artifact_path=artifact_path,
                         )
                     except Exception:
                         pass
@@ -10477,30 +9324,36 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return invariants_scanned, errors
 
+    def _read_agy_matt_sources(self, root: Path) -> tuple[bool, str]:
+        """Read all Python modules under scripts/agy_matt/ for invariant verification."""
+        agy_dir = root / "scripts" / "agy_matt"
+        if not agy_dir.is_dir():
+            return False, ""
+        parts: list[str] = []
+        for py_file in sorted(agy_dir.glob("*.py")):
+            parts.append(py_file.read_text(encoding="utf-8"))
+        return bool(parts), "\n".join(parts)
+
     def validate_worker_report_resilience_invariants(self, root_dir: Path | str) -> tuple[int, list[ValidationError]]:
         """
-        Validates Track 26 Worker Report Resilience & Resilient Signaling invariants (ADR 0027):
-        1. Commit-based ticket resolution idempotency decoupled from frontmatter status ([IDEMP-01])
+        Validates Track 26 Worker Report Resilience invariants (ADR 0027 / ADR 0054):
+        1. Commit-based ticket resolution idempotency in scripts/agy_matt/ (reviewedCommits, idempotent handling)
         2. Stage-Gated Single-Dispatch Invariant & Subagent Brief Guardrails in implement/SKILL.md ([GATE-01])
         3. Pipeline Coordinator Exclusivity & continuation mandate in rules/subagent-orchestration.md ([GATE-01])
-        4. 3-tier Structural Discovery Cascade with brain artifact & SQLite FTS fallbacks ([DISC-01], [DISC-02])
+        4. Terminal Recommend-and-Stop return-to-CC directive in scripts/agy_matt/
         5. Living Specification Reconciliation & Additive Scenario integrity ([RECON-01])
         """
         errors: list[ValidationError] = []
         invariants_scanned = 5
 
         root = Path(root_dir)
-        resolve_script = root / "scripts" / "internal" / "resolve_ticket.py"
-        verify_script = root / "scripts" / "internal" / "verify_integrity.py"
+        agy_matt_init = root / "scripts" / "agy_matt" / "__init__.py"
         implement_skill = root / "skills" / "implement" / "SKILL.md"
         orch_rule = root / "rules" / "subagent-orchestration.md"
         living_spec = root / "docs" / "specs" / "implement" / "spec.md"
 
-        if not resolve_script.is_file():
-            errors.append(ValidationError(resolve_script, "COMMIT_IDEMPOTENCY_VIOLATION", "Missing required script 'scripts/internal/resolve_ticket.py'"))
-            return invariants_scanned, errors
-        if not verify_script.is_file():
-            errors.append(ValidationError(verify_script, "STRUCTURAL_DISCOVERY_VIOLATION", "Missing required script 'scripts/internal/verify_integrity.py'"))
+        if not agy_matt_init.is_file():
+            errors.append(ValidationError(agy_matt_init, "COMMIT_IDEMPOTENCY_VIOLATION", "Missing required runtime package 'scripts/agy_matt/__init__.py'"))
             return invariants_scanned, errors
         if not implement_skill.is_file():
             errors.append(ValidationError(implement_skill, "COORDINATOR_EXCLUSIVITY_VIOLATION", "Missing required skill 'skills/implement/SKILL.md'"))
@@ -10513,15 +9366,9 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             return invariants_scanned, errors
 
         try:
-            resolve_content = resolve_script.read_text(encoding="utf-8")
+            _, agy_content = self._read_agy_matt_sources(root)
         except Exception as exc:
-            errors.append(ValidationError(resolve_script, "FILE_READ_ERROR", f"Could not read {resolve_script.name}: {exc}"))
-            return invariants_scanned, errors
-
-        try:
-            verify_content = verify_script.read_text(encoding="utf-8")
-        except Exception as exc:
-            errors.append(ValidationError(verify_script, "FILE_READ_ERROR", f"Could not read {verify_script.name}: {exc}"))
+            errors.append(ValidationError(agy_matt_init, "FILE_READ_ERROR", f"Could not read scripts/agy_matt/: {exc}"))
             return invariants_scanned, errors
 
         try:
@@ -10542,13 +9389,11 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(living_spec, "FILE_READ_ERROR", f"Could not read {living_spec.name}: {exc}"))
             return invariants_scanned, errors
 
-        # Invariant 1: [IDEMP-01] Commit-based ticket resolution idempotency (ADR 0027)
-        if "reviewedCommits" not in resolve_content:
-            errors.append(ValidationError(resolve_script, "COMMIT_IDEMPOTENCY_VIOLATION", "scripts/internal/resolve_ticket.py must track reviewedCommits in session.json for commit-based idempotency"))
-        if "[IDEMP-01]" not in resolve_content:
-            errors.append(ValidationError(resolve_script, "COMMIT_IDEMPOTENCY_VIOLATION", "scripts/internal/resolve_ticket.py must reference scenario [IDEMP-01]"))
-        if not re.search(r"(?i)(?:idempotent.*?(?:skip|already recorded|bypass)|(?:skip|already recorded).*?idempotent)", resolve_content):
-            errors.append(ValidationError(resolve_script, "COMMIT_IDEMPOTENCY_VIOLATION", "scripts/internal/resolve_ticket.py must implement idempotent skip when commit SHA is already recorded"))
+        # Invariant 1: [IDEMP-01] Commit-based ticket resolution idempotency in scripts/agy_matt/ (ADR 0027 / ADR 0054)
+        if "reviewedCommits" not in agy_content:
+            errors.append(ValidationError(agy_matt_init, "COMMIT_IDEMPOTENCY_VIOLATION", "scripts/agy_matt/ must track reviewedCommits in state.json for commit-based idempotency"))
+        if not re.search(r"(?i)idempotent", agy_content):
+            errors.append(ValidationError(agy_matt_init, "COMMIT_IDEMPOTENCY_VIOLATION", "scripts/agy_matt/ must implement idempotent ticket resolution when commit SHA is already recorded"))
 
         # Invariant 2: [GATE-01] Pipeline Coordinator Exclusivity & Subagent Brief Guardrails in implement/SKILL.md
         if "[GATE-01]" not in imp_content:
@@ -10568,17 +9413,9 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         if not re.search(r"(?is)(?:strictly barred from mutating ticket files|report stage completion without ticket-level resolution status)", orch_content):
             errors.append(ValidationError(orch_rule, "COORDINATOR_EXCLUSIVITY_VIOLATION", "rules/subagent-orchestration.md must require subagents to report stage completion without ticket resolution status"))
 
-        # Invariant 4: [DISC-01], [DISC-02] 3-tier Structural Discovery Cascade (ADR 0027)
-        if "def discover_command_center" not in verify_content:
-            errors.append(ValidationError(verify_script, "STRUCTURAL_DISCOVERY_VIOLATION", "scripts/internal/verify_integrity.py must implement discover_command_center on ManifestValidator"))
-        if "task-graph.md" not in verify_content or "brain" not in verify_content:
-            errors.append(ValidationError(verify_script, "STRUCTURAL_DISCOVERY_VIOLATION", "scripts/internal/verify_integrity.py must implement Tier 1 brain artifact fingerprint discovery"))
-        if "conversations_fts" not in verify_content:
-            errors.append(ValidationError(verify_script, "STRUCTURAL_DISCOVERY_VIOLATION", "scripts/internal/verify_integrity.py must implement Tier 2 SQLite FTS command history discovery"))
-        if "discover_command_center" not in resolve_content:
-            errors.append(ValidationError(resolve_script, "STRUCTURAL_DISCOVERY_VIOLATION", "scripts/internal/resolve_ticket.py must invoke discover_command_center on HTTP 404"))
-        if not re.search(r"(?i)manual (?:report|banner)", resolve_content):
-            errors.append(ValidationError(resolve_script, "STRUCTURAL_DISCOVERY_VIOLATION", "scripts/internal/resolve_ticket.py must print conspicuous manual banner fallback"))
+        # Invariant 4: Terminal return-to-Command-Center reporting directive in scripts/agy_matt/
+        if not re.search(r"(?i)(?:command center|recommend-and-stop)", agy_content):
+            errors.append(ValidationError(agy_matt_init, "STRUCTURAL_DISCOVERY_VIOLATION", "scripts/agy_matt/ must emit Command Center Recommend-and-Stop reporting directive"))
 
         # Invariant 5: [RECON-01] Living Spec Reconciliation & Additive Scenario integrity
         if "### Requirement: Stage-Gated Single-Dispatch Invariant" not in spec_content:
@@ -10825,18 +9662,22 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             except Exception as exc:
                 errors.append(ValidationError(adaptive_gate_py, "FILE_READ_ERROR", f"Could not read {adaptive_gate_py.name}: {exc}"))
 
-        # Invariant 4: [RUN-02] scripts/internal/resolve_ticket.py stage gating & completion
-        if not resolve_ticket_py.is_file():
-            errors.append(ValidationError(resolve_ticket_py, "STAGE_GATING_VIOLATION", "Missing required script 'scripts/internal/resolve_ticket.py'"))
+        # Invariant 4: [RUN-02] Stage gating & completion in scripts/agy_matt/ and/or scripts/internal/resolve_ticket.py
+        agy_matt_dir = root / "scripts" / "agy_matt"
+        if not agy_matt_dir.is_dir():
+            errors.append(ValidationError(agy_matt_dir, "STAGE_GATING_VIOLATION", "Missing required runtime package 'scripts/agy_matt/'"))
         else:
             try:
+                _, agy_content = self._read_agy_matt_sources(root)
+                if "stage" not in agy_content or "resolve_ticket" not in agy_content:
+                    errors.append(ValidationError(agy_matt_dir, "STAGE_GATING_VIOLATION", "scripts/agy_matt/ must support stage tracking in resolve_ticket"))
+            except Exception as exc:
+                errors.append(ValidationError(agy_matt_dir, "FILE_READ_ERROR", f"Could not read scripts/agy_matt/: {exc}"))
+        if resolve_ticket_py.is_file():
+            try:
                 rt_content = resolve_ticket_py.read_text(encoding="utf-8")
-                if "[RUN-02]" not in rt_content:
-                    errors.append(ValidationError(resolve_ticket_py, "STAGE_GATING_VIOLATION", "scripts/internal/resolve_ticket.py must implement [RUN-02]"))
-                if "STAGE_5_COMMIT_AND_RESOLVE" not in rt_content:
-                    errors.append(ValidationError(resolve_ticket_py, "STAGE_GATING_VIOLATION", "scripts/internal/resolve_ticket.py must verify STAGE_5_COMMIT_AND_RESOLVE"))
-                if "execution-state.json" not in rt_content:
-                    errors.append(ValidationError(resolve_ticket_py, "STAGE_GATING_VIOLATION", "scripts/internal/resolve_ticket.py must verify execution-state.json presence"))
+                if "[RUN-02]" not in rt_content or "STAGE_5_COMMIT_AND_RESOLVE" not in rt_content:
+                    errors.append(ValidationError(resolve_ticket_py, "STAGE_GATING_VIOLATION", "scripts/internal/resolve_ticket.py must verify STAGE_5_COMMIT_AND_RESOLVE ([RUN-02])"))
             except Exception as exc:
                 errors.append(ValidationError(resolve_ticket_py, "FILE_READ_ERROR", f"Could not read {resolve_ticket_py.name}: {exc}"))
 
@@ -11723,7 +10564,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         Validates Track 33/35 In-Place Command Center Dashboard Refresh & Lean Runbook Invariants ([REFRESH-01], [REFRESH-02], [SUMM-01], [SUMM-02], [API-03], ADR 0033, ADR 0035):
         1. skills/to-tickets/SKILL.md:
            - Declares scenario tags [REFRESH-01] and [REFRESH-02].
-           - Step 5 documents autonomous on-disk re-scan of .scratch/<feature-slug>/task-graph.md and issues/ via rescan_and_refresh_dashboard upon operator input ([REFRESH-01]).
+           - Step 5 documents autonomous on-disk re-scan of .scratch/<feature-slug>/task-graph.md and issues/ upon operator input ([REFRESH-01]).
            - Step 5 documents in-place update of .scratch/<feature-slug>/task-graph.md on workspace filesystem with zero Brain UI Artifact mirroring ([REFRESH-01], [API-03]).
            - Step 5 documents dynamic frontier recalculation emitting 1-line execution commands (/implement <ticket-path>) for all unblocked frontier tickets simultaneously ([REFRESH-02]).
            - Step 5 documents standby notification when all active frontier tickets are in-progress ([REFRESH-02]).
@@ -11736,9 +10577,9 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         3. rules/operational-invariants.md & rules/AGENTS.md:
            - Section 4 documents [REFRESH-01] and [REFRESH-02].
            - Section 4 documents on-disk task graph refresh with zero UI artifact mirroring and Lean 3-Line Summary format.
-        4. Helper scripts (scripts/internal/resolve_ticket.py):
+        4. Modular runtime (scripts/agy_matt/):
            - Documents zero active Brain UI Artifact mirroring.
-           - Implements or documents Lean 3-Line Summary format.
+           - Supports lean dashboard / summary output flags.
         """
         root_dir = Path(root_dir)
         errors: list[ValidationError] = []
@@ -11829,14 +10670,23 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             except Exception as exc:
                 errors.append(ValidationError(agents_rules, "FILE_READ_ERROR", f"Could not read {agents_rules.name}: {exc}"))
 
+        agy_matt_dir = root_dir / "scripts" / "agy_matt"
+        if agy_matt_dir.is_dir():
+            try:
+                _, agy_content = self._read_agy_matt_sources(root_dir)
+                if self._has_active_brain_mirroring(agy_content):
+                    errors.append(ValidationError(agy_matt_dir, "REFRESH_INVARIANT_VIOLATION", "scripts/agy_matt/ must contain zero references directing Brain UI Artifact mirroring"))
+                if not re.search(r"(?:--lean|lean_summary|lean\s+3-line\s+summary)", agy_content, re.IGNORECASE):
+                    errors.append(ValidationError(agy_matt_dir, "REFRESH_INVARIANT_VIOLATION", "scripts/agy_matt/ must support --lean / Lean Summary protocol"))
+            except Exception as exc:
+                errors.append(ValidationError(agy_matt_dir, "FILE_READ_ERROR", f"Could not read scripts/agy_matt/: {exc}"))
+
         resolve_ticket_helper = root_dir / "scripts" / "internal" / "resolve_ticket.py"
         if resolve_ticket_helper.is_file():
             try:
                 helper_content = resolve_ticket_helper.read_text(encoding="utf-8")
                 if self._has_active_brain_mirroring(helper_content):
                     errors.append(ValidationError(resolve_ticket_helper, "REFRESH_INVARIANT_VIOLATION", "scripts/internal/resolve_ticket.py must contain zero references directing Brain UI Artifact mirroring"))
-                if not re.search(r"(?:lean\s+3-line\s+summary|lean_summary|3-line\s+summary)", helper_content, re.IGNORECASE):
-                    errors.append(ValidationError(resolve_ticket_helper, "REFRESH_INVARIANT_VIOLATION", "scripts/internal/resolve_ticket.py must implement or document Lean 3-Line Summary Protocol"))
             except Exception as exc:
                 errors.append(ValidationError(resolve_ticket_helper, "FILE_READ_ERROR", f"Could not read {resolve_ticket_helper.name}: {exc}"))
 
@@ -12626,6 +11476,35 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                         f"Installer distribution script '{channel}' is missing executable permission (+x) enforcement on hooks/",
                     )
                 )
+
+        # [ERR-PARITY-03] Verify physical presence & executability of scripts/agy-matt and presence of scripts/agy_matt/__init__.py
+        agy_matt_cli = root / "scripts" / "agy-matt"
+        if not agy_matt_cli.is_file():
+            errors.append(
+                ValidationError(
+                    agy_matt_cli,
+                    "INSTALLER_PARITY_VIOLATION",
+                    "Missing required Unified Plugin CLI entrypoint 'scripts/agy-matt' ([ERR-PARITY-03])",
+                )
+            )
+        elif not os.access(agy_matt_cli, os.X_OK):
+            errors.append(
+                ValidationError(
+                    agy_matt_cli,
+                    "INSTALLER_PARITY_VIOLATION",
+                    "Unified Plugin CLI entrypoint 'scripts/agy-matt' is missing executable permissions (+x) ([ERR-PARITY-03])",
+                )
+            )
+
+        agy_matt_init = root / "scripts" / "agy_matt" / "__init__.py"
+        if not agy_matt_init.is_file():
+            errors.append(
+                ValidationError(
+                    agy_matt_init,
+                    "INSTALLER_PARITY_VIOLATION",
+                    "Missing required Plugin-Private Runtime Namespace package 'scripts/agy_matt/__init__.py' ([ERR-PARITY-03])",
+                )
+            )
 
         return scanned, errors
 

@@ -306,6 +306,45 @@ else
   fail "package-bundle.sh did not fail as expected on unwritable destination (exit: $ERR_EXIT_13, out: $ERR_OUT_13)"
 fi
 
+# Test 14: [PARITY-03] Tarball bundles executable scripts/agy-matt and bytecode-free scripts/agy_matt package
+echo "Test 14: [PARITY-03] Tarball bundles executable scripts/agy-matt and bytecode-free scripts/agy_matt package"
+if [[ -x "${UNPACK_DIR}/scripts/agy-matt" && -f "${UNPACK_DIR}/scripts/agy_matt/__init__.py" && -f "${UNPACK_DIR}/scripts/agy_matt/cli.py" ]]; then
+  pass "Unpacked tarball includes executable scripts/agy-matt (+x) and scripts/agy_matt/*.py"
+else
+  fail "Unpacked tarball missing executable scripts/agy-matt or scripts/agy_matt/*.py"
+fi
+
+MOCK_P3_REPO="${TEST_TMP_DIR}/mock_p3_repo"
+mkdir -p "${MOCK_P3_REPO}/scripts/agy_matt/__pycache__" "${MOCK_P3_REPO}/scripts/internal/__pycache__"
+cp "${PACKAGE_SCRIPT}" "${MOCK_P3_REPO}/scripts/package-bundle.sh"
+chmod +x "${MOCK_P3_REPO}/scripts/package-bundle.sh"
+echo '{"name": "agy-matt"}' > "${MOCK_P3_REPO}/plugin.json"
+echo '{"hooks": []}' > "${MOCK_P3_REPO}/hooks.json"
+echo "fake-icon" > "${MOCK_P3_REPO}/icon.png"
+echo "# agy-matt" > "${MOCK_P3_REPO}/README.md"
+mkdir -p "${MOCK_P3_REPO}/skills" "${MOCK_P3_REPO}/agents" "${MOCK_P3_REPO}/rules" "${MOCK_P3_REPO}/hooks" "${MOCK_P3_REPO}/templates" "${MOCK_P3_REPO}/schemas"
+printf '#!/usr/bin/env python3\nprint("ok")\n' > "${MOCK_P3_REPO}/scripts/agy-matt"
+chmod 644 "${MOCK_P3_REPO}/scripts/agy-matt"
+echo "" > "${MOCK_P3_REPO}/scripts/agy_matt/__init__.py"
+echo "def main(): return 0" > "${MOCK_P3_REPO}/scripts/agy_matt/cli.py"
+touch "${MOCK_P3_REPO}/scripts/agy_matt/__pycache__/cli.cpython-310.pyc"
+touch "${MOCK_P3_REPO}/scripts/agy_matt/stale.pyc"
+touch "${MOCK_P3_REPO}/scripts/internal/__pycache__/old.cpython-310.pyc"
+touch "${MOCK_P3_REPO}/scripts/internal/old.pyc"
+
+P3_DIST="${TEST_TMP_DIR}/p3_dist"
+"${MOCK_P3_REPO}/scripts/package-bundle.sh" --output-dir "$P3_DIST" >/dev/null
+P3_UNPACK="${TEST_TMP_DIR}/p3_unpack"
+mkdir -p "$P3_UNPACK"
+tar -xzf "${P3_DIST}/agy-matt.tar.gz" -C "$P3_UNPACK"
+
+P3_LEAKS=$(find "${P3_UNPACK}/scripts" \( -type d -name "__pycache__" -o -type f -name "*.pyc" \) | wc -l)
+if [[ -x "${P3_UNPACK}/scripts/agy-matt" && -f "${P3_UNPACK}/scripts/agy_matt/cli.py" && "$P3_LEAKS" -eq 0 ]]; then
+  pass "package-bundle.sh stripped all __pycache__/*.pyc across scripts/agy_matt and scripts/internal while enforcing +x on scripts/agy-matt"
+else
+  fail "package-bundle.sh parity check failed (leaks=${P3_LEAKS})"
+fi
+
 echo "============================================================"
 echo "Behavioral Test Summary: ${PASSED_COUNT} passed, ${FAILED_COUNT} failed"
 echo "============================================================"

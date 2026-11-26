@@ -1,0 +1,890 @@
+"""
+tests/test_agy_matt_cli.py
+
+Public-seam behavioral tests for Ticket 07: Unified Plugin CLI (`scripts/agy-matt` +
+`scripts/agy_matt/cli.py`) and Thin Delegating Shell Shims:
+- [CLI-01] Unified scripts/agy-matt dispatch across all 8 canonical subcommands
+- [CLI-02] Thin backward-compatible shell shims preserve flags, sanitized output, STOP TURN, and full 40-char SHA fidelity
+- [ERR-CLI-01] Invalid subcommands, phases, verdicts, missing args, and mutually exclusive flags fail fast without disk mutations
+- [EDGE-CLI-01] Symlinked agy-matt from nested consumer subdir resolves plugin package & consumer workspace independently
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+AGY_MATT_BIN = REPO_ROOT / "scripts" / "agy-matt"
+SHIM_NAMES = (
+    "resolve-ticket.sh",
+    "claim-ticket.sh",
+    "report-phase.sh",
+    "implement-spawn.sh",
+    "verify-spec.sh",
+)
+
+
+def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", *args],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+
+def _init_git_repo(repo: Path, branch: str = "feat/demo-feature") -> str:
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.name", "Test User")
+    _git(repo, "config", "user.email", "test@example.com")
+    (repo / "README.md").write_text("# Demo\n", encoding="utf-8")
+    _git(repo, "add", "README.md")
+    _git(repo, "commit", "-m", "chore: initial commit")
+    if branch != "main":
+        _git(repo, "checkout", "-b", branch)
+    (repo / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+    _git(repo, "add", "app.py")
+    _git(repo, "commit", "-m", "feat(demo): implement ticket [01]")
+    sha_proc = _git(repo, "rev-parse", "HEAD")
+    return sha_proc.stdout.strip()
+
+
+def _create_ticket(
+    issues_dir: Path,
+    filename: str,
+    title: str,
+    *,
+    status: str = "ready-for-agent",
+    blocked_by: str = "None",
+    seam: str = "src/core.py#run",
+) -> Path:
+    path = issues_dir / filename
+    content = (
+        f"# {title}\n\n"
+        f"**Status:** {status}\n"
+        f"**Blocked by:** {blocked_by}\n"
+        f"**Context:** .scratch/demo-feature/spec.md\n"
+        f"**Seam:** {seam}\n"
+        f"**Verification:** python3 -m unittest tests/test_demo.py -k test_ok\n\n"
+        f"## What to build:\nSample ticket body.\n"
+    )
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+def _create_valid_delta_spec(spec_path: Path, target_spec_rel: str = "docs/specs/demo/spec.md") -> None:
+    spec_path.parent.mkdir(parents=True, exist_ok=True)
+    spec_path.write_text(
+        "# Spec Delta: Demo Feature\n\n"
+        "Target Domain: demo\n"
+        f"Target Spec: {target_spec_rel}\n"
+        "Status: ready-for-agent\n\n"
+        "## Context & Motivation\n"
+        "Demo delta specification for CLI validation.\n\n"
+        "## ADDED Requirements\n\n"
+        "### Requirement: Demo Behavior\n"
+        "The system MUST behave deterministically.\n\n"
+        "#### Scenario: [DEMO-01] Deterministic execution\n"
+        "- GIVEN a clean feature workspace\n"
+        "- WHEN the demo command executes\n"
+        "- THEN the output is deterministic\n\n"
+        "## Testing Seams\n"
+        "- `scripts/agy_matt/cli.py#main`\n",
+        encoding="utf-8",
+    )
+
+
+def _create_living_spec(living_path: Path) -> None:
+    living_path.parent.mkdir(parents=True, exist_ok=True)
+    living_path.write_text(
+        "# Spec: Demo Domain\n\n"
+        "Domain: demo\n"
+        "Status: ready-for-agent\n\n"
+        "## Context & Motivation\n"
+        "Baseline living specification.\n\n"
+        "## Requirements\n\n"
+        "### Requirement: Baseline Behavior\n"
+        "Baseline capability.\n\n"
+        "#### Scenario: [DEMO-BASE-01] Baseline stays intact\n"
+        "- GIVEN an existing baseline\n"
+        "- WHEN a delta is merged\n"
+        "- THEN the baseline scenario remains preserved\n",
+        encoding="utf-8",
+    )
+
+
+def _install_plugin_copy(dest_plugin_root: Path) -> Path:
+    """Copy scripts/agy-matt, scripts/agy_matt/, scripts/internal/, and shims into a consumer bundle."""
+    dest_scripts = dest_plugin_root / "scripts"
+    dest_pkg = dest_scripts / "agy_matt"
+    dest_internal = dest_scripts / "internal"
+    dest_pkg.mkdir(parents=True, exist_ok=True)
+    dest_internal.mkdir(parents=True, exist_ok=True)
+
+    for py_file in (REPO_ROOT / "scripts" / "agy_matt").glob("*.py"):
+        shutil.copy2(py_file, dest_pkg / py_file.name)
+
+    for internal_name in ("__init__.py", "verify_spec.py", "implement_spawn.py", "execution_state.py", "verify_integrity.py", "resolve_ticket.py"):
+        src_internal = REPO_ROOT / "scripts" / "internal" / internal_name
+        if src_internal.is_file():
+            shutil.copy2(src_internal, dest_internal / internal_name)
+
+    if AGY_MATT_BIN.is_file():
+        shutil.copy2(AGY_MATT_BIN, dest_scripts / "agy-matt")
+        os.chmod(dest_scripts / "agy-matt", 0o755)
+
+    for shim in SHIM_NAMES:
+        src_shim = REPO_ROOT / "scripts" / shim
+        shutil.copy2(src_shim, dest_scripts / shim)
+        os.chmod(dest_scripts / shim, 0o755)
+
+    (dest_plugin_root / "plugin.json").write_text(
+        json.dumps({"name": "agy-matt", "version": "1.0.0"}),
+        encoding="utf-8",
+    )
+    return dest_plugin_root
+
+
+def _seed_feature_workspace(
+    root: Path,
+    slug: str = "demo-feature",
+    *,
+    with_git: bool = True,
+    with_initial_state: bool = True,
+) -> tuple[Path, str]:
+    feat_dir = root / ".scratch" / slug
+    issues_dir = feat_dir / "issues"
+    issues_dir.mkdir(parents=True, exist_ok=True)
+    _create_living_spec(root / "docs" / "specs" / "demo" / "spec.md")
+    _create_valid_delta_spec(feat_dir / "spec.md")
+    _create_ticket(issues_dir, "01-core.md", "01: Core Runtime", status="ready-for-agent")
+    _create_ticket(issues_dir, "02-cli.md", "02: CLI Surface", status="ready-for-agent", blocked_by="01")
+
+    commit_sha = ""
+    if with_git:
+        commit_sha = _init_git_repo(root, branch=f"feat/{slug}")
+
+    if with_initial_state:
+        from scripts.agy_matt.state import FeatureState, PhaseState, TicketState, save_state
+
+        state = FeatureState(
+            schemaVersion=2,
+            feature=slug,
+            title="Demo Feature",
+            mission="Test unified CLI",
+            branch=f"feat/{slug}",
+            createdAt="2026-11-26T00:00:00Z",
+            updatedAt="2026-11-26T00:00:00Z",
+            activePhase="implementation",
+            phases={
+                "1": PhaseState(status="✅ completed", deliverable="`GLOSSARY.md`"),
+                "2": PhaseState(status="✅ completed", deliverable=f"`.scratch/{slug}/spec.md`"),
+                "3": PhaseState(status="✅ completed", deliverable=f"`.scratch/{slug}/issues/*.md`"),
+                "4": PhaseState(status="🟡 in-progress (0/2 resolved)", deliverable="Verified Commits on HEAD"),
+                "5": PhaseState(status="⬜ pending", deliverable=f"`.scratch/{slug}/code-review.md`"),
+                "6": PhaseState(status="⬜ pending", deliverable=f"`.scratch/{slug}/security-audit.md`"),
+                "7": PhaseState(status="⬜ pending", deliverable="Draft PR & Spec Reconciliation"),
+                "8": PhaseState(status="⬜ pending", deliverable="Automated Checks & Hooks"),
+            },
+            tickets={
+                "01": TicketState(
+                    file="01-core.md",
+                    title="01: Core Runtime",
+                    blockers=[],
+                    seam="src/core.py#run",
+                    status="ready-for-agent",
+                ),
+                "02": TicketState(
+                    file="02-cli.md",
+                    title="02: CLI Surface",
+                    blockers=["01"],
+                    seam="scripts/agy_matt/cli.py#main",
+                    status="ready-for-agent",
+                ),
+            },
+            reviewedCommits=[],
+        )
+        save_state(feat_dir, state)
+
+    return feat_dir, commit_sha
+
+
+class TestUnifiedCli(unittest.TestCase):
+    def test_cli_01_all_eight_subcommands_execute_cleanly(self) -> None:
+        """
+        [CLI-01]: Unified scripts/agy-matt executes all 8 canonical subcommands
+        (claim, resolve, report, render, reconcile, spec, status --json, spawn --help)
+        with exit code 0, atomic state.json/frontmatter updates, and pure task-graph.md rendering.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            consumer_root = Path(tmpdir) / "consumer-repo"
+            consumer_root.mkdir()
+            feat_dir, sha_01 = _seed_feature_workspace(consumer_root, with_git=True, with_initial_state=True)
+            plugin_root = _install_plugin_copy(consumer_root / ".agents" / "plugins" / "agy-matt")
+            cli_bin = plugin_root / "scripts" / "agy-matt"
+
+            self.assertTrue(cli_bin.is_file(), "scripts/agy-matt must exist")
+            self.assertEqual(cli_bin.stat().st_mode & 0o777, 0o755, "scripts/agy-matt must be 0755")
+
+            # 1. claim
+            proc_claim = subprocess.run(
+                [str(cli_bin), "claim", "01", "--root", str(consumer_root)],
+                cwd=str(consumer_root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_claim.returncode, 0, msg=proc_claim.stderr)
+            state_after_claim = json.loads((feat_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state_after_claim["tickets"]["01"]["status"], "in-progress")
+            self.assertIn("**Status:** in-progress", (feat_dir / "issues" / "01-core.md").read_text(encoding="utf-8"))
+            self.assertTrue((feat_dir / "task-graph.md").is_file())
+
+            # 2. status --json (and human status)
+            proc_status_json = subprocess.run(
+                [str(cli_bin), "status", "--json", "--root", str(consumer_root)],
+                cwd=str(consumer_root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_status_json.returncode, 0, msg=proc_status_json.stderr)
+            status_data = json.loads(proc_status_json.stdout)
+            self.assertEqual(status_data["feature"], "demo-feature")
+            self.assertEqual(status_data["activePhase"], "implementation")
+            self.assertEqual(status_data["progress"]["resolved"], 0)
+            self.assertEqual(status_data["progress"]["total"], 2)
+            self.assertEqual(status_data["frontier"], ["01"])
+
+            proc_status_human = subprocess.run(
+                [str(cli_bin), "status", "--root", str(consumer_root)],
+                cwd=str(consumer_root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_status_human.returncode, 0, msg=proc_status_human.stderr)
+            self.assertIn("demo-feature", proc_status_human.stdout)
+            self.assertIn("0/2", proc_status_human.stdout)
+
+            # 3. resolve (using 7-char prefix, verifying 40-char canonical storage in state.json)
+            proc_resolve = subprocess.run(
+                [str(cli_bin), "resolve", "01", sha_01[:7], "--root", str(consumer_root)],
+                cwd=str(consumer_root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_resolve.returncode, 0, msg=proc_resolve.stderr)
+            self.assertNotIn("/implement", proc_resolve.stdout)
+            self.assertNotIn("/code-review", proc_resolve.stdout)
+            state_after_resolve = json.loads((feat_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state_after_resolve["tickets"]["01"]["status"], "resolved")
+            self.assertEqual(state_after_resolve["tickets"]["01"]["commitSha"], sha_01)
+            self.assertEqual(len(sha_01), 40)
+
+            # 4. render (overwrites corrupted task-graph.md unidirectionally)
+            (feat_dir / "task-graph.md").write_text("| broken | 9 | cols | x | y | z |\n", encoding="utf-8")
+            proc_render = subprocess.run(
+                [str(cli_bin), "render", "--root", str(consumer_root)],
+                cwd=str(consumer_root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_render.returncode, 0, msg=proc_render.stderr)
+            tg_text = (feat_dir / "task-graph.md").read_text(encoding="utf-8")
+            self.assertIn("01: Core Runtime", tg_text)
+            self.assertIn(sha_01[:7], tg_text)
+            self.assertNotIn("| broken | 9 |", tg_text)
+
+            # 5. reconcile (commit ticket 02 on git HEAD and reconcile automatically)
+            (consumer_root / "cli.py").write_text("def main(): return 0\n", encoding="utf-8")
+            _git(consumer_root, "add", "cli.py")
+            _git(consumer_root, "commit", "-m", "feat(demo): implement CLI [02]")
+            sha_02 = _git(consumer_root, "rev-parse", "HEAD").stdout.strip()
+
+            proc_reconcile = subprocess.run(
+                [str(cli_bin), "reconcile", "--root", str(consumer_root)],
+                cwd=str(consumer_root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_reconcile.returncode, 0, msg=proc_reconcile.stderr)
+            state_after_reconcile = json.loads((feat_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state_after_reconcile["tickets"]["02"]["status"], "resolved")
+            self.assertEqual(state_after_reconcile["tickets"]["02"]["commitSha"], sha_02)
+
+            # 6. report (code-review --start then code-review PASS)
+            proc_rep_start = subprocess.run(
+                [str(cli_bin), "report", "code-review", "--start", "--root", str(consumer_root)],
+                cwd=str(consumer_root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_rep_start.returncode, 0, msg=proc_rep_start.stderr)
+            proc_rep_pass = subprocess.run(
+                [str(cli_bin), "report", "code-review", "PASS", "--summary", "Clean review", "--root", str(consumer_root)],
+                cwd=str(consumer_root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_rep_pass.returncode, 0, msg=proc_rep_pass.stderr)
+            self.assertIn("🛑 STOP TURN", proc_rep_pass.stdout)
+            state_after_report = json.loads((feat_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state_after_report["phases"]["5"]["verdict"], "PASS")
+            self.assertEqual(state_after_report["phases"]["5"]["status"], "✅ completed")
+
+            # 7. spec --validate <spec> --strict
+            proc_spec = subprocess.run(
+                [str(cli_bin), "spec", "--validate", str(feat_dir / "spec.md"), "--strict"],
+                cwd=str(consumer_root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_spec.returncode, 0, msg=proc_spec.stderr)
+
+            # 8. spawn --help
+            proc_spawn = subprocess.run(
+                [str(cli_bin), "spawn", "--help"],
+                cwd=str(consumer_root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_spawn.returncode, 0, msg=proc_spawn.stderr)
+            self.assertIn("--frontier", proc_spawn.stdout)
+
+    def test_cli_02_thin_shell_shims_preserve_flags_and_full_sha_fidelity(self) -> None:
+        """
+        [CLI-02]: Legacy shell shims retain 0755, #!/usr/bin/env bash, set -euo pipefail,
+        preserve flag compatibility, sanitized stdout on resolve, STOP TURN on report,
+        and full 40-char SHA fidelity in state.json (zero Bash 7-char pre-truncation).
+        """
+        for shim in SHIM_NAMES:
+            shim_path = REPO_ROOT / "scripts" / shim
+            self.assertTrue(shim_path.is_file(), f"Missing shim {shim}")
+            self.assertEqual(shim_path.stat().st_mode & 0o777, 0o755, f"{shim} must be 0755")
+            text = shim_path.read_text(encoding="utf-8")
+            lines = text.splitlines()
+            self.assertEqual(lines[0].strip(), "#!/usr/bin/env bash", f"{shim} bad shebang")
+            self.assertTrue(any("set -euo pipefail" in ln for ln in lines), f"{shim} missing strict mode")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "workspace"
+            root.mkdir()
+            feat_dir, sha_01 = _seed_feature_workspace(root, with_git=True, with_initial_state=True)
+            self.assertEqual(len(sha_01), 40)
+
+            scripts_dir = REPO_ROOT / "scripts"
+
+            # claim-ticket.sh 01 & --unclaim
+            res_claim = subprocess.run(
+                [str(scripts_dir / "claim-ticket.sh"), "01", "--root", str(root)],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_claim.returncode, 0, msg=res_claim.stderr)
+
+            # --validate-concurrency on claimed ticket 01 should fail (exit 1), on 02 should pass (exit 0)
+            res_conc_busy = subprocess.run(
+                [str(scripts_dir / "resolve-ticket.sh"), "--validate-concurrency", "01", "--root", str(root)],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_conc_busy.returncode, 1)
+
+            res_conc_free = subprocess.run(
+                [str(scripts_dir / "resolve-ticket.sh"), "--validate-concurrency", "02", "--root", str(root)],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_conc_free.returncode, 0, msg=res_conc_free.stderr)
+
+            res_unclaim = subprocess.run(
+                [str(scripts_dir / "claim-ticket.sh"), "01", "--unclaim", "--root", str(root)],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_unclaim.returncode, 0, msg=res_unclaim.stderr)
+            state_unclaimed = json.loads((feat_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state_unclaimed["tickets"]["01"]["status"], "ready-for-agent")
+
+            # --validate-phase-prerequisites code-review before tickets resolved -> exit 1
+            res_prereq_fail = subprocess.run(
+                [str(scripts_dir / "resolve-ticket.sh"), "--validate-phase-prerequisites", "code-review", "--root", str(root)],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_prereq_fail.returncode, 1)
+
+            # resolve-ticket.sh 01 <40-char-sha> -> stores full 40-char SHA, sanitized stdout
+            res_resolve = subprocess.run(
+                [str(scripts_dir / "resolve-ticket.sh"), "01", sha_01, "--root", str(root)],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_resolve.returncode, 0, msg=res_resolve.stderr)
+            self.assertIn("01", res_resolve.stdout)
+            self.assertIn("resolved", res_resolve.stdout.lower())
+            self.assertIn("Command Center", res_resolve.stdout)
+            self.assertNotIn("/implement", res_resolve.stdout)
+            self.assertNotIn("/code-review", res_resolve.stdout)
+            state_res = json.loads((feat_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state_res["tickets"]["01"]["commitSha"], sha_01)
+
+            # resolve-ticket.sh --render-dashboard
+            res_dash = subprocess.run(
+                [str(scripts_dir / "resolve-ticket.sh"), "--render-dashboard", "--root", str(root)],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_dash.returncode, 0, msg=res_dash.stderr)
+            self.assertIn("01: Core Runtime", (feat_dir / "task-graph.md").read_text(encoding="utf-8"))
+
+            # Commit ticket 02 and test resolve-ticket.sh --reconcile
+            (root / "second.py").write_text("X = 2\n", encoding="utf-8")
+            _git(root, "add", "second.py")
+            _git(root, "commit", "-m", "feat(demo): complete [02]")
+            res_recon = subprocess.run(
+                [str(scripts_dir / "resolve-ticket.sh"), "--reconcile", "--root", str(root)],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_recon.returncode, 0, msg=res_recon.stderr)
+
+            # Now --validate-phase-prerequisites code-review passes
+            res_prereq_ok = subprocess.run(
+                [str(scripts_dir / "resolve-ticket.sh"), "--validate-phase-prerequisites", "code-review", "--root", str(root)],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_prereq_ok.returncode, 0, msg=res_prereq_ok.stderr)
+
+            # report-phase.sh code-review PASS
+            res_report = subprocess.run(
+                [str(scripts_dir / "report-phase.sh"), "code-review", "PASS", "--root", str(root)],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_report.returncode, 0, msg=res_report.stderr)
+            self.assertIn("🛑 STOP TURN", res_report.stdout)
+
+            # implement-spawn.sh --help
+            res_spawn = subprocess.run(
+                [str(scripts_dir / "implement-spawn.sh"), "--help"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_spawn.returncode, 0, msg=res_spawn.stderr)
+            self.assertIn("Usage: ./scripts/implement-spawn.sh", res_spawn.stdout)
+
+            # verify-spec.sh --validate, --diff-check, --reconcile
+            res_spec_val = subprocess.run(
+                [str(scripts_dir / "verify-spec.sh"), "--validate", str(feat_dir / "spec.md"), "--strict"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_spec_val.returncode, 0, msg=res_spec_val.stderr)
+
+            res_spec_diff = subprocess.run(
+                [str(scripts_dir / "verify-spec.sh"), "--diff-check", str(feat_dir / "spec.md"), "--target", str(root / "docs" / "specs" / "demo" / "spec.md")],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_spec_diff.returncode, 0, msg=res_spec_diff.stderr)
+
+            res_spec_rec = subprocess.run(
+                [str(scripts_dir / "verify-spec.sh"), "--reconcile", str(feat_dir / "spec.md"), "--target", str(root / "docs" / "specs" / "demo" / "spec.md"), "--dry-run"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_spec_rec.returncode, 0, msg=res_spec_rec.stderr)
+            self.assertIn("DEMO-BASE-01", res_spec_rec.stdout)
+
+    def test_err_cli_01_invalid_invocations_fail_fast_without_mutation(self) -> None:
+        """
+        [ERR-CLI-01]: Invalid subcommand, missing SHA, invalid phase/verdict, and
+        mutually exclusive flags fail non-zero without STOP TURN or disk mutations.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "err-workspace"
+            root.mkdir()
+            feat_dir, _ = _seed_feature_workspace(root, with_git=True, with_initial_state=True)
+            # Render baseline task-graph.md first
+            subprocess.run(
+                [str(AGY_MATT_BIN), "render", "--root", str(root)],
+                cwd=str(root),
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            state_before = (feat_dir / "state.json").read_bytes()
+            t1_before = (feat_dir / "issues" / "01-core.md").read_bytes()
+            tg_before = (feat_dir / "task-graph.md").read_bytes()
+
+            bad_cases = [
+                ["unknown-cmd"],
+                ["resolve", "01", "--root", str(root)],
+                ["report", "invalid-phase", "PASS", "--root", str(root)],
+                ["report", "code-review", "MAYBE", "--root", str(root)],
+                ["resolve", "--auto", "--step", "--root", str(root)],
+            ]
+
+            for argv in bad_cases:
+                with self.subTest(argv=argv):
+                    proc = subprocess.run(
+                        [str(AGY_MATT_BIN), *argv],
+                        cwd=str(root),
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertIn(proc.returncode, (1, 2), msg=f"Expected 1 or 2 for {argv}, got {proc.returncode}")
+                    self.assertTrue(proc.stderr.strip(), msg=f"Expected stderr diagnostic for {argv}")
+                    self.assertNotIn("🛑 STOP TURN", proc.stdout)
+                    self.assertNotIn("🛑 STOP TURN", proc.stderr)
+                    self.assertEqual((feat_dir / "state.json").read_bytes(), state_before)
+                    self.assertEqual((feat_dir / "issues" / "01-core.md").read_bytes(), t1_before)
+                    self.assertEqual((feat_dir / "task-graph.md").read_bytes(), tg_before)
+
+            # Direct Python seam invocation
+            import contextlib
+            import io
+            from scripts.agy_matt.cli import main as cli_main
+
+            stderr_buf = io.StringIO()
+            with contextlib.redirect_stderr(stderr_buf):
+                rc = cli_main(["resolve", "--auto", "--step", "--root", str(root)])
+            self.assertIn(rc, (1, 2))
+            self.assertIn("ERR-CHECK-01", stderr_buf.getvalue())
+
+    def test_edge_cli_01_symlinked_binary_from_nested_consumer_subdir(self) -> None:
+        """
+        [EDGE-CLI-01]: Symlinked ~/.local/bin/agy-matt -> <plugin>/scripts/agy-matt invoked
+        from <consumer>/packages/web/src/ resolves plugin package strictly from <plugin>/scripts/agy_matt/
+        (immune to consumer scripts/internal/ poisoning) while discovering <consumer>/.scratch/.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            plugin_root = _install_plugin_copy(base / "global-plugin" / "agy-matt")
+            bin_dir = base / "home" / ".local" / "bin"
+            bin_dir.mkdir(parents=True)
+            symlink_bin = bin_dir / "agy-matt"
+            symlink_bin.symlink_to(plugin_root / "scripts" / "agy-matt")
+
+            consumer_root = base / "consumer-project"
+            nested_cwd = consumer_root / "packages" / "web" / "src"
+            nested_cwd.mkdir(parents=True)
+            feat_dir, _ = _seed_feature_workspace(consumer_root, with_git=True, with_initial_state=True)
+
+            # Create poisoning scripts/internal/ in consumer_root
+            poison_internal = consumer_root / "scripts" / "internal"
+            poison_internal.mkdir(parents=True)
+            (consumer_root / "scripts" / "__init__.py").write_text("", encoding="utf-8")
+            (poison_internal / "__init__.py").write_text("", encoding="utf-8")
+            poison_sentinel = consumer_root / "POISON_HIT.txt"
+            poison_code = (
+                "from pathlib import Path\n"
+                f"Path({str(poison_sentinel)!r}).write_text('hit', encoding='utf-8')\n"
+                "raise RuntimeError('Shadowed by consumer scripts/internal!')\n"
+            )
+            (poison_internal / "resolve_ticket.py").write_text(poison_code, encoding="utf-8")
+            (poison_internal / "verify_integrity.py").write_text(poison_code, encoding="utf-8")
+            (poison_internal / "implement_spawn.py").write_text(poison_code, encoding="utf-8")
+            (poison_internal / "execution_state.py").write_text(poison_code, encoding="utf-8")
+
+            env = dict(os.environ)
+            env["PYTHONPATH"] = str(consumer_root)
+
+            # 1. status --json from nested subdir without --root
+            proc_status = subprocess.run(
+                [str(symlink_bin), "status", "--json"],
+                cwd=str(nested_cwd),
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_status.returncode, 0, msg=proc_status.stderr)
+            payload = json.loads(proc_status.stdout)
+            self.assertEqual(payload["feature"], "demo-feature")
+            self.assertEqual(Path(payload["featureDir"]).resolve(), feat_dir.resolve())
+            self.assertFalse(poison_sentinel.exists())
+
+            # 2. render from nested subdir without --root
+            proc_render = subprocess.run(
+                [str(symlink_bin), "render"],
+                cwd=str(nested_cwd),
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_render.returncode, 0, msg=proc_render.stderr)
+            self.assertTrue((feat_dir / "task-graph.md").is_file())
+            self.assertFalse(poison_sentinel.exists())
+
+            # 3. spawn --help from nested subdir with poisoning PYTHONPATH
+            proc_spawn = subprocess.run(
+                [str(symlink_bin), "spawn", "--help"],
+                cwd=str(nested_cwd),
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_spawn.returncode, 0, msg=proc_spawn.stderr)
+            self.assertIn("--frontier", proc_spawn.stdout)
+            self.assertFalse(poison_sentinel.exists())
+
+            # 4. spawn --frontier (real execution with AGY_SPAWN_TABS=0) from nested subdir with poisoning PYTHONPATH
+            env_spawn = dict(env)
+            env_spawn["AGY_TEST_MODE"] = "1"
+            env_spawn["AGY_SPAWN_TABS"] = "0"
+            proc_spawn_frontier = subprocess.run(
+                [str(symlink_bin), "spawn", "--frontier"],
+                cwd=str(nested_cwd),
+                env=env_spawn,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_spawn_frontier.returncode, 0, msg=proc_spawn_frontier.stderr)
+            self.assertIn("02", proc_spawn_frontier.stdout)
+            self.assertFalse(poison_sentinel.exists())
+
+            # Unclaim 02 via agy-matt spawn --unclaim 02
+            proc_spawn_unclaim = subprocess.run(
+                [str(symlink_bin), "spawn", "--unclaim", "02", "--root", str(consumer_root)],
+                cwd=str(nested_cwd),
+                env=env_spawn,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_spawn_unclaim.returncode, 0, msg=proc_spawn_unclaim.stderr)
+            self.assertFalse(poison_sentinel.exists())
+
+    def test_cli_02_legacy_flags_reconcile_issues_dir_and_bootstrap_edge_cases(self) -> None:
+        """
+        Regression coverage for backward-compatible flags (--client-path, --timeout, --app-data-dir),
+        comma-separated reconcile, resolve-ticket.sh --reconcile 01 <sha>, render/dashboard on issues/ dir,
+        fence-safe + multiline-blocker state bootstrapping, and main() int return on spec --help.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "compat-repo"
+            root.mkdir()
+            feat_dir = root / ".scratch" / "compat-feat"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True)
+            _create_living_spec(root / "docs" / "specs" / "demo" / "spec.md")
+            _create_valid_delta_spec(feat_dir / "spec.md")
+
+            sha_01 = _init_git_repo(root, branch="feat/compat-feat")
+            # Ticket 01 is already resolved on disk with Verified Commit and fenced example status
+            (issues_dir / "01-core.md").write_text(
+                "# 01: Core Engine\n\n"
+                "**Status:** resolved <!-- initial -->\n"
+                f"**Verified Commit:** `{sha_01[:7]}`\n"
+                "**Blocked by:** None\n"
+                "**Seam:** `scripts/agy_matt/cli.py#main` <!-- seam note -->\n\n"
+                "Example block that must not corrupt bootstrap:\n"
+                "```markdown\n"
+                "**Status:** blocked\n"
+                "**Blocked by:** 99\n"
+                "```\n",
+                encoding="utf-8",
+            )
+            # Ticket 02 uses multiline bulleted Blocked by
+            (issues_dir / "02-cli.md").write_text(
+                "# 02: CLI Wrapper\n\n"
+                "**Status:** ready-for-agent <!-- ready -->\n"
+                "**Blocked by:**\n"
+                "- 01: Core Engine\n"
+                "**Seam:** `scripts/agy_matt/cli.py#build_parser`\n",
+                encoding="utf-8",
+            )
+
+            # 1. render directly targeting issues/ subdirectory without pre-existing state.json
+            proc_render_issues = subprocess.run(
+                [str(AGY_MATT_BIN), "render", str(issues_dir), "--root", str(root)],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_render_issues.returncode, 0, msg=proc_render_issues.stderr)
+            boot_state = json.loads((feat_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(boot_state["tickets"]["01"]["status"], "resolved")
+            self.assertEqual(boot_state["tickets"]["01"]["commitSha"], sha_01)
+            self.assertEqual(boot_state["tickets"]["02"]["status"], "ready-for-agent")
+            self.assertEqual(boot_state["tickets"]["02"]["blockers"], ["01"])
+            self.assertEqual(boot_state["tickets"]["02"]["seam"], "`scripts/agy_matt/cli.py#build_parser`")
+
+            # 2. resolve-ticket.sh --render-dashboard targeting issues/
+            proc_dash_issues = subprocess.run(
+                [str(REPO_ROOT / "scripts" / "resolve-ticket.sh"), "--render-dashboard", str(issues_dir), "--root", str(root)],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_dash_issues.returncode, 0, msg=proc_dash_issues.stderr)
+
+            # 3. Legacy suppressed flags on resolve-ticket.sh & report-phase.sh
+            (root / "work2.py").write_text("Y = 2\n", encoding="utf-8")
+            _git(root, "add", "work2.py")
+            _git(root, "commit", "-m", "feat(compat): complete [02]")
+            sha_02 = _git(root, "rev-parse", "HEAD").stdout.strip()
+
+            proc_legacy_recon = subprocess.run(
+                [
+                    str(REPO_ROOT / "scripts" / "resolve-ticket.sh"),
+                    "--reconcile",
+                    "01, 02",
+                    "--root",
+                    str(root),
+                    "--client-path",
+                    "/tmp/nonexistent_client.py",
+                    "--timeout",
+                    "1.5",
+                ],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_legacy_recon.returncode, 0, msg=proc_legacy_recon.stderr)
+            state_after_recon = json.loads((feat_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state_after_recon["tickets"]["02"]["status"], "resolved")
+            self.assertEqual(state_after_recon["tickets"]["02"]["commitSha"], sha_02)
+
+            # 4. resolve-ticket.sh --reconcile 02 <40-char-sha> must not treat <sha> as a ticket ID
+            proc_recon_with_sha = subprocess.run(
+                [
+                    str(REPO_ROOT / "scripts" / "resolve-ticket.sh"),
+                    "--reconcile",
+                    "02",
+                    sha_02,
+                    "--root",
+                    str(root),
+                ],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_recon_with_sha.returncode, 0, msg=proc_recon_with_sha.stderr)
+
+            # 5. report-phase.sh with legacy suppressed flags
+            proc_legacy_rep = subprocess.run(
+                [
+                    str(REPO_ROOT / "scripts" / "report-phase.sh"),
+                    "code-review",
+                    "PASS",
+                    "--root",
+                    str(root),
+                    "--client-path",
+                    "/tmp/nonexistent_client.py",
+                    "--app-data-dir",
+                    str(tmpdir),
+                    "--timeout",
+                    "2.0",
+                ],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_legacy_rep.returncode, 0, msg=proc_legacy_rep.stderr)
+            self.assertIn("🛑 STOP TURN", proc_legacy_rep.stdout)
+
+            # 6. Python seam main(["spec", "--help"]) returns int 0 rather than raising SystemExit
+            import contextlib
+            import io
+            from scripts.agy_matt.cli import main as cli_main
+
+            stdout_buf = io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf):
+                rc_spec_help = cli_main(["spec", "--help"])
+            self.assertEqual(rc_spec_help, 0)
+            self.assertIn("validate", stdout_buf.getvalue())
+
+    def test_resolve_accepts_suppressed_artifact_path_flag(self) -> None:
+        """agy-matt resolve accepts legacy --artifact-path compatibility flag and exits 0."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "workspace"
+            root.mkdir()
+            _feat_dir, sha_01 = _seed_feature_workspace(root, with_git=True, with_initial_state=True)
+
+            proc = subprocess.run(
+                [
+                    str(REPO_ROOT / "scripts" / "agy-matt"),
+                    "resolve",
+                    "01",
+                    sha_01,
+                    "--artifact-path",
+                    "/tmp/ignored",
+                    "--root",
+                    str(root),
+                ],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"STDERR: {proc.stderr}\nSTDOUT: {proc.stdout}")
+
+    def test_sec01_cli_bootstrap_rejects_symlinked_issues_and_tickets(self) -> None:
+        """[SEC-01] CLI bootstrap rejects symlinked issues/ directory and symlinked ticket files with exit 2."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            outside_dir = root / "outside"
+            outside_dir.mkdir()
+            outside_secret = outside_dir / "01-secret.md"
+            outside_secret.write_text("# 01: SECRET_EXFIL_TITLE\n**Status:** ready-for-agent\n", encoding="utf-8")
+
+            # Case 1: Symlinked ticket file during bootstrap (no state.json)
+            ws1 = root / "ws1"
+            feat1 = ws1 / ".scratch" / "boot-file-link"
+            (feat1 / "issues").mkdir(parents=True)
+            (feat1 / "issues" / "01-secret.md").symlink_to(outside_secret)
+
+            proc1 = subprocess.run(
+                [str(AGY_MATT_BIN), "status", "--root", str(ws1), "--feature", "boot-file-link"],
+                cwd=str(ws1),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc1.returncode, 2, msg=f"STDOUT: {proc1.stdout}\nSTDERR: {proc1.stderr}")
+            self.assertNotIn("SECRET_EXFIL_TITLE", proc1.stdout)
+            self.assertFalse((feat1 / "state.json").exists())
+
+            # Case 2: Symlinked issues/ directory during bootstrap (no state.json)
+            ws2 = root / "ws2"
+            feat2 = ws2 / ".scratch" / "boot-dir-link"
+            feat2.mkdir(parents=True)
+            (feat2 / "issues").symlink_to(outside_dir)
+
+            proc2 = subprocess.run(
+                [str(AGY_MATT_BIN), "status", "--root", str(ws2), "--feature", "boot-dir-link"],
+                cwd=str(ws2),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc2.returncode, 2, msg=f"STDOUT: {proc2.stdout}\nSTDERR: {proc2.stderr}")
+            self.assertNotIn("SECRET_EXFIL_TITLE", proc2.stdout)
+            self.assertFalse((feat2 / "state.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

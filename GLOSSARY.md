@@ -312,9 +312,9 @@ _Avoid_: Primary session testing, pre-flight exploratory test runner, orchestrat
 The architectural mandate requiring `/to-tickets` to generate tickets with unambiguous, binding execution contracts: concrete seam anchors (`path/to/file.ts#symbol_or_handler`) and targeted verification test commands with scenario selectors (`-t` / `-k`), strictly prohibiting broad module directories or whole-suite test runners.
 _Avoid_: Ambiguous directory seams, global test runner commands, loose ticket templates
 
-**Tracer-Bullet Slicing Ceiling**:
-The ticket decomposition invariant bounding every generated implementation ticket to a maximum of 2 Given/When/Then acceptance scenarios. Requirement slices containing 3 or more scenarios are automatically partitioned into sequential, single-responsibility tracer-bullet tickets.
-_Avoid_: Multi-scenario bloated tickets, monolithic acceptance lists, untruncated feature tickets
+**Cohesive Slice Sizing (formerly Tracer-Bullet Slicing Ceiling)**:
+The ticket decomposition invariant scoping each implementation ticket to a cohesive vertical slice on a single architectural seam (typically 4–6 related Given/When/Then acceptance scenarios sized for one clean session), replacing the legacy rigid 2-scenario cap to avoid over-fragmentation on high-reasoning models while still splitting cross-seam or context-heavy slices into sequential tickets.
+_Avoid_: Rigid 2-scenario micro-slicing, monolithic multi-seam tickets, untruncated feature dumps
 
 **Decentralized Ticket Lifecycle**:
 The workflow invariant where the active worker session (`/implement`) directly owns the state machine transitions of its assigned ticket (`ready-for-agent` $\to$ `in-progress` $\to$ `resolved`) on the filesystem, rather than deferring status updates to the Command Center session.
@@ -500,9 +500,9 @@ _Avoid_: Web-only security bias, skipping CLI tooling attack surfaces, unobserve
 A unified visual and operational dashboard structure in `task-graph.md` comprising two synchronized layers: a top-level Macro Main Flow Lifecycle Tracker monitoring the 8 sequential software delivery phases, and a bottom-level Micro Ticket DAG and Status Progress Table tracking technical slice dependencies, blockers, and frontier tickets.
 _Avoid_: Ticket-only graph, isolated DAG, flat task list
 
-**Canonical On-Disk Task Graph**:
-The persistent physical markdown file `.scratch/<feature-slug>/task-graph.md` stored directly on the workspace filesystem as the authoritative single source of truth across all independent session tabs (Command Center and Worker Sessions), operating without Antigravity Brain UI artifact mirroring and accessed via direct `file://` links.
-_Avoid_: Ephemeral brain artifact, mirrored UI projection, session-bound task graph, transient in-memory state
+**Canonical On-Disk Task Graph (Unidirectional Dashboard Projection)**:
+The persistent, purely generated Markdown cockpit (`.scratch/<feature-slug>/task-graph.md`) rendered unidirectionally and idempotently from the authoritative Feature State Store and on-disk ticket frontmatter. It is never patched in-place via regex and never parsed back as mutable state.
+_Avoid_: Mutable Markdown state, regex-patched task graph, reverse-parsed dashboard, ephemeral brain artifact
 
 **Universal Lean On-Disk Lifecycle Protocol**:
 The comprehensive engineering operating model where all primary SDLC deliverables (Task Graphs, Two-Axis Code Review reports, and Semantic Security Audit reports) persist exclusively to the physical workspace filesystem under `.scratch/<feature-slug>/`, permanently barring Antigravity Brain UI artifact mirroring (`write_file` with `ArtifactMetadata` to `<appDataDir>/brain/`) and full transcript content dumps in favor of token-bounded chat summaries with clickable `file://` links.
@@ -801,6 +801,38 @@ _Avoid_: Unbounded global hook, foreign project gating, workspace hook pollution
 **Workspace Qualification Heuristic**:
 The 3-point deterministic validation protocol used by `agy-matt` lifecycle hooks to verify whether an active workspace is explicitly configured for `agy-matt` (authoring repository root, presence of `.agents/plugins/agy-matt/`, or explicit `CONSTRAINTS.md` / `.agents/matt-gate.json`), causing hooks to exit 0 (no-op) immediately on unqualified workspaces.
 _Avoid_: Blind workspace execution, universal project gating
+
+**Feature State Store**:
+The canonical, schema-validated JSON persistence file (`.scratch/<feature-slug>/state.json`, unifying legacy `session.json` metadata, phase transitions, normalized commit records, and ticket runtime state) that serves alongside ticket frontmatter as the sole authoritative source of truth for Main Flow orchestration.
+_Avoid_: Regex-scraped Markdown state, split phaseOverrides drift, mutable dashboard tables
+
+**Plugin-Private Runtime Namespace**:
+The isolated Python package namespace (`scripts/agy_matt/`) whose modules resolve imports strictly relative to the plugin installation root rather than the host workspace working directory, eliminating module shadowing against consumer repositories that contain their own `scripts/internal/` directory.
+_Avoid_: Shared `scripts.internal` import collision, workspace-shadowed runtime, monolithic 40k-line utility dump
+
+**Dual-Engine Multi-Ticket Orchestration**:
+The calibrated Antigravity 2.x execution model pairing native `/swarm` (`workspace: "share"` worktree isolation) as the primary engine for parallel multi-ticket waves, hardened `/implement-spawn` (serialized default concurrency on shared working trees with CLI multi-wave auto-chaining) for standalone sidebar tabs, and `run_workflow` exclusively for read-only discovery and evaluation fan-outs.
+_Avoid_: Unisolated parallel tabs on shared working tree, single-ticket wakeup thrashing, interactive mutations inside `run_workflow`
+
+**Inherit-First Model Policy**:
+The default model routing invariant requiring all bundled subagents (`agents/*.md`) and spawned worker sessions to inherit the operator's active model tier without hardcoded legacy pins (`pro`/`flash`), reserving explicit model selection strictly for opt-in CLI overrides.
+_Avoid_: Hardcoded legacy tier pinning, silent model downgrading, forced `--model=flash` default
+
+**Unified Plugin CLI**:
+The single canonical plugin-root-aware command-line entrypoint (`scripts/agy-matt <subcommand>`, symlinkable to `~/.local/bin/agy-matt`) exposing `spawn`, `claim`, `resolve`, `report`, `render`, `reconcile`, `spec`, and `status` backed by `scripts/agy_matt/`, replacing fragile shell fallback chains and hardcoded workspace `./scripts/...` assumptions while keeping legacy `.sh` files as thin delegating shims.
+_Avoid_: Shell `&& ... || ...` fallback chains, workspace-hardcoded `./scripts/` paths, fragmented script entrypoints
+
+**Inactivity-Based Stall Detection**:
+The worker health monitoring heuristic that measures real inactivity by combining `state.json` / `execution-state.json` timestamps with worker `transcript.jsonl` modification times, distinguishing healthy long-running workers from genuinely hung sessions rather than tripping false alarms on wall-clock duration.
+_Avoid_: Wall-clock duration timeout, blind stall alert, manual transcript tailing
+
+**Branch-First Inception Commit**:
+The `/to-spec` pre-flight sequencing invariant that validates the feature slug, checks base-branch alignment, and executes `git checkout -b feat/<slug>` before committing domain inception documents (`GLOSSARY.md`, `GLOSSARY-MAP.md`, `CONTEXT.md`, `docs/adr/*`, or custom docs declared in `docs/agents/domain.md`), guaranteeing `main` stays completely free of inception commits.
+_Avoid_: Pre-checkout commit on `main`, `GLOSSARY.md`-only whitelist, dirty base branch
+
+**Session-Scoped Sandbox Fallback**:
+The host execution protocol that attempts sandboxed commands first once per session and switches to direct `BypassSandbox: true` for the remainder of that session only after encountering the Linux `readonly /etc/*: globs not supported` error, preserving Antigravity's native sandbox posture on healthy hosts.
+_Avoid_: Unconditional pre-emptive sandbox bypass, repeated failing sandbox round-trips
 
 
 

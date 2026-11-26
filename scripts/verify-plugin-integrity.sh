@@ -46,24 +46,30 @@ fi
 # Execute research note validator self-test suite
 python3 "${SCRIPT_DIR}/internal/verify_research.py" --self-test
 
-# Execute static typing verification on research, swarm, and gate modules ([TYPE-01])
+# Execute static typing verification on agy_matt, research, swarm, and gate modules ([TYPE-01])
 if command -v mypy >/dev/null 2>&1 || python3 -m mypy --version >/dev/null 2>&1; then
-    python3 -m mypy --strict --explicit-package-bases \
-        "${REPO_ROOT}/scripts/internal/search_provider.py" \
-        "${REPO_ROOT}/scripts/internal/verify_research.py" \
-        "${REPO_ROOT}/scripts/internal/adaptive_gate.py" \
-        "${REPO_ROOT}/tests/test_research_swarm.py" \
-        "${REPO_ROOT}/tests/test_dual_scope_github.py" >/dev/null 2>&1 || {
+    MYPY_TARGETS=(
+        "${REPO_ROOT}/scripts/agy_matt/"
+        "${REPO_ROOT}/scripts/internal/search_provider.py"
+        "${REPO_ROOT}/scripts/internal/verify_research.py"
+        "${REPO_ROOT}/scripts/internal/adaptive_gate.py"
+    )
+    if [[ -d "${REPO_ROOT}/tests" ]]; then
+        for test_file in \
+            "${REPO_ROOT}/tests/test_research_swarm.py" \
+            "${REPO_ROOT}/tests/test_dual_scope_github.py" \
+            "${REPO_ROOT}"/tests/test_agy_matt_*.py; do
+            if [[ -f "${test_file}" ]]; then
+                MYPY_TARGETS+=("${test_file}")
+            fi
+        done
+    fi
+    python3 -m mypy --strict --explicit-package-bases "${MYPY_TARGETS[@]}" >/dev/null 2>&1 || {
             echo "Error: Static typing verification failed under mypy --strict ([TYPE-01])." >&2
-            python3 -m mypy --strict --explicit-package-bases \
-                "${REPO_ROOT}/scripts/internal/search_provider.py" \
-                "${REPO_ROOT}/scripts/internal/verify_research.py" \
-                "${REPO_ROOT}/scripts/internal/adaptive_gate.py" \
-                "${REPO_ROOT}/tests/test_research_swarm.py" \
-                "${REPO_ROOT}/tests/test_dual_scope_github.py" >&2
+            python3 -m mypy --strict --explicit-package-bases "${MYPY_TARGETS[@]}" >&2
             exit 1
         }
-    echo "✓ Verified static typing under mypy --strict for research, swarm & gate modules ([TYPE-01])"
+    echo "✓ Verified static typing under mypy --strict for agy_matt, research, swarm & gate modules ([TYPE-01])"
 fi
 
 

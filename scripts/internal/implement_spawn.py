@@ -21,9 +21,74 @@ import time
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence, TextIO
 
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
+PLUGIN_SCRIPTS_DIR = Path(__file__).resolve().parent.parent
+PLUGIN_ROOT = PLUGIN_SCRIPTS_DIR.parent
+REPO_ROOT = PLUGIN_ROOT
+
+for _pin_dir in (str(PLUGIN_ROOT), str(PLUGIN_SCRIPTS_DIR)):
+    if not sys.path or sys.path[0] != _pin_dir:
+        if _pin_dir in sys.path:
+            sys.path.remove(_pin_dir)
+        sys.path.insert(0, _pin_dir)
+
+
+def _pin_plugin_scripts_namespace() -> None:
+    """
+    Pin `scripts`, `scripts.internal`, and `agy_matt` package paths strictly to
+    PLUGIN_SCRIPTS_DIR so a consumer workspace's `scripts/` can never shadow plugin runtime modules.
+    """
+    import types
+
+    expected_scripts = str(PLUGIN_SCRIPTS_DIR.resolve())
+    expected_internal = str((PLUGIN_SCRIPTS_DIR / "internal").resolve())
+    expected_agy = str((PLUGIN_SCRIPTS_DIR / "agy_matt").resolve())
+
+    existing_agy = sys.modules.get("agy_matt")
+    if existing_agy is not None:
+        agy_paths = [str(Path(p).resolve()) for p in getattr(existing_agy, "__path__", [])]
+        if not agy_paths or agy_paths[0] != expected_agy:
+            for mod_name in list(sys.modules):
+                if mod_name == "agy_matt" or mod_name.startswith("agy_matt."):
+                    sys.modules.pop(mod_name, None)
+
+    existing_scripts = sys.modules.get("scripts")
+    existing_internal = sys.modules.get("scripts.internal")
+    scripts_paths = [str(Path(p).resolve()) for p in getattr(existing_scripts, "__path__", [])] if existing_scripts is not None else []
+    internal_paths = [str(Path(p).resolve()) for p in getattr(existing_internal, "__path__", [])] if existing_internal is not None else []
+    if (
+        (existing_scripts is not None and (not scripts_paths or scripts_paths[0] != expected_scripts))
+        or (existing_internal is not None and (not internal_paths or internal_paths[0] != expected_internal))
+    ):
+        for mod_name in list(sys.modules):
+            if mod_name == "scripts" or mod_name.startswith("scripts.internal"):
+                sys.modules.pop(mod_name, None)
+
+    if "scripts" not in sys.modules:
+        scripts_pkg = types.ModuleType("scripts")
+        scripts_pkg.__path__ = [str(PLUGIN_SCRIPTS_DIR)]
+        scripts_pkg.__package__ = "scripts"
+        sys.modules["scripts"] = scripts_pkg
+
+    if "scripts.internal" not in sys.modules:
+        internal_pkg = types.ModuleType("scripts.internal")
+        internal_pkg.__path__ = [str(PLUGIN_SCRIPTS_DIR / "internal")]
+        internal_pkg.__package__ = "scripts.internal"
+        internal_init = PLUGIN_SCRIPTS_DIR / "internal" / "__init__.py"
+        if internal_init.is_file():
+            internal_pkg.__file__ = str(internal_init)
+        sys.modules["scripts.internal"] = internal_pkg
+
+
+_pin_plugin_scripts_namespace()
+
+from agy_matt.phase import scan_resolved_ticket_ids as agy_scan_resolved_ticket_ids
+from agy_matt.renderer import ScaffoldEmptyError, write_task_graph as agy_write_task_graph
+from agy_matt.state import (
+    StateError,
+    load_state as agy_load_state,
+    normalize_commit_sha as agy_normalize_commit_sha,
+    save_state as agy_save_state,
+)
 
 try:
     from scripts.internal.execution_state import parse_ticket_blockers
@@ -55,18 +120,10 @@ except ImportError:
         pass
 
 try:
-    from scripts.internal.resolve_ticket import (
-        recover_malformed_dashboard,
-        update_task_graph_progress,
-        validate_task_graph_schema,
-    )
+    from scripts.internal.resolve_ticket import validate_task_graph_schema
 except ImportError:
     try:
-        from resolve_ticket import (  # type: ignore[no-redef,import-not-found]
-            recover_malformed_dashboard,
-            update_task_graph_progress,
-            validate_task_graph_schema,
-        )
+        from resolve_ticket import validate_task_graph_schema  # type: ignore[no-redef,import-not-found]
     except ImportError:
         pass
 
@@ -1317,23 +1374,19 @@ def claim_tickets_atomic(
 
             if tg_path and tg_path.is_file():
                 try:
-                    update_task_graph_progress(
-                        tg_path,
-                        tid,
-                        "🟡 in-progress",
-                        dag_complete=False,
-                        validator=validator,
+                    _sync_dashboard_via_agy_matt(
+                        feature_dir,
+                        tg_path=tg_path,
+                        ticket_updates={tid: ("in-progress", None)},
                         raise_on_error=True,
                     )
                 except (PermissionError, OSError):
                     try:
                         os.chmod(tg_path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
-                        update_task_graph_progress(
-                            tg_path,
-                            tid,
-                            "🟡 in-progress",
-                            dag_complete=False,
-                            validator=validator,
+                        _sync_dashboard_via_agy_matt(
+                            feature_dir,
+                            tg_path=tg_path,
+                            ticket_updates={tid: ("in-progress", None)},
                             raise_on_error=False,
                         )
                     except Exception:
@@ -1586,23 +1639,19 @@ def unclaim_tickets_atomic(
 
             for tg_file in tg_paths:
                 try:
-                    update_task_graph_progress(
-                        tg_file,
-                        tid,
-                        f"⏳ {target_status}",
-                        dag_complete=False,
-                        validator=validator,
+                    _sync_dashboard_via_agy_matt(
+                        feature_dir,
+                        tg_path=tg_file,
+                        ticket_updates={tid: (target_status, None)},
                         raise_on_error=True,
                     )
                 except (PermissionError, OSError):
                     try:
                         os.chmod(tg_file, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
-                        update_task_graph_progress(
-                            tg_file,
-                            tid,
-                            f"⏳ {target_status}",
-                            dag_complete=False,
-                            validator=validator,
+                        _sync_dashboard_via_agy_matt(
+                            feature_dir,
+                            tg_path=tg_file,
+                            ticket_updates={tid: (target_status, None)},
                             raise_on_error=False,
                         )
                     except Exception:
@@ -1654,36 +1703,28 @@ def reconcile_preflight(
 ) -> bool:
     """
     [GATE-01] Autonomous commit and disk state reconciliation pre-flight gate.
-    Executes ./scripts/resolve-ticket.sh --reconcile (or resolve_ticket.py --reconcile)
-    to synchronize uncommitted Git commits before computing candidate tickets.
+    Strictly invokes the pinned plugin runtime entrypoint to synchronize Git commits
+    without ever executing scripts from an untrusted consumer workspace.
     """
     root_path = Path(root_dir).resolve() if root_dir else find_workspace_root()
 
-    candidates = [
-        root_path / "scripts" / "resolve-ticket.sh",
-        root_path / ".agents" / "plugins" / "agy-matt" / "scripts" / "resolve-ticket.sh",
-        REPO_ROOT / "scripts" / "resolve-ticket.sh",
-    ]
-    script_path = next((c for c in candidates if c.is_file() and os.access(c, os.X_OK)), None)
-    if not script_path:
-        script_path = next((c for c in candidates if c.is_file()), None)
-
     cmd: list[str] = []
-    if script_path:
-        cmd = [str(script_path), "--reconcile", f"--root={root_path}"]
+    plugin_cli = PLUGIN_SCRIPTS_DIR / "agy-matt"
+    plugin_resolve_sh = PLUGIN_SCRIPTS_DIR / "resolve-ticket.sh"
+    plugin_resolve_py = PLUGIN_SCRIPTS_DIR / "internal" / "resolve_ticket.py"
+
+    if plugin_cli.is_file() and os.access(plugin_cli, os.X_OK):
+        cmd = [str(plugin_cli), "reconcile", "--root", str(root_path)]
+        if tracker_dir:
+            cmd.extend(["--tracker-dir", str(tracker_dir)])
+    elif plugin_resolve_sh.is_file() and os.access(plugin_resolve_sh, os.X_OK):
+        cmd = [str(plugin_resolve_sh), "--reconcile", f"--root={root_path}"]
         if tracker_dir:
             cmd.append(f"--tracker-dir={tracker_dir}")
-    else:
-        py_candidates = [
-            root_path / "scripts" / "internal" / "resolve_ticket.py",
-            root_path / ".agents" / "plugins" / "agy-matt" / "scripts" / "internal" / "resolve_ticket.py",
-            REPO_ROOT / "scripts" / "internal" / "resolve_ticket.py",
-        ]
-        py_path = next((c for c in py_candidates if c.is_file()), None)
-        if py_path:
-            cmd = [sys.executable, str(py_path), "--reconcile", f"--root={root_path}"]
-            if tracker_dir:
-                cmd.append(f"--tracker-dir={tracker_dir}")
+    elif plugin_resolve_py.is_file():
+        cmd = [sys.executable, str(plugin_resolve_py), "--reconcile", f"--root={root_path}"]
+        if tracker_dir:
+            cmd.append(f"--tracker-dir={tracker_dir}")
 
     if not cmd:
         return False
@@ -2655,20 +2696,7 @@ def finalize_spawning_turn(
                 f"Initiating automatic on-disk recovery from authoritative ticket files."
             )
             try:
-                if "recover_malformed_dashboard" in globals() and callable(globals()["recover_malformed_dashboard"]):
-                    rec_res = recover_malformed_dashboard(
-                        tg_path,
-                        root_dir=resolved_root,
-                        validator=v,
-                        force_heal=True,
-                        write_back=True,
-                    )
-                    if (
-                        getattr(rec_res, "diagnostic", None)
-                        and "[ERR-DASH-01]" in rec_res.diagnostic
-                        and rec_res.diagnostic not in recovery_warnings
-                    ):
-                        recovery_warnings.append(rec_res.diagnostic)
+                _sync_dashboard_via_agy_matt(resolved_feature, tg_path=tg_path, raise_on_error=True)
             except Exception as exc:
                 recovery_warnings.append(
                     f"⚠️ [ERR-DASH-01] Filesystem write failure encountered when creating task graph '{tg_path.name}': {exc}. "
@@ -2712,31 +2740,11 @@ def finalize_spawning_turn(
                     )
                     recovery_warnings.append(diag)
                     try:
-                        if "recover_malformed_dashboard" in globals() and callable(globals()["recover_malformed_dashboard"]):
-                            rec_res = recover_malformed_dashboard(
-                                tg_path,
-                                root_dir=resolved_root,
-                                validator=v,
-                                force_heal=True,
-                                write_back=True,
-                            )
-                            if (
-                                getattr(rec_res, "diagnostic", None)
-                                and "[ERR-DASH-01]" in rec_res.diagnostic
-                                and rec_res.diagnostic not in recovery_warnings
-                            ):
-                                recovery_warnings.append(rec_res.diagnostic)
+                        _sync_dashboard_via_agy_matt(resolved_feature, tg_path=tg_path, raise_on_error=True)
                     except Exception:
                         try:
                             os.chmod(tg_path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
-                            if "recover_malformed_dashboard" in globals() and callable(globals()["recover_malformed_dashboard"]):
-                                recover_malformed_dashboard(
-                                    tg_path,
-                                    root_dir=resolved_root,
-                                    validator=v,
-                                    force_heal=True,
-                                    write_back=True,
-                                )
+                            _sync_dashboard_via_agy_matt(resolved_feature, tg_path=tg_path, raise_on_error=True)
                         except Exception as inner_exc:
                             recovery_warnings.append(
                                 f"⚠️ [ERR-DASH-01] Filesystem write failure encountered when updating task graph '{tg_path.name}': {inner_exc}. "
@@ -2746,12 +2754,10 @@ def finalize_spawning_turn(
             # Step 2: Synchronize ticket states into task-graph.md with permission recovery
             for s in succeeded:
                 try:
-                    update_task_graph_progress(
-                        tg_path,
-                        s.ticket_id,
-                        "🟡 in-progress",
-                        dag_complete=False,
-                        validator=v,
+                    _sync_dashboard_via_agy_matt(
+                        resolved_feature,
+                        tg_path=tg_path,
+                        ticket_updates={s.ticket_id: ("in-progress", None)},
                         raise_on_error=True,
                     )
                 except Exception as exc:
@@ -2759,12 +2765,10 @@ def finalize_spawning_turn(
                     recovered = False
                     try:
                         os.chmod(tg_path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
-                        update_task_graph_progress(
-                            tg_path,
-                            s.ticket_id,
-                            "🟡 in-progress",
-                            dag_complete=False,
-                            validator=v,
+                        _sync_dashboard_via_agy_matt(
+                            resolved_feature,
+                            tg_path=tg_path,
+                            ticket_updates={s.ticket_id: ("in-progress", None)},
                             raise_on_error=True,
                         )
                         recovered = True
@@ -2784,12 +2788,10 @@ def finalize_spawning_turn(
 
             for f in failed:
                 try:
-                    update_task_graph_progress(
-                        tg_path,
-                        f.ticket_id,
-                        "⏳ ready-for-agent",
-                        dag_complete=False,
-                        validator=v,
+                    _sync_dashboard_via_agy_matt(
+                        resolved_feature,
+                        tg_path=tg_path,
+                        ticket_updates={f.ticket_id: ("ready-for-agent", None)},
                         raise_on_error=True,
                     )
                 except Exception as exc:
@@ -2797,12 +2799,10 @@ def finalize_spawning_turn(
                     recovered = False
                     try:
                         os.chmod(tg_path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
-                        update_task_graph_progress(
-                            tg_path,
-                            f.ticket_id,
-                            "⏳ ready-for-agent",
-                            dag_complete=False,
-                            validator=v,
+                        _sync_dashboard_via_agy_matt(
+                            resolved_feature,
+                            tg_path=tg_path,
+                            ticket_updates={f.ticket_id: ("ready-for-agent", None)},
                             raise_on_error=True,
                         )
                         recovered = True
@@ -3262,18 +3262,7 @@ def handle_reactive_signal(
         if not tg_path:
             tg_path = resolved_feature / "task-graph.md"
 
-        try:
-            update_task_graph_progress(
-                task_graph_path=tg_path,
-                ticket_ref=canonical_id,
-                new_status="✅ resolved",
-                commit_sha=commit_sha,
-            )
-            tg_updated = True
-        except Exception:
-            tg_updated = False
-
-        # Update ticket frontmatter in issues/
+        # Update ticket frontmatter in issues/ first, then re-render task-graph.md via agy_matt
         issues_dir = resolved_feature / "issues"
         if issues_dir.is_dir():
             for ticket_file in issues_dir.glob("*.md"):
@@ -3296,6 +3285,16 @@ def handle_reactive_signal(
                                 ticket_file.write_text(new_tf_text, encoding="utf-8")
                         except Exception:
                             pass
+
+        try:
+            tg_updated = _sync_dashboard_via_agy_matt(
+                resolved_feature,
+                tg_path=tg_path,
+                ticket_updates={canonical_id: ("resolved", commit_sha or None)},
+                raise_on_error=False,
+            )
+        except Exception:
+            tg_updated = False
 
     # 3. Calculate newly unblocked active frontier
     unblocked_frontier = resolve_active_frontier(root_dir=resolved_root)
@@ -3415,40 +3414,84 @@ def _isolate_corrupt_signal_file(sf: Path) -> Path | None:
         return None
 
 
-def _scan_resolved_ticket_ids(task_graph: Path, issues_dir: Path) -> set[str]:
-    """Scans task-graph.md and issues/*.md frontmatter to harvest resolved ticket IDs."""
-    resolved: set[str] = set()
-    if task_graph.is_file():
-        try:
-            tg_text = task_graph.read_text(encoding="utf-8")
-            for match in re.finditer(
-                r"\|\s*\[?#?0*(\d+)\]?\(?[^|]*\)?\s*\|[^|]*\|[^|]*\|\s*(?:✅\s*)?resolved\b",
-                tg_text,
-                re.IGNORECASE,
-            ):
-                resolved.add(match.group(1).lstrip("0") or "0")
-                resolved.add(match.group(1))
-        except Exception:
-            pass
+def _sync_dashboard_via_agy_matt(
+    feature_dir: Path,
+    *,
+    tg_path: Path | None = None,
+    ticket_updates: dict[str, tuple[str, str | None]] | None = None,
+    raise_on_error: bool = False,
+) -> bool:
+    """
+    Unidirectionally synchronize state.json (when present or issues/ exists) and
+    re-render task-graph.md via scripts/agy_matt/ without regex table patching.
+    """
+    target_tg = tg_path or (feature_dir / "task-graph.md")
+    if target_tg.is_file() and not os.access(target_tg, os.W_OK):
+        exc = PermissionError(13, f"Permission denied: '{target_tg}'")
+        if raise_on_error:
+            raise exc
+        return False
 
-    if issues_dir.is_dir():
-        for tf in issues_dir.glob("*.md"):
+    issues_dir = feature_dir / "issues"
+    if not issues_dir.is_dir():
+        return False
+
+    try:
+        if ticket_updates:
             try:
-                txt = tf.read_text(encoding="utf-8")
-                status_match = re.search(r"(?im)^\s*(?:\*\*Status:\*\*|Status:)\s*([^\n\r]+)", txt)
-                if status_match and is_status_resolved(status_match.group(1)):
-                    m = re.match(r"^0*(\d+)", tf.name)
-                    if m:
-                        resolved.add(m.group(1).lstrip("0") or "0")
-                        resolved.add(m.group(1))
-                    else:
-                        tm = re.search(r"(?im)^#\s*0*(\d+):", txt)
-                        if tm:
-                            resolved.add(tm.group(1).lstrip("0") or "0")
-                            resolved.add(tm.group(1))
-            except Exception:
+                try:
+                    state = agy_load_state(feature_dir)
+                except FileNotFoundError:
+                    from agy_matt.cli import _bootstrap_feature_state
+
+                    ws_root = feature_dir.parent.parent if feature_dir.parent.name == ".scratch" else feature_dir.parent
+                    state = _bootstrap_feature_state(feature_dir, ws_root)
+                changed = False
+                for tid, (new_st, commit_sha) in ticket_updates.items():
+                    t_obj = state.tickets.get(tid)
+                    if t_obj is not None:
+                        t_obj.status = new_st
+                        if commit_sha is not None:
+                            t_obj.commitSha = commit_sha
+                        changed = True
+                if changed:
+                    agy_save_state(feature_dir, state)
+            except (StateError, OSError, ValueError):
                 pass
-    return resolved
+        try:
+            agy_write_task_graph(feature_dir, output_path=target_tg)
+        except FileNotFoundError:
+            from agy_matt.cli import _bootstrap_feature_state
+
+            ws_root = feature_dir.parent.parent if feature_dir.parent.name == ".scratch" else feature_dir.parent
+            boot_state = _bootstrap_feature_state(feature_dir, ws_root)
+            agy_write_task_graph(feature_dir, state=boot_state, output_path=target_tg)
+        return True
+    except ScaffoldEmptyError:
+        return False
+    except OSError:
+        if raise_on_error:
+            raise
+        return False
+
+
+def _scan_resolved_ticket_ids(task_graph: Path, issues_dir: Path) -> set[str]:
+    """
+    [RECON-JSON-01] Derive resolved canonical ticket IDs exclusively from state.json
+    and multiline-anchored issues/*.md frontmatter via scripts/agy_matt/.
+    Never reads or regex-scrapes task-graph.md.
+    """
+    if issues_dir.name == "issues":
+        feature_dir = issues_dir.parent
+    elif task_graph:
+        feature_dir = task_graph.parent
+    else:
+        feature_dir = issues_dir
+
+    try:
+        return agy_scan_resolved_ticket_ids(feature_dir)
+    except (FileNotFoundError, StateError, OSError):
+        return set()
 
 
 def get_git_activity_timestamp(root_dir: Path) -> float | None:
@@ -4113,16 +4156,17 @@ def auto_fork_background_watcher(
         if command is not None:
             cmd = list(command)
         else:
-            sh_script = resolved_root / "scripts" / "implement-spawn.sh"
-            if not sh_script.is_file():
-                sh_script = REPO_ROOT / "scripts" / "implement-spawn.sh"
+            # Strictly spawn the pinned plugin runtime watcher; never execute consumer workspace scripts/
+            plugin_cli = PLUGIN_SCRIPTS_DIR / "agy-matt"
+            plugin_sh = PLUGIN_SCRIPTS_DIR / "implement-spawn.sh"
+            plugin_py = PLUGIN_SCRIPTS_DIR / "internal" / "implement_spawn.py"
 
-            if sys.platform != "win32" and sh_script.is_file() and os.access(sh_script, os.X_OK):
-                cmd = [str(sh_script), "--watch", "--root", str(resolved_root)]
+            if sys.platform != "win32" and plugin_cli.is_file() and os.access(plugin_cli, os.X_OK):
+                cmd = [str(plugin_cli), "spawn", "--watch", "--root", str(resolved_root)]
+            elif sys.platform != "win32" and plugin_sh.is_file() and os.access(plugin_sh, os.X_OK):
+                cmd = [str(plugin_sh), "--watch", "--root", str(resolved_root)]
             else:
-                py_impl = REPO_ROOT / "scripts" / "internal" / "implement_spawn.py"
-                if not py_impl.is_file():
-                    py_impl = Path(__file__).resolve()
+                py_impl = plugin_py if plugin_py.is_file() else Path(__file__).resolve()
                 cmd = [sys.executable, str(py_impl), "--watch", "--root", str(resolved_root)]
 
             if safe_timeout != 3600:
@@ -4531,7 +4575,19 @@ def implement_spawn_entrypoint(
         return SpawnExitStatus(watch_code, message=watch_msg)
 
     # [GATE-01]: Autonomous pre-flight reconciliation before computing candidate tickets
-    reconcile_preflight(root_path)
+    _is_live_host_pre = (
+        executable is None
+        and not active_env.get("AGENTAPI_PATH")
+        and not active_env.get("AGENTAPI_BIN")
+    )
+    _is_live_test_dry_run_pre = bool(
+        is_frontier
+        and active_env.get("AGY_TEST_MODE") == "1"
+        and _is_live_host_pre
+        and active_env.get("AGY_SPAWN_TABS") not in ("0", "1")
+    )
+    if not _is_live_test_dry_run_pre:
+        reconcile_preflight(root_path)
 
     if is_unclaim:
         unclaim_targets: list[str] = []

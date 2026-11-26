@@ -1,7 +1,7 @@
 # <NN>: <Ticket Title>
 
 **Status:** ready-for-agent
-**Blocked by:** {List the specific ticket numbers and titles that must be resolved before this ticket can start, or "None (Frontier - can start immediately)".}
+**Blocked by:** {Comma-separated ID-only ticket identifiers (e.g., "01, 02") — never include human titles — or "None" if unblocked.}
 **Context:** .scratch/<feature-slug>/spec.md#Lxx-Lyy
 **Seam:** <path/to/file.ts#symbol_or_handler (Concrete public architectural seam: file path and exported symbol, class, or handler. Canonical owned-file ("Owns") target. Broad directories or ambiguous module paths are strictly prohibited.)>
 **Must Not Touch:** {Comma-separated list of physical file paths owned by sibling active-frontier tickets to prevent boundary collisions during concurrent execution, or "None (sole active frontier ticket — restrict edits strictly to declared Seam and its corresponding test file)".}

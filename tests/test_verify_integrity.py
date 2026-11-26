@@ -2601,6 +2601,13 @@ class TestInstallerAssetParityGate(unittest.TestCase):
         for p in (install_sh, scripts_install, scripts_enable, scripts_package):
             p.write_text(valid_content, encoding="utf-8")
 
+        agy_matt_cli = scripts_dir / "agy-matt"
+        agy_matt_cli.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+        agy_matt_cli.chmod(0o755)
+        agy_matt_pkg = scripts_dir / "agy_matt"
+        agy_matt_pkg.mkdir(parents=True, exist_ok=True)
+        (agy_matt_pkg / "__init__.py").write_text("", encoding="utf-8")
+
         return install_sh, scripts_install, scripts_enable, scripts_package
 
     def test_installer_parity_live_repo(self):
@@ -4380,6 +4387,204 @@ class TestLinkTraversalAndCleanupIdempotency(unittest.TestCase):
                     f"Iteration {iteration}: Expected 0 errors, got: {[e.message for e in errors]}",
                 )
                 self.assertEqual(scanned, 3)
+
+
+class TestPruneConnectRPCShims(unittest.TestCase):
+    """[PRUNE-CONNECTRPC-01] Verifies dead ConnectRPC/Brain shims and obsolete assertions are excised."""
+
+    def test_prune_connectrpc_01_dead_shims_excised(self) -> None:
+        verify_path = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
+        verify_src = verify_path.read_text(encoding="utf-8")
+        pruned_symbols = (
+            "find_agentapi_client",
+            "discover_command_center",
+            "dispatch_completion_signal",
+        )
+        for sym in pruned_symbols:
+            self.assertFalse(
+                hasattr(ManifestValidator, sym),
+                f"ManifestValidator.{sym} must be excised",
+            )
+            self.assertNotIn(
+                sym,
+                verify_src,
+                f"{sym} reference must be excised from verify_integrity.py",
+            )
+
+    def test_prune_connectrpc_01_resilience_invariants_clean_without_connectrpc(self) -> None:
+        validator = ManifestValidator()
+        scanned, errors = validator.validate_worker_report_resilience_invariants(REPO_ROOT)
+        self.assertEqual(errors, [], f"Expected 0 resilience invariant errors, got: {[e.message for e in errors]}")
+        self.assertGreaterEqual(scanned, 4)
+
+
+class TestModularRuntimeIntegrityDecoupling(unittest.TestCase):
+    """[MOD-RT-02] & [ERR-PARITY-03] Decoupled ManifestValidator, agy_matt script/parity gates, and mypy strict."""
+
+    def setUp(self) -> None:
+        self.validator = ManifestValidator()
+
+    def test_mod_rt_02_decoupled_verify_integrity_and_mypy_gate(self) -> None:
+        verify_path = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
+        verify_src = verify_path.read_text(encoding="utf-8")
+
+        for pruned_sym in (
+            "render_task_dashboard",
+            "write_canonical_task_dashboard",
+            "rescan_and_refresh_dashboard",
+            "find_agentapi_client",
+            "discover_command_center",
+            "dispatch_completion_signal",
+        ):
+            self.assertFalse(
+                hasattr(ManifestValidator, pruned_sym),
+                f"ManifestValidator.{pruned_sym} must be excised",
+            )
+            self.assertNotIn(
+                pruned_sym,
+                verify_src,
+                f"Obsolete symbol {pruned_sym} must be excised from verify_integrity.py",
+            )
+
+        for regex_patcher in ("update_task_graph_progress", "_update_task_graph_phase_status"):
+            self.assertNotIn(
+                regex_patcher,
+                verify_src,
+                f"Runtime Markdown regex patcher {regex_patcher} must not exist in verify_integrity.py",
+            )
+
+        integrity_sh = (REPO_ROOT / "scripts" / "verify-plugin-integrity.sh").read_text(encoding="utf-8")
+        self.assertIn("scripts/agy_matt", integrity_sh)
+        self.assertIn("mypy --strict", integrity_sh)
+
+        # validate_scripts checks scripts/agy-matt (+x, shebang) and compiles scripts/agy_matt/*.py
+        with tempfile.TemporaryDirectory() as tmpdir:
+            scripts_dir = Path(tmpdir) / "scripts"
+            agy_pkg = scripts_dir / "agy_matt"
+            agy_pkg.mkdir(parents=True, exist_ok=True)
+            cli_file = scripts_dir / "agy-matt"
+            cli_file.write_text("#!/usr/bin/env python3\nprint('ok')\n", encoding="utf-8")
+            cli_file.chmod(0o644)
+            (agy_pkg / "__init__.py").write_text("x = 1\n", encoding="utf-8")
+            (agy_pkg / "broken.py").write_text("def broken(:\n    pass\n", encoding="utf-8")
+
+            scanned, errors = self.validator.validate_scripts(scripts_dir)
+            self.assertGreaterEqual(scanned, 3)
+            self.assertTrue(
+                any(e.category == "SCRIPT_NOT_EXECUTABLE" and "agy-matt" in str(e.file_path) for e in errors),
+                f"Expected SCRIPT_NOT_EXECUTABLE for scripts/agy-matt, got: {errors}",
+            )
+            self.assertTrue(
+                any(e.category == "SCRIPT_SYNTAX_ERROR" and "broken.py" in str(e.file_path) for e in errors),
+                f"Expected SCRIPT_SYNTAX_ERROR for broken.py, got: {errors}",
+            )
+
+        # validate_spec_engine_and_schemas accepts thin shim delegating to agy-matt spec without verify_spec.py text
+        with tempfile.TemporaryDirectory() as tmpdir:
+            mock_root = Path(tmpdir)
+            (mock_root / "schemas").mkdir()
+            (mock_root / "schemas" / "workflow-schema.json").write_text(
+                (REPO_ROOT / "schemas" / "workflow-schema.json").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            res_dir = mock_root / "skills" / "to-spec" / "resources"
+            res_dir.mkdir(parents=True)
+            for tmpl in ("living-spec-template.md", "delta-spec-template.md", "spec-template.md"):
+                (res_dir / tmpl).write_text(
+                    (REPO_ROOT / "skills" / "to-spec" / "resources" / tmpl).read_text(encoding="utf-8"),
+                    encoding="utf-8",
+                )
+            (mock_root / "scripts" / "internal").mkdir(parents=True)
+            v_spec_sh = mock_root / "scripts" / "verify-spec.sh"
+            v_spec_sh.write_text('#!/usr/bin/env bash\nset -euo pipefail\nexec "$(dirname "$0")/agy-matt" spec "$@"\n', encoding="utf-8")
+            v_spec_sh.chmod(0o755)
+            (mock_root / "scripts" / "internal" / "verify_spec.py").write_text("def main(argv=None): return 0\n", encoding="utf-8")
+            _, spec_errors = self.validator.validate_spec_engine_and_schemas(mock_root)
+            self.assertEqual(spec_errors, [], f"Expected thin shim verify-spec.sh -> agy-matt spec to pass: {spec_errors}")
+
+    def _seed_parity_checkout(self, root: Path) -> None:
+        valid_installer = (
+            "#!/usr/bin/env bash\n"
+            "RUNTIME_ASSETS=(\n"
+            '  "plugin.json" "hooks.json" "icon.png" "README.md"\n'
+            '  "skills" "agents" "rules" "scripts" "hooks" "templates" "schemas"\n'
+            ")\n"
+            'find "${TARGET_DIR}" -type d -name "__pycache__" -exec rm -rf {} +\n'
+            'find "${TARGET_DIR}" -type f -name "*.pyc" -delete\n'
+            'chmod -R +x "${TARGET_DIR}/scripts"\n'
+            'chmod -R +x "${TARGET_DIR}/hooks"\n'
+        )
+        (root / "scripts" / "agy_matt").mkdir(parents=True, exist_ok=True)
+        for rel in ("install.sh", "scripts/install.sh", "scripts/enable-in-project.sh", "scripts/package-bundle.sh"):
+            p = root / rel
+            p.write_text(valid_installer, encoding="utf-8")
+            p.chmod(0o755)
+        cli = root / "scripts" / "agy-matt"
+        cli.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+        cli.chmod(0o755)
+        (root / "scripts" / "agy_matt" / "__init__.py").write_text("", encoding="utf-8")
+
+    def test_err_parity_03_rejects_missing_or_non_executable_agy_matt_or_package(self) -> None:
+        import subprocess
+
+        verify_py = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
+
+        # Case 1: missing scripts/agy-matt
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            self._seed_parity_checkout(root)
+            (root / "scripts" / "agy-matt").unlink()
+            _, errors = self.validator.validate_installer_asset_parity(root)
+            self.assertTrue(
+                any(e.category == "INSTALLER_PARITY_VIOLATION" and "agy-matt" in e.message for e in errors),
+                f"Expected INSTALLER_PARITY_VIOLATION for missing scripts/agy-matt, got: {errors}",
+            )
+            proc = subprocess.run(
+                [sys.executable, str(verify_py), "--root", str(root)],
+                capture_output=True,
+                text=True,
+                timeout=10.0,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("agy-matt", proc.stdout + proc.stderr)
+
+        # Case 2: non-executable scripts/agy-matt (chmod -x)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            self._seed_parity_checkout(root)
+            (root / "scripts" / "agy-matt").chmod(0o644)
+            _, errors = self.validator.validate_installer_asset_parity(root)
+            self.assertTrue(
+                any(e.category == "INSTALLER_PARITY_VIOLATION" and "agy-matt" in e.message for e in errors),
+                f"Expected INSTALLER_PARITY_VIOLATION for non-executable scripts/agy-matt, got: {errors}",
+            )
+            proc = subprocess.run(
+                [sys.executable, str(verify_py), "--root", str(root)],
+                capture_output=True,
+                text=True,
+                timeout=10.0,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("agy-matt", proc.stdout + proc.stderr)
+
+        # Case 3: missing scripts/agy_matt/__init__.py
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            self._seed_parity_checkout(root)
+            (root / "scripts" / "agy_matt" / "__init__.py").unlink()
+            _, errors = self.validator.validate_installer_asset_parity(root)
+            self.assertTrue(
+                any(e.category == "INSTALLER_PARITY_VIOLATION" and "agy_matt" in e.message for e in errors),
+                f"Expected INSTALLER_PARITY_VIOLATION for missing scripts/agy_matt/__init__.py, got: {errors}",
+            )
+            proc = subprocess.run(
+                [sys.executable, str(verify_py), "--root", str(root)],
+                capture_output=True,
+                text=True,
+                timeout=10.0,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("agy_matt", proc.stdout + proc.stderr)
 
 
 if __name__ == "__main__":
