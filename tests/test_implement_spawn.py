@@ -153,7 +153,7 @@ class TestImplementSpawnScaffolding(unittest.TestCase):
 
     def test_entrypoint_with_target_tickets(self) -> None:
         """Asserts implement_spawn_entrypoint accepts positional ticket arguments."""
-        status = implement_spawn_entrypoint(["01", "02", "--root", str(self.temp_dir)])
+        status = implement_spawn_entrypoint(["01", "02", "--allow-shared-tree", "--root", str(self.temp_dir)])
         self.assertEqual(status.exit_code, 0)
         self.assertEqual(status.target_tickets, ["01", "02"])
 
@@ -166,7 +166,12 @@ class TestImplementSpawnScaffolding(unittest.TestCase):
         """
         [TEST-ISO-02]: Asserts live REPO_ROOT/.scratch is never mutated by test runs.
         """
-        feature_dir = find_feature_dir(REPO_ROOT)
+        from scripts.agy_matt.state import PathConfinementError
+
+        try:
+            feature_dir = find_feature_dir(REPO_ROOT)
+        except PathConfinementError:
+            feature_dir = None
         before_claims = set(feature_dir.glob(".spawn_claim_*")) if feature_dir else set()
         status = implement_spawn_entrypoint(["--frontier", "--root", str(self.temp_dir)])
         self.assertEqual(status.exit_code, 0)
@@ -249,13 +254,13 @@ class TestNumericAndEdgeTargetIngestion(unittest.TestCase):
 
         # Integration with implement_spawn_entrypoint
         status_conv = implement_spawn_entrypoint(
-            ["kerjakan", "tiket", "06", "dan", "10", "--root", str(self.temp_dir)]
+            ["kerjakan", "tiket", "06", "dan", "10", "--allow-shared-tree", "--root", str(self.temp_dir)]
         )
         self.assertEqual(status_conv.exit_code, 0)
         self.assertEqual(status_conv.target_tickets, ["06", "10"])
 
         status_prefixes = implement_spawn_entrypoint(
-            ["#06", "ticket-10", "007-slug.md", "--root", str(self.temp_dir)]
+            ["#06", "ticket-10", "007-slug.md", "--allow-shared-tree", "--root", str(self.temp_dir)]
         )
         self.assertEqual(status_prefixes.exit_code, 0)
         self.assertEqual(status_prefixes.target_tickets, ["06", "10", "07"])
@@ -331,6 +336,7 @@ class TestQuoteModeAndMalformedErrors(unittest.TestCase):
         status_quote_multi = implement_spawn_entrypoint([
             "> /implement 06\n> /implement 07",
             "kerjakan", "tiket", "ini",
+            "--allow-shared-tree",
             "--root", str(self.temp_dir),
         ])
         self.assertEqual(status_quote_multi.exit_code, 0)
@@ -477,7 +483,7 @@ class TestFrontierDiscoveryAndReconcile(unittest.TestCase):
         self._create_ticket("02-auth.md", "02", "Auth Service", "ready-for-agent", "01")
         self._create_ticket("03-api.md", "03", "API Routing", "ready-for-agent", "01")
 
-        status = implement_spawn_entrypoint(["--frontier", "--root", str(self.temp_dir)])
+        status = implement_spawn_entrypoint(["--frontier", "--allow-shared-tree", "--root", str(self.temp_dir)])
         self.assertEqual(status.exit_code, 0)
         self.assertEqual(status.target_tickets, ["02", "03"])
 
@@ -1041,7 +1047,7 @@ class TestInProgressAndBlockedRejections(unittest.TestCase):
         self.assertIn("⚠️ Ticket is already in-progress/resolved", conflict.diagnostic)
         self.assertIn("03", conflict.diagnostic)
 
-        status = implement_spawn_entrypoint(["02", "03", "--root", str(self.temp_dir)])
+        status = implement_spawn_entrypoint(["02", "03", "--allow-shared-tree", "--root", str(self.temp_dir)])
         self.assertEqual(status.exit_code, 1)
         self.assertIn("⚠️ Ticket is already in-progress/resolved", status.message)
 
@@ -2654,7 +2660,7 @@ class TestConcurrencyAdvisoryAndBatchGovernor(unittest.TestCase):
         ])
 
         status_multi = implement_spawn_entrypoint(
-            ["06", "10", "--root", str(self.temp_dir)],
+            ["06", "10", "--allow-shared-tree", "--root", str(self.temp_dir)],
             executable=[sys.executable, str(self.mock_script)],
         )
 
@@ -2694,9 +2700,9 @@ class TestConcurrencyAdvisoryAndBatchGovernor(unittest.TestCase):
 
         self._create_task_graph(tickets_info)
 
-        # Invoke --frontier without batch limits
+        # Invoke --frontier --allow-shared-tree without batch limits
         status_frontier_halt = implement_spawn_entrypoint(
-            ["--frontier", "--root", str(self.temp_dir)],
+            ["--frontier", "--allow-shared-tree", "--root", str(self.temp_dir)],
             executable=[sys.executable, str(self.mock_script)],
         )
 
@@ -2723,7 +2729,7 @@ class TestConcurrencyAdvisoryAndBatchGovernor(unittest.TestCase):
         # 3. [ERR-CONC-01]: Safe Batching via --limit (e.g. --limit 3)
         # =========================================================================
         status_limit = implement_spawn_entrypoint(
-            ["--frontier", "--limit", "3", "--root", str(self.temp_dir)],
+            ["--frontier", "--allow-shared-tree", "--limit", "3", "--root", str(self.temp_dir)],
             executable=[sys.executable, str(self.mock_script)],
         )
 
@@ -2756,7 +2762,7 @@ class TestConcurrencyAdvisoryAndBatchGovernor(unittest.TestCase):
         # 4. [ERR-CONC-01]: Operator Override via --force
         # =========================================================================
         status_forced = implement_spawn_entrypoint(
-            ["--frontier", "--force", "--root", str(self.temp_dir)],
+            ["--frontier", "--allow-shared-tree", "--force", "--root", str(self.temp_dir)],
             executable=[sys.executable, str(self.mock_script)],
         )
 
@@ -2777,7 +2783,7 @@ class TestConcurrencyAdvisoryAndBatchGovernor(unittest.TestCase):
         # 5. [ERR-CONC-01]: Explicit Ticket List > 5 Tickets
         # =========================================================================
         status_explicit_over = implement_spawn_entrypoint(
-            ["01", "02", "03", "04", "05", "06", "--root", str(self.temp_dir)],
+            ["01", "02", "03", "04", "05", "06", "--allow-shared-tree", "--root", str(self.temp_dir)],
             executable=[sys.executable, str(self.mock_script)],
         )
         self.assertEqual(status_explicit_over.exit_code, 1)
@@ -2786,7 +2792,7 @@ class TestConcurrencyAdvisoryAndBatchGovernor(unittest.TestCase):
 
         # With --force
         status_explicit_forced = implement_spawn_entrypoint(
-            ["01", "02", "03", "04", "05", "06", "--force", "--root", str(self.temp_dir)],
+            ["01", "02", "03", "04", "05", "06", "--allow-shared-tree", "--force", "--root", str(self.temp_dir)],
             executable=[sys.executable, str(self.mock_script)],
         )
         self.assertEqual(status_explicit_forced.exit_code, 0)
@@ -3018,7 +3024,7 @@ class TestSeamCollisionRejectionAndClaimRace(unittest.TestCase):
 
         # Run implement_spawn_entrypoint with both colliding tickets
         status = implement_spawn_entrypoint(
-            ["06", "07", "--root", str(self.temp_dir)],
+            ["06", "07", "--allow-shared-tree", "--root", str(self.temp_dir)],
             executable=[sys.executable, str(self.mock_script)],
         )
 
@@ -3340,7 +3346,7 @@ class TestConversationLinksAndPartialRollback(unittest.TestCase):
         # 1. [FEED-01]: Multi-Ticket Successful Spawning
         # =========================================================================
         status_multi = implement_spawn_entrypoint(
-            ["06", "10", "--root", str(self.temp_dir)],
+            ["06", "10", "--allow-shared-tree", "--root", str(self.temp_dir)],
             executable=[sys.executable, str(self.mock_script)],
         )
 
@@ -3396,7 +3402,7 @@ class TestConversationLinksAndPartialRollback(unittest.TestCase):
 
         # Execute entrypoint targeting both tickets 06 and 10
         status_partial = implement_spawn_entrypoint(
-            ["06", "10", "--root", str(self.temp_dir)],
+            ["06", "10", "--allow-shared-tree", "--root", str(self.temp_dir)],
             executable=[sys.executable, str(self.mock_script)],
         )
 
@@ -6229,7 +6235,8 @@ sys.exit(0)
         )
         self.assertEqual(proc.returncode, 0)
         self.assertIn("--timeout", proc.stdout)
-        self.assertIn("default: 3600", proc.stdout)
+        self.assertIn("3600", proc.stdout)
+        self.assertIn("default: 600", proc.stdout)
         self.assertIn("--watch", proc.stdout)
         self.assertIn("--auto", proc.stdout)
 
@@ -6790,20 +6797,20 @@ class TestWorkerStallDetection(unittest.TestCase):
 
     def test_stall_01_parser_defaults_and_signature(self) -> None:
         """
-        [STALL-01]: Validates build_parser exposes --stall-timeout (default: 300)
-        and watch_for_signals exposes stall_timeout parameter defaulting to 300.
+        [STALL-01]: Validates build_parser exposes --stall-timeout (default: 600)
+        and watch_for_signals exposes stall_timeout parameter defaulting to 600.
         """
         import inspect
         from scripts.internal.implement_spawn import build_parser, watch_for_signals
 
         parser = build_parser(self.test_dir)
         stall_action = next(a for a in parser._actions if "--stall-timeout" in a.option_strings)
-        self.assertEqual(stall_action.default, 300)
+        self.assertEqual(stall_action.default, 600)
         self.assertEqual(stall_action.type, int)
 
         sig = inspect.signature(watch_for_signals)
         self.assertIn("stall_timeout", sig.parameters)
-        self.assertIn(sig.parameters["stall_timeout"].default, (300, 300.0))
+        self.assertIn(sig.parameters["stall_timeout"].default, (600, 600.0))
 
     def test_stall_01_stalled_worker_triggers_diagnostic_and_wakes_cc(self) -> None:
         """
@@ -7824,6 +7831,427 @@ class TestScanResolvedTicketIdsModularRuntime(unittest.TestCase):
                 exe_candidate.is_relative_to(consumer_resolved),
                 f"Watcher command {spawned_cmd!r} escaped into consumer workspace ({consumer_resolved})",
             )
+
+
+class TestTicket03SpawnOrchestrationIntegration(unittest.TestCase):
+    """
+    Ticket 03 Red-Green-Refactor tests for:
+    - [FEAT-01], [FEAT-02], [ERR-FEAT-01], [EDGE-FEAT-01]
+    - [CONC-SAFE-01], [ONEWAY-PATH-01], [ERR-ONEWAY-01], [EDGE-ONEWAY-01], [EDGE-MODEL-INH-01]
+    - [MWAVE-01], [OBS-01], [OBS-02], [ERR-MWAVE-01], [EDGE-MWAVE-01], [EDGE-MWAVE-02] wired into implement_spawn.py
+    """
+
+    def setUp(self) -> None:
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="test_ticket03_spawn_"))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    @staticmethod
+    def _git(repo: Path, *args: str) -> str:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=str(repo),
+            env={
+                **os.environ,
+                "GIT_AUTHOR_NAME": "Test User",
+                "GIT_AUTHOR_EMAIL": "test@example.com",
+                "GIT_COMMITTER_NAME": "Test User",
+                "GIT_COMMITTER_EMAIL": "test@example.com",
+            },
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return proc.stdout.strip()
+
+    def _init_git(self, repo: Path, branch: str = "main") -> None:
+        self._git(repo, "init", "-b", branch)
+        (repo / "README.md").write_text("# test\n", encoding="utf-8")
+        self._git(repo, "add", "README.md")
+        self._git(repo, "commit", "-m", "init")
+
+    @staticmethod
+    def _seed_feature(
+        root: Path,
+        slug: str,
+        tickets: Sequence[tuple[str, str, str, str, str]],
+    ) -> Path:
+        fdir = root / ".scratch" / slug
+        idir = fdir / "issues"
+        idir.mkdir(parents=True, exist_ok=True)
+        for tid, title, status, blockers, seam in tickets:
+            (idir / f"{tid}-task.md").write_text(
+                f"# {tid}: {title}\n\n"
+                f"**Status:** {status}\n"
+                f"**Blocked by:** {blockers}\n"
+                f"**Seam:** {seam}\n"
+                f"**Verification:** true\n",
+                encoding="utf-8",
+            )
+        return fdir
+
+    @staticmethod
+    def _write_mock_agentapi(path: Path, log_path: Path, *, fail_tids: Sequence[str] = ()) -> None:
+        path.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, re, sys\n"
+            f"log_file = {str(log_path)!r}\n"
+            "with open(log_file, 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(sys.argv) + '\\n')\n"
+            "argv_str = ' '.join(sys.argv)\n"
+            f"fail_tids = {list(fail_tids)!r}\n"
+            "m = re.search(r'Tiket-(\\d+)', argv_str)\n"
+            "tid = m.group(1) if m else '01'\n"
+            "if tid in fail_tids:\n"
+            "    sys.stderr.write(f'mock agentapi failed on {tid}\\n')\n"
+            "    sys.exit(1)\n"
+            "print(json.dumps({'response': {'newConversation': {'conversationId': f'11111111-2222-3333-4444-{int(tid):012d}'}}}))\n",
+            encoding="utf-8",
+        )
+        path.chmod(0o755)
+
+    def test_feat_01_02_edge_err_feature_resolution_and_threading(self) -> None:
+        """[FEAT-01] [FEAT-02] [EDGE-FEAT-01] [ERR-FEAT-01] 5-case feature resolution matrix & full helper threading."""
+        from scripts.agy_matt.state import PathConfinementError, StatePersistenceError
+
+        # (b) 0 feature dirs -> find_feature_dir returns None
+        empty_root = self.temp_dir / "empty"
+        (empty_root / ".scratch").mkdir(parents=True)
+        self.assertIsNone(find_feature_dir(empty_root))
+
+        # (c) 1 feature dir -> auto-detect regardless of branch
+        single_root = self.temp_dir / "single"
+        single_root.mkdir()
+        self._init_git(single_root, branch="main")
+        sole_dir = self._seed_feature(single_root, "sole-feature", [("01", "Sole", "ready-for-agent", "None", "src/a.py")])
+        self.assertEqual(find_feature_dir(single_root).resolve(), sole_dir.resolve())  # type: ignore[union-attr]
+
+        # (d) >= 2 prefix-overlapping feature dirs on feat/auth-v2 -> exact suffix match
+        prefix_root = self.temp_dir / "prefix"
+        prefix_root.mkdir()
+        self._init_git(prefix_root, branch="feat/auth-v2")
+        self._seed_feature(prefix_root, "auth", [("01", "Auth v1", "ready-for-agent", "None", "src/a.py")])
+        auth_v2 = self._seed_feature(prefix_root, "auth-v2", [("01", "Auth v2", "ready-for-agent", "None", "src/b.py")])
+        self.assertEqual(find_feature_dir(prefix_root).resolve(), auth_v2.resolve())  # type: ignore[union-attr]
+
+        # (e) >= 2 feature dirs on main / non-matching branch -> fail fast with candidates (no silent feat_dirs[0])
+        multi_root = self.temp_dir / "multi"
+        outside = self.temp_dir / "outside"
+        outside.mkdir()
+        multi_root.mkdir()
+        self._init_git(multi_root, branch="main")
+        alpha = self._seed_feature(
+            multi_root,
+            "alpha-sync",
+            [("01", "Alpha One", "ready-for-agent", "None", "src/alpha.py")],
+        )
+        beta = self._seed_feature(
+            multi_root,
+            "beta-orchestration",
+            [
+                ("01", "Beta One", "ready-for-agent", "None", "src/beta1.py"),
+                ("02", "Beta Two", "ready-for-agent", "01", "src/beta2.py"),
+            ],
+        )
+        with self.assertRaises(PathConfinementError) as ctx_amb:
+            find_feature_dir(multi_root)
+        self.assertIn("alpha-sync", str(ctx_amb.exception))
+        self.assertIn("beta-orchestration", str(ctx_amb.exception))
+        self.assertIn("--feature", str(ctx_amb.exception))
+
+        st_amb = implement_spawn_entrypoint(["--frontier", "--root", str(multi_root)])
+        self.assertNotEqual(st_amb.exit_code, 0)
+        self.assertIn("alpha-sync", st_amb.message)
+        self.assertIn("beta-orchestration", st_amb.message)
+
+        # (a) Explicit --feature traversal/symlink/missing fail fast
+        escape_link = multi_root / ".scratch" / "escape-link"
+        escape_link.symlink_to(outside)
+        for bad_slug in ("../outside", "a/b", "bad\x00slug", "escape-link", "missing-slug"):
+            with self.assertRaises(PathConfinementError):
+                find_feature_dir(multi_root, feature=bad_slug)
+        escape_link.unlink()
+
+        # chmod 000 on .scratch
+        if os.geteuid() != 0:
+            scratch_dir = multi_root / ".scratch"
+            os.chmod(scratch_dir, 0o000)
+            try:
+                with self.assertRaises(StatePersistenceError):
+                    find_feature_dir(multi_root)
+                st_perm = implement_spawn_entrypoint(["--frontier", "--root", str(multi_root)])
+                self.assertNotEqual(st_perm.exit_code, 0)
+            finally:
+                os.chmod(scratch_dir, 0o755)
+
+        # Full --feature threading through spawn, rollback, and signal handling without touching alpha-sync
+        alpha_before = (alpha / "issues" / "01-task.md").read_text(encoding="utf-8")
+        mock_bin = self.temp_dir / "mock_agentapi.py"
+        mock_log = self.temp_dir / "mock_agentapi.log"
+        self._write_mock_agentapi(mock_bin, mock_log)
+
+        st_beta = implement_spawn_entrypoint(
+            ["--frontier", "--feature", "beta-orchestration", "--root", str(multi_root)],
+            executable=[sys.executable, str(mock_bin)],
+        )
+        self.assertEqual(st_beta.exit_code, 0, msg=st_beta.message)
+        self.assertEqual(st_beta.target_tickets, ["01"])
+        self.assertIn("**Status:** in-progress", (beta / "issues" / "01-task.md").read_text(encoding="utf-8"))
+        self.assertEqual((alpha / "issues" / "01-task.md").read_text(encoding="utf-8"), alpha_before)
+
+        # spawn_conversation_tab failure rolls back strictly in beta-orchestration on main
+        fail_bin = self.temp_dir / "fail_agentapi.py"
+        fail_log = self.temp_dir / "fail_agentapi.log"
+        self._write_mock_agentapi(fail_bin, fail_log, fail_tids=["01"])
+        res_fail = spawn_conversation_tab(
+            "01",
+            root_dir=multi_root,
+            feature="beta-orchestration",
+            executable=[sys.executable, str(fail_bin)],
+        )
+        self.assertFalse(res_fail.success)
+        self.assertEqual(res_fail.rolled_back, ["01"])
+        self.assertIn("**Status:** ready-for-agent", (beta / "issues" / "01-task.md").read_text(encoding="utf-8"))
+
+        # Commit ticket 01 on HEAD and verify handle_reactive_signal with --feature beta-orchestration
+        (multi_root / "beta1.py").write_text("X = 1\n", encoding="utf-8")
+        self._git(multi_root, "add", "beta1.py")
+        self._git(multi_root, "commit", "-m", "feat(beta): complete [01]")
+        sha_01 = self._git(multi_root, "rev-parse", "HEAD")
+
+        st_sig = implement_spawn_entrypoint(
+            ["--signal", f"DONE:01 commit={sha_01}", "--auto", "--feature", "beta-orchestration", "--root", str(multi_root)],
+            executable=[sys.executable, str(mock_bin)],
+            env={"AGY_TEST_MODE": "1", "AGY_SPAWN_TABS": "1", "AGY_DETACH_WATCHER": "1"},
+        )
+        self.assertEqual(st_sig.exit_code, 0, msg=st_sig.message)
+        self.assertEqual(st_sig.target_tickets, ["02"])
+        self.assertIn("**Status:** resolved", (beta / "issues" / "01-task.md").read_text(encoding="utf-8"))
+        self.assertIn("**Status:** in-progress", (beta / "issues" / "02-task.md").read_text(encoding="utf-8"))
+        self.assertEqual((alpha / "issues" / "01-task.md").read_text(encoding="utf-8"), alpha_before)
+
+    def test_conc_safe_01_shared_tree_default_and_opt_in(self) -> None:
+        """[CONC-SAFE-01] [ERR-ONEWAY-01(b)] Safe concurrency=1 default vs --allow-shared-tree opt-in."""
+        from scripts.internal.implement_spawn import DEFAULT_SAFE_CONCURRENCY
+
+        self.assertEqual(DEFAULT_SAFE_CONCURRENCY, 1)
+        self.assertEqual(DEFAULT_MAX_CONCURRENCY, 5)
+
+        root = self.temp_dir / "conc"
+        root.mkdir()
+        self._init_git(root, branch="main")
+        fdir = self._seed_feature(
+            root,
+            "conc-feat",
+            [
+                ("01", "Slice 01", "ready-for-agent", "None", "src/s1.py"),
+                ("02", "Slice 02", "ready-for-agent", "None", "src/s2.py"),
+                ("03", "Slice 03", "ready-for-agent", "None", "src/s3.py"),
+            ],
+        )
+        mock_bin = self.temp_dir / "mock_agentapi.py"
+        mock_log = self.temp_dir / "mock_agentapi.log"
+        self._write_mock_agentapi(mock_bin, mock_log)
+
+        # Explicit multi-ticket without --allow-shared-tree -> [ERR-SHARED-TREE-CONC], exit 1, zero claims
+        st_reject = implement_spawn_entrypoint(
+            ["01", "02", "--feature", "conc-feat", "--root", str(root)],
+            executable=[sys.executable, str(mock_bin)],
+        )
+        self.assertEqual(st_reject.exit_code, 1)
+        self.assertIn("[ERR-SHARED-TREE-CONC]", st_reject.message)
+        self.assertEqual(st_reject.spawned_conversations, {})
+        self.assertIn("**Status:** ready-for-agent", (fdir / "issues" / "01-task.md").read_text(encoding="utf-8"))
+        self.assertIn("**Status:** ready-for-agent", (fdir / "issues" / "02-task.md").read_text(encoding="utf-8"))
+
+        # --frontier without --allow-shared-tree -> caps to 1 ticket + advisory
+        st_cap = implement_spawn_entrypoint(
+            ["--frontier", "--feature", "conc-feat", "--root", str(root)],
+            executable=[sys.executable, str(mock_bin)],
+        )
+        self.assertEqual(st_cap.exit_code, 0, msg=st_cap.message)
+        self.assertEqual(st_cap.target_tickets, ["01"])
+        self.assertEqual(list(st_cap.spawned_conversations.keys()), ["01"])
+        self.assertIn("/swarm", st_cap.message)
+        self.assertIn("--allow-shared-tree", st_cap.message)
+
+        # Reset 01 and run with --allow-shared-tree -> spawns all 3 orthogonal tickets
+        unclaim_tickets_atomic(["01"], root_dir=root, feature="conc-feat")
+        st_opt = implement_spawn_entrypoint(
+            ["--frontier", "--allow-shared-tree", "--feature", "conc-feat", "--root", str(root)],
+            executable=[sys.executable, str(mock_bin)],
+        )
+        self.assertEqual(st_opt.exit_code, 0, msg=st_opt.message)
+        self.assertEqual(st_opt.target_tickets, ["01", "02", "03"])
+        self.assertEqual(len(st_opt.spawned_conversations), 3)
+        self.assertIn("Concurrency Advisory", st_opt.message)
+
+    def test_oneway_path_01_and_edge_oneway_01(self) -> None:
+        """[ONEWAY-PATH-01] [ERR-ONEWAY-01(a)] [EDGE-ONEWAY-01] Canonical confined ticket path fidelity."""
+        prompt_ok = build_worker_prompt(
+            ".scratch/runtime-cleanup/issues/01-prune-connectrpc-and-ipc-channel-shims.md"
+        )
+        self.assertEqual(
+            prompt_ok,
+            "/implement .scratch/runtime-cleanup/issues/01-prune-connectrpc-and-ipc-channel-shims.md",
+        )
+        res_ok = enforce_one_way_contract(prompt_ok)
+        self.assertTrue(res_ok.is_valid, msg=res_ok.diagnostic)
+        self.assertEqual(res_ok.violations, [])
+
+        bad_cases = [
+            "/implement .scratch/feat/issues/01-prune-connectrpc-shims.md && agentapi send-message 1234 DONE",
+            "/implement .scratch/feat/issues/01-prune-connectrpc-shims.md --callback=http://localhost:9000",
+            "/implement ../outside/issues/01-prune-connectrpc-shims.md",
+            "/implement .scratch/feat/issues/01-task.md with connectrpc prose directive",
+            "/implement .scratch/..evil/issues/01-connectrpc.md",
+        ]
+        for bad in bad_cases:
+            with self.subTest(bad=bad):
+                res_bad = enforce_one_way_contract(bad)
+                self.assertFalse(res_bad.is_valid)
+                self.assertIn("[ERR-ONE-WAY-CONTRACT]", res_bad.diagnostic)
+
+    def test_edge_model_inh_01_precedence_and_omission(self) -> None:
+        """[EDGE-MODEL-INH-01] CLI --model > AGY_WORKER_MODEL > inherit (omitting --model flag)."""
+        root = self.temp_dir / "model"
+        root.mkdir()
+        self._init_git(root, branch="main")
+        self._seed_feature(root, "model-feat", [("01", "Model", "ready-for-agent", "None", "src/m.py")])
+        mock_bin = self.temp_dir / "mock_agentapi.py"
+        mock_log = self.temp_dir / "mock_agentapi.log"
+        self._write_mock_agentapi(mock_bin, mock_log)
+
+        # 1. Default inherit -> omits --model
+        st_def = implement_spawn_entrypoint(
+            ["01", "--root", str(root)],
+            executable=[sys.executable, str(mock_bin)],
+            env={"AGY_TEST_MODE": "1", "AGY_SPAWN_TABS": "1"},
+        )
+        self.assertEqual(st_def.exit_code, 0)
+        self.assertEqual(st_def.model, "inherit")
+        argv_def = json.loads(mock_log.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertFalse(any(a.startswith("--model") for a in argv_def))
+
+        # 2. AGY_WORKER_MODEL=flash -> passes --model=flash
+        unclaim_tickets_atomic(["01"], root_dir=root)
+        st_env = implement_spawn_entrypoint(
+            ["01", "--root", str(root)],
+            executable=[sys.executable, str(mock_bin)],
+            env={"AGY_TEST_MODE": "1", "AGY_SPAWN_TABS": "1", "AGY_WORKER_MODEL": "flash"},
+        )
+        self.assertEqual(st_env.exit_code, 0)
+        self.assertEqual(st_env.model, "flash")
+        argv_env = json.loads(mock_log.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertIn("--model=flash", argv_env)
+
+        # 3. CLI --model=pro overrides AGY_WORKER_MODEL=flash
+        unclaim_tickets_atomic(["01"], root_dir=root)
+        st_cli = implement_spawn_entrypoint(
+            ["01", "--model=pro", "--root", str(root)],
+            executable=[sys.executable, str(mock_bin)],
+            env={"AGY_TEST_MODE": "1", "AGY_SPAWN_TABS": "1", "AGY_WORKER_MODEL": "flash"},
+        )
+        self.assertEqual(st_cli.exit_code, 0)
+        self.assertEqual(st_cli.model, "pro")
+        argv_cli = json.loads(mock_log.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertIn("--model=pro", argv_cli)
+
+        # 4. Empty --model "" -> [ERR-CONFIG-FAILED]
+        st_err = implement_spawn_entrypoint(["01", "--model", "", "--root", str(root)])
+        self.assertEqual(st_err.exit_code, 1)
+        self.assertIn("[ERR-CONFIG-FAILED]", st_err.message)
+
+    def test_mwave_and_single_wave_wired_through_native_watch(self) -> None:
+        """[MWAVE-01] [EDGE-MWAVE-01(a)] [ERR-MWAVE-01(b,d)] Native-watch wires run_multi_wave_loop & unified 600s default."""
+        import io
+        from scripts.internal.implement_spawn import (
+            DEFAULT_STALL_TIMEOUT_SECONDS,
+            build_parser,
+            watch_for_signals,
+        )
+
+        self.assertEqual(DEFAULT_STALL_TIMEOUT_SECONDS, 600)
+        parser = build_parser(self.temp_dir)
+        args = parser.parse_args(["--frontier", "--native-watch", "--feature", "f1", "--single-wave"])
+        self.assertEqual(args.stall_timeout, 600)
+        self.assertEqual(args.feature, "f1")
+        self.assertTrue(args.single_wave)
+        self.assertFalse(args.allow_shared_tree)
+
+        root = self.temp_dir / "mwave"
+        root.mkdir()
+        self._init_git(root, branch="main")
+        fdir = self._seed_feature(
+            root,
+            "mwave-feat",
+            [
+                ("01", "Wave 1", "ready-for-agent", "None", "src/w1.py"),
+                ("02", "Wave 2", "ready-for-agent", "01", "src/w2.py"),
+            ],
+        )
+
+        # Mock agentapi script that also commits the spawned ticket on HEAD asynchronously via thread or on second call
+        # Here we use a fake spawner callback inside run_multi_wave_loop via watch_for_signals(multi_wave=True)
+        # AND an end-to-end --frontier --native-watch --single-wave invocation!
+        mock_bin = self.temp_dir / "mock_agentapi.py"
+        mock_log = self.temp_dir / "mock_agentapi.log"
+        self._write_mock_agentapi(mock_bin, mock_log)
+
+        # Verify _run_native_watch_after_spawn forwards unified 600s stall_timeout and max_wall_timeout=None
+        captured_kwargs: dict[str, Any] = {}
+
+        def fake_watch(**kwargs: Any) -> tuple[int, str]:
+            captured_kwargs.update(kwargs)
+            return 0, "DAG_COMPLETE"
+
+        with patch("scripts.internal.implement_spawn.watch_for_signals", side_effect=fake_watch):
+            st_nw = implement_spawn_entrypoint(
+                ["--frontier", "--native-watch", "--single-wave", "--feature", "mwave-feat", "--root", str(root)],
+                executable=[sys.executable, str(mock_bin)],
+                env={"AGY_TEST_MODE": "1", "AGY_SPAWN_TABS": "1"},
+            )
+        self.assertEqual(st_nw.exit_code, 0, msg=st_nw.message)
+        self.assertEqual(captured_kwargs["stall_timeout"], 600.0)
+        self.assertIsNone(captured_kwargs["max_wall_timeout"])
+        self.assertTrue(captured_kwargs["multi_wave"])
+        self.assertTrue(captured_kwargs["single_wave"])
+        self.assertFalse(captured_kwargs["allow_shared_tree"])
+
+        # Now exercise real watch_for_signals(multi_wave=True) draining Wave 1 -> Wave 2 -> DAG_COMPLETE
+        unclaim_tickets_atomic(["01"], root_dir=root, feature="mwave-feat")
+        from scripts.agy_matt.state import claim_ticket
+        claim_ticket(fdir, "01", claimed_by="spawner")
+
+        def spawn_and_complete_wave(tids: list[str]) -> dict[str, str]:
+            convs: dict[str, str] = {}
+            for tid in tids:
+                convs[tid] = f"conv-{tid}"
+                (root / f"w_{tid}.py").write_text(f"T = {tid!r}\n", encoding="utf-8")
+                self._git(root, "add", f"w_{tid}.py")
+                self._git(root, "commit", "-m", f"feat(mwave): complete [{tid}]")
+            return convs
+
+        # Complete ticket 01 right away so wave 2 (ticket 02) spawns and completes in-process
+        (root / "w_01.py").write_text("T = '01'\n", encoding="utf-8")
+        self._git(root, "add", "w_01.py")
+        self._git(root, "commit", "-m", "feat(mwave): complete [01]")
+
+        out_buf = io.StringIO()
+        w_code, w_msg = watch_for_signals(
+            root_dir=root,
+            feature_dir=fdir,
+            stall_timeout=600,
+            poll_interval=0.0,
+            stream=out_buf,
+            multi_wave=True,
+            spawn_wave_fn=spawn_and_complete_wave,
+            initial_spawned_conversations={"01": "conv-01"},
+        )
+        self.assertEqual(w_code, 0, msg=w_msg)
+        self.assertIn("DAG_COMPLETE", w_msg)
+        self.assertIn("**Status:** resolved", (fdir / "issues" / "02-task.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

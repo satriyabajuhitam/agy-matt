@@ -11,6 +11,7 @@ Public-seam behavioral tests for Ticket 07: Unified Plugin CLI (`scripts/agy-mat
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import shutil
@@ -1108,6 +1109,84 @@ class TestUnifiedCli(unittest.TestCase):
                     self.assertIn("Error:", proc_perm.stderr)
                 finally:
                     os.chmod(scratch_dir, 0o755)
+
+    def test_ticket03_spawn_cli_flags_and_package_reexports(self) -> None:
+        """Verify agy_matt.__init__ re-exports spawner symbols and cli/sh expose --feature, --allow-shared-tree, --single-wave, and 600s stall timeout."""
+        import scripts.agy_matt as agy_matt
+        from scripts.agy_matt.cli import build_parser
+
+        for sym in (
+            "DEFAULT_HEARTBEAT_INTERVAL_SECONDS",
+            "DEFAULT_POLL_INTERVAL_SECONDS",
+            "DEFAULT_STALL_TIMEOUT_SECONDS",
+            "ActivityProbeResult",
+            "WaveLoopOutcome",
+            "format_progress_heartbeat",
+            "probe_worker_activity",
+            "resolve_transcript_path",
+            "run_multi_wave_loop",
+        ):
+            self.assertTrue(hasattr(agy_matt, sym), f"Missing re-export {sym} in scripts.agy_matt")
+            self.assertIn(sym, agy_matt.__all__)
+
+        parser = build_parser()
+        subparsers_action = next(
+            a for a in parser._actions if isinstance(a, argparse._SubParsersAction)
+        )
+        spawn_parser = subparsers_action.choices["spawn"]
+        spawn_opts = {opt for action in spawn_parser._actions for opt in action.option_strings}
+        for flag in ("--feature", "--feature-slug", "--allow-shared-tree", "--single-wave"):
+            self.assertIn(flag, spawn_opts, f"cli.py spawn parser missing {flag}")
+
+        proc_sh_help = subprocess.run(
+            [str(REPO_ROOT / "scripts" / "implement-spawn.sh"), "--help"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc_sh_help.returncode, 0, msg=proc_sh_help.stderr)
+        self.assertIn("--feature", proc_sh_help.stdout)
+        self.assertIn("--allow-shared-tree", proc_sh_help.stdout)
+        self.assertIn("--single-wave", proc_sh_help.stdout)
+        self.assertIn("default: 600", proc_sh_help.stdout)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "workspace"
+            root.mkdir()
+            _init_git_repo(root, branch="main")
+            for slug in ("alpha-sync", "beta-orchestration"):
+                issues = root / ".scratch" / slug / "issues"
+                issues.mkdir(parents=True)
+                _create_ticket(issues, "01-core.md", f"01: {slug} core")
+                _create_ticket(issues, "02-extra.md", f"02: {slug} extra")
+
+            env_safe = {**os.environ, "AGY_TEST_MODE": "1", "AGY_SPAWN_TABS": "0"}
+            proc_spawn_feat = subprocess.run(
+                [str(AGY_MATT_BIN), "spawn", "--frontier", "--feature", "beta-orchestration", "--root", str(root)],
+                cwd=str(root),
+                env=env_safe,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_spawn_feat.returncode, 0, msg=proc_spawn_feat.stderr)
+            self.assertIn("02", proc_spawn_feat.stdout)
+            beta_01 = (root / ".scratch" / "beta-orchestration" / "issues" / "01-core.md").read_text(encoding="utf-8")
+            beta_02 = (root / ".scratch" / "beta-orchestration" / "issues" / "02-extra.md").read_text(encoding="utf-8")
+            alpha_01 = (root / ".scratch" / "alpha-sync" / "issues" / "01-core.md").read_text(encoding="utf-8")
+            self.assertIn("**Status:** resolved", beta_01)
+            self.assertIn("**Status:** in-progress", beta_02)
+            self.assertIn("**Status:** ready-for-agent", alpha_01)
+
+            proc_multi_reject = subprocess.run(
+                [str(AGY_MATT_BIN), "spawn", "01", "02", "--feature", "alpha-sync", "--root", str(root)],
+                cwd=str(root),
+                env=env_safe,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_multi_reject.returncode, 1)
+            self.assertIn("[ERR-SHARED-TREE-CONC]", proc_multi_reject.stderr)
+            self.assertIn("**Status:** ready-for-agent", (root / ".scratch" / "alpha-sync" / "issues" / "01-core.md").read_text(encoding="utf-8"))
+            self.assertIn("**Status:** ready-for-agent", (root / ".scratch" / "alpha-sync" / "issues" / "02-extra.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

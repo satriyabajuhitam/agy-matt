@@ -1089,7 +1089,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     # Dispatched directly in main() before argparse; registered here for --help.
     subparsers.add_parser("spec", add_help=False, help="Run living specification validator & delta reconciler")
-    subparsers.add_parser("spawn", add_help=False, help="Run single-wave Command Center tab spawner")
+    p_spawn = subparsers.add_parser("spawn", add_help=False, help="Run multi-wave Command Center tab spawner")
+    p_spawn.add_argument("tickets", nargs="*", default=[], help="Target ticket IDs")
+    p_spawn.add_argument("--frontier", action="store_true", help="Spawn unblocked frontier tickets")
+    p_spawn.add_argument("--limit", "--batch-size", dest="limit", type=int, default=None, help="Limit frontier batch size")
+    p_spawn.add_argument("--force", action="store_true", help="Override concurrency ceiling (>5 tabs)")
+    p_spawn.add_argument("--allow-shared-tree", dest="allow_shared_tree", action="store_true", help="Opt in to spawning >1 concurrent worker tabs on a shared working tree")
+    p_spawn.add_argument("--single-wave", dest="single_wave", action="store_true", help="Exit after first spawned wave resolves")
+    p_spawn.add_argument("--auto", action="store_true", help="Enable autonomous reactive auto-chaining")
+    p_spawn.add_argument("--native-watch", dest="native_watch", action="store_true", help="Run in-process multi-wave watch loop")
+    p_spawn.add_argument("--stall-timeout", dest="stall_timeout", type=int, default=600, help="Worker stall timeout in seconds (default: 600)")
+    _add_workspace_flags(p_spawn)
 
     return parser
 
