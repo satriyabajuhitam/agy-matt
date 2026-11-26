@@ -119,6 +119,69 @@ CONFIG_FILE="${AGENTS_DIR}/plugins.json"
 GITIGNORE_FILE="${RESOLVED_DIR}/.gitignore"
 IGNORE_ENTRY=".agents/plugins/agy-matt"
 
+is_self_hosting_repo() {
+  local project_root="$1"
+  local manifest="${project_root}/plugin.json"
+  if [[ ! -f "${manifest}" || ! -r "${manifest}" ]]; then
+    return 1
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c '
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        data = json.load(f)
+    sys.exit(0 if isinstance(data, dict) and data.get("name") == "agy-matt" else 1)
+except Exception:
+    sys.exit(1)
+' "${manifest}" 2>/dev/null
+    return $?
+  fi
+  grep -Eq '"name"[[:space:]]*:[[:space:]]*"agy-matt"' "${manifest}" 2>/dev/null
+}
+
+check_consumer_script_drift() {
+  local project_root="$1"
+  if is_self_hosting_repo "${project_root}"; then
+    return 0
+  fi
+
+  local scripts_dir="${project_root}/scripts"
+  local internal_dir="${scripts_dir}/internal"
+  if [[ -d "${scripts_dir}" && ( ! -r "${scripts_dir}" || ! -x "${scripts_dir}" ) ]]; then
+    echo "Advisory: Unable to inspect ${scripts_dir} for legacy script drift (permission denied)." >&2
+    return 0
+  fi
+  if [[ -d "${internal_dir}" && ( ! -r "${internal_dir}" || ! -x "${internal_dir}" ) ]]; then
+    echo "Advisory: Unable to inspect ${internal_dir} for legacy script drift (permission denied)." >&2
+    return 0
+  fi
+
+  local legacy_scripts=(
+    "scripts/internal/resolve_ticket.py"
+    "scripts/internal/verify_integrity.py"
+    "scripts/internal/implement_spawn.py"
+    "scripts/internal/report_phase.py"
+  )
+  local stale_files=()
+  local rel_path=""
+  for rel_path in "${legacy_scripts[@]}"; do
+    local full_path="${project_root}/${rel_path}"
+    if [[ -e "${full_path}" || -L "${full_path}" ]]; then
+      stale_files+=("${rel_path}")
+    fi
+  done
+
+  if [[ ${#stale_files[@]} -gt 0 ]]; then
+    echo "[DRIFT-WARNING] Stale legacy agy-matt plugin scripts detected outside .agents/plugins/agy-matt/ in ${project_root}:" >&2
+    for rel_path in "${stale_files[@]}"; do
+      echo "  - ${rel_path}" >&2
+    done
+    echo "  Remediation: Remove the shadowed legacy copies above and invoke .agents/plugins/agy-matt/scripts/agy-matt instead." >&2
+  fi
+  return 0
+}
+
 # Verification Diagnostic Mode (--verify) (ADR 0011, ADR 0012)
 if [[ "$VERIFY_ONLY" == "true" ]]; then
   echo "=================================================================="
@@ -134,6 +197,7 @@ if [[ "$VERIFY_ONLY" == "true" ]]; then
     if [[ -f "${PLUGIN_TARGET}/plugin.json" ]]; then
       echo "✓ Healthy: agy-matt is canonically enabled as a symbolic link."
       echo "  Location: ${PLUGIN_TARGET} -> ${link_target}"
+      check_consumer_script_drift "${RESOLVED_DIR}"
       exit 0
     else
       echo "Error: Broken symlink at ${PLUGIN_TARGET} (pointing to ${link_target})." >&2
@@ -143,6 +207,7 @@ if [[ "$VERIFY_ONLY" == "true" ]]; then
     if [[ -f "${PLUGIN_TARGET}/plugin.json" ]]; then
       echo "✓ Healthy: agy-matt is canonically enabled as a standalone physical directory."
       echo "  Location: ${PLUGIN_TARGET}"
+      check_consumer_script_drift "${RESOLVED_DIR}"
       exit 0
     else
       echo "Error: Uninitialized or empty Git submodule / plugin directory detected at ${PLUGIN_TARGET}." >&2
@@ -399,7 +464,7 @@ with open(path, "w") as f:
          "${PLUGIN_TARGET}/PROJECT_STATE.md" "${PLUGIN_TARGET}/ARCHITECTURE.md" "${PLUGIN_TARGET}/.agents" \
          "${PLUGIN_TARGET}/.scratch" "${PLUGIN_TARGET}/CODING_STANDARDS.md" "${PLUGIN_TARGET}/GLOSSARY.md"
 
-  find "${PLUGIN_TARGET}" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+  find "${PLUGIN_TARGET}" -depth -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
   find "${PLUGIN_TARGET}" -type f \( -name "*.pyc" -o -name ".DS_Store" -o -name "Thumbs.db" -o -name "*.swp" \) -delete 2>/dev/null || true
 
   # Ensure executable permissions on runtime scripts and hooks

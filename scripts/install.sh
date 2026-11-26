@@ -322,9 +322,8 @@ fi
 rm -rf "${STAGING_DIR}/.git" "${STAGING_DIR}/evals" "${STAGING_DIR}/tests" "${STAGING_DIR}/docs" \
        "${STAGING_DIR}/PROJECT_STATE.md" "${STAGING_DIR}/ARCHITECTURE.md" "${STAGING_DIR}/.agents" \
        "${STAGING_DIR}/.scratch" "${STAGING_DIR}/CODING_STANDARDS.md" "${STAGING_DIR}/GLOSSARY.md"
-find "${STAGING_DIR}" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+find "${STAGING_DIR}" -depth -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
 find "${STAGING_DIR}" -type f \( -name "*.pyc" -o -name ".DS_Store" -o -name "Thumbs.db" -o -name "*.swp" \) -delete 2>/dev/null || true
-rm -rf "${STAGING_DIR}/scripts/internal/__pycache__" 2>/dev/null || true
 
 # Ensure executable permissions on scripts and hooks
 if [[ -d "${STAGING_DIR}/scripts" ]]; then
@@ -429,6 +428,85 @@ if modified:
   fi
 
   echo "Updated project bundle: ${plugin_target}"
+  check_consumer_script_drift "${project_root}"
+}
+
+is_self_hosting_repo() {
+  local project_root="$1"
+  local manifest="${project_root}/plugin.json"
+  if [[ ! -f "${manifest}" || ! -r "${manifest}" ]]; then
+    return 1
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c '
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        data = json.load(f)
+    sys.exit(0 if isinstance(data, dict) and data.get("name") == "agy-matt" else 1)
+except Exception:
+    sys.exit(1)
+' "${manifest}" 2>/dev/null
+    return $?
+  fi
+  grep -Eq '"name"[[:space:]]*:[[:space:]]*"agy-matt"' "${manifest}" 2>/dev/null
+}
+
+check_consumer_script_drift() {
+  local project_root="$1"
+  if is_self_hosting_repo "${project_root}"; then
+    return 0
+  fi
+
+  local scripts_dir="${project_root}/scripts"
+  local internal_dir="${scripts_dir}/internal"
+  if [[ -d "${scripts_dir}" && ( ! -r "${scripts_dir}" || ! -x "${scripts_dir}" ) ]]; then
+    echo "Advisory: Unable to inspect ${scripts_dir} for legacy script drift (permission denied)." >&2
+    return 0
+  fi
+  if [[ -d "${internal_dir}" && ( ! -r "${internal_dir}" || ! -x "${internal_dir}" ) ]]; then
+    echo "Advisory: Unable to inspect ${internal_dir} for legacy script drift (permission denied)." >&2
+    return 0
+  fi
+
+  local legacy_scripts=(
+    "scripts/internal/resolve_ticket.py"
+    "scripts/internal/verify_integrity.py"
+    "scripts/internal/implement_spawn.py"
+    "scripts/internal/report_phase.py"
+  )
+  local stale_files=()
+  local rel_path=""
+  for rel_path in "${legacy_scripts[@]}"; do
+    local full_path="${project_root}/${rel_path}"
+    if [[ -e "${full_path}" || -L "${full_path}" ]]; then
+      stale_files+=("${rel_path}")
+    fi
+  done
+
+  if [[ ${#stale_files[@]} -gt 0 ]]; then
+    echo "[DRIFT-WARNING] Stale legacy agy-matt plugin scripts detected outside .agents/plugins/agy-matt/ in ${project_root}:" >&2
+    for rel_path in "${stale_files[@]}"; do
+      echo "  - ${rel_path}" >&2
+    done
+    echo "  Remediation: Remove the shadowed legacy copies above and invoke .agents/plugins/agy-matt/scripts/agy-matt instead." >&2
+  fi
+  return 0
+}
+
+link_global_cli() {
+  local global_target="$1"
+  local local_bin_dir="${HOME}/.local/bin"
+  local cli_symlink="${local_bin_dir}/agy-matt"
+  local cli_target="${global_target}/scripts/agy-matt"
+
+  if mkdir -p "${local_bin_dir}" 2>/dev/null && [[ -d "${local_bin_dir}" && -w "${local_bin_dir}" ]] && ln -sfn "${cli_target}" "${cli_symlink}" 2>/dev/null; then
+    echo "Linked global CLI: ${cli_symlink} -> ${cli_target}"
+  else
+    echo "Warning: Unable to create global CLI symlink at ${cli_symlink} (${local_bin_dir} is not writable)." >&2
+    echo "Advisory: Add ${global_target}/scripts to your PATH (e.g. export PATH=\"${global_target}/scripts:\$PATH\") to run 'agy-matt' globally." >&2
+  fi
+  return 0
 }
 
 update_global_plugin() {
@@ -437,6 +515,7 @@ update_global_plugin() {
 
   if [[ -L "${global_target}" ]]; then
     echo "Notice: Global plugin at ${global_target} is a symlink ($(readlink "${global_target}" || true)); skipping physical overwrite."
+    link_global_cli "${global_target}"
     return 0
   fi
 
@@ -444,6 +523,7 @@ update_global_plugin() {
     echo "Updating global GitHub clone at ${global_target}..."
     if git -C "${global_target}" pull --ff-only origin "${BRANCH}"; then
       echo "Updated global GitHub clone: ${global_target}"
+      link_global_cli "${global_target}"
       return 0
     else
       echo "Error: Failed to fast-forward global GitHub clone at ${global_target}." >&2
@@ -461,6 +541,7 @@ update_global_plugin() {
   fi
   cp -R "${STAGING_DIR}" "${global_target}"
   echo "Updated global bundle: ${global_target}"
+  link_global_cli "${global_target}"
 }
 
 update_scanned_projects() {
@@ -475,10 +556,12 @@ update_scanned_projects() {
     proj_root="$(dirname "$(dirname "$(dirname "$plugin_path")")")"
     if [[ -L "$plugin_path" ]]; then
       echo "Skipped symlinked project plugin: ${plugin_path} -> $(readlink "$plugin_path" || true)"
+      check_consumer_script_drift "$proj_root"
       skipped_count=$((skipped_count + 1))
     elif [[ -d "${plugin_path}/.git" || -f "${plugin_path}/.git" ]]; then
       echo "Updating Git submodule in ${proj_root} from GitHub..."
       if git -C "$proj_root" submodule update --remote --merge .agents/plugins/agy-matt; then
+        check_consumer_script_drift "$proj_root"
         updated_count=$((updated_count + 1))
       else
         echo "Warning: Failed to update submodule in ${proj_root}" >&2

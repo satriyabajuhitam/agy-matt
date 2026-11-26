@@ -113,9 +113,8 @@ for asset in "${RUNTIME_ASSETS[@]}"; do
 done
 
 # Clean out developer artifacts and temporary build files from staging
-find "${STAGING_DIR}" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+find "${STAGING_DIR}" -depth -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
 find "${STAGING_DIR}" -type f \( -name "*.pyc" -o -name ".DS_Store" -o -name "Thumbs.db" -o -name "*.swp" \) -delete 2>/dev/null || true
-rm -rf "${STAGING_DIR}/scripts/internal/__pycache__" 2>/dev/null || true
 
 # Ensure executable permissions on runtime scripts and hooks
 if [[ -d "${STAGING_DIR}/scripts" ]]; then
