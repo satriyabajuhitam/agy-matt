@@ -1,0 +1,765 @@
+"""
+tests/test_agy_matt_phase.py
+
+Public-seam TDD tests for scripts/agy_matt/phase.py:
+- [CLI-04]: Evaluation Phase Engine (start_phase, report_phase, format_stop_turn_banner)
+- [RECON-JSON-01]: JSON-First reconciliation & scan_resolved_ticket_ids immune to task-graph.md scraping and SHA-prefix phantoms
+- [ERR-RECON-JSON-01]: Fail-fast on malformed state.json or missing directory without Markdown fallback
+- [EDGE-RECON-JSON-01]: Lockstep repair across state.json, issues/*.md frontmatter, and unidirectional task-graph.md
+- Feature-branch commit scoping (main..HEAD), Strict Commit Reconciliation, readiness propagation, and circuit breaker
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from scripts.agy_matt.phase import (
+    format_stop_turn_banner,
+    matches_ticket_commit,
+    reconcile_feature,
+    report_phase,
+    scan_resolved_ticket_ids,
+    start_phase,
+)
+from scripts.agy_matt.renderer import write_task_graph
+from scripts.agy_matt.state import (
+    FeatureState,
+    PhaseState,
+    StateConflictError,
+    StateValidationError,
+    TicketState,
+    load_state,
+    save_state,
+)
+
+
+def _git(repo: Path, *args: str) -> str:
+    env = dict(os.environ)
+    env["GIT_AUTHOR_NAME"] = "Test User"
+    env["GIT_AUTHOR_EMAIL"] = "test@example.com"
+    env["GIT_COMMITTER_NAME"] = "Test User"
+    env["GIT_COMMITTER_EMAIL"] = "test@example.com"
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=str(repo),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return proc.stdout.strip()
+
+
+def _init_git_repo(repo: Path, branch: str = "main") -> str:
+    _git(repo, "init", "-b", branch)
+    (repo / "README.md").write_text("# Test Repo\n", encoding="utf-8")
+    _git(repo, "add", "README.md")
+    _git(repo, "commit", "-m", "chore: initial commit")
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _commit_file(repo: Path, rel_path: str, content: str, message: str) -> str:
+    target = repo / rel_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    _git(repo, "add", rel_path)
+    _git(repo, "commit", "-m", message)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _split_unescaped_cells(row: str) -> list[str]:
+    stripped = row.strip()
+    sentinel = "\x00PIPE\x00"
+    normalized = stripped.replace(r"\|", sentinel)
+    parts = normalized.split("|")[1:-1]
+    return [p.replace(sentinel, r"\|").strip() for p in parts]
+
+
+def _make_phases(
+    feature: str,
+    *,
+    p4_status: str = "✅ completed (2/2 resolved)",
+    p5_status: str = "⏳ ready-for-review",
+    p6_status: str = "⬜ pending",
+    p7_status: str = "⬜ pending",
+    p8_status: str = "⬜ pending",
+) -> dict[str, PhaseState]:
+    return {
+        "1": PhaseState(status="✅ completed", deliverable="`GLOSSARY.md`, `docs/adr/`"),
+        "2": PhaseState(status="✅ completed", deliverable=f"`.scratch/{feature}/spec.md`"),
+        "3": PhaseState(status="✅ completed", deliverable=f"`.scratch/{feature}/issues/*.md`"),
+        "4": PhaseState(status=p4_status, deliverable="Verified Commits on HEAD"),
+        "5": PhaseState(
+            status=p5_status,
+            deliverable=f"`.scratch/{feature}/code-review.md`",
+            verdict=None,
+            fixLoopCount=0,
+        ),
+        "6": PhaseState(
+            status=p6_status,
+            deliverable=f"`.scratch/{feature}/security-audit.md`",
+            verdict=None,
+            fixLoopCount=0,
+        ),
+        "7": PhaseState(
+            status=p7_status,
+            deliverable="Draft PR & Spec Reconciliation",
+            verdict=None,
+            fixLoopCount=0,
+        ),
+        "8": PhaseState(
+            status=p8_status,
+            deliverable="Automated Checks & Hooks",
+            verdict=None,
+            fixLoopCount=0,
+        ),
+    }
+
+
+def _write_ticket_md(
+    issues_dir: Path,
+    filename: str,
+    tid: str,
+    title: str,
+    status: str,
+    *,
+    blockers: str = "None",
+    seam: str = "scripts/agy_matt/demo.py#fn",
+    verified_commit: str | None = None,
+    plain_status: bool = False,
+    body_extra: str = "",
+) -> Path:
+    status_line = f"Status: {status}" if plain_status else f"**Status:** {status}"
+    lines = [
+        f"# {tid}: {title}",
+        "",
+        status_line,
+    ]
+    if verified_commit:
+        lines.append(f"**Verified Commit:** {verified_commit}")
+    lines.extend(
+        [
+            f"**Blocked by:** {blockers}",
+            f"**Seam:** {seam}",
+            "",
+            "## What to build:",
+            "Implement vertical slice.",
+        ]
+    )
+    if body_extra:
+        lines.append("")
+        lines.append(body_extra)
+    path = issues_dir / filename
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def _setup_feature(
+    repo: Path,
+    feature: str = "demo-feat",
+    branch: str = "feat/demo-feat",
+    *,
+    tickets: dict[str, TicketState],
+    phases: dict[str, PhaseState] | None = None,
+    active_phase: str = "implementation",
+) -> Path:
+    feat_dir = repo / ".scratch" / feature
+    (feat_dir / "issues").mkdir(parents=True, exist_ok=True)
+    state = FeatureState(
+        schemaVersion=2,
+        feature=feature,
+        title="Demo Feature",
+        mission="Deliver Demo Feature.",
+        branch=branch,
+        createdAt="2026-11-26T10:00:00Z",
+        updatedAt="2026-11-26T10:00:00Z",
+        activePhase=active_phase,
+        phases=phases or _make_phases(feature),
+        tickets=tickets,
+        reviewedCommits=[],
+    )
+    save_state(feat_dir, state)
+    return feat_dir
+
+
+class TestEvaluationPhaseEngine(unittest.TestCase):
+    def test_cli_04_phase_transitions_and_stop_turn_banner(self) -> None:
+        """[CLI-04] start_phase and report_phase atomically update state.json, render clean rows, and emit STOP TURN."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            _init_git_repo(repo, branch="main")
+            _git(repo, "checkout", "-b", "feat/demo-feat")
+            sha1 = _commit_file(repo, "src/a.py", "a = 1\n", "feat(01): implement a")
+            sha2 = _commit_file(repo, "src/b.py", "b = 2\n", "feat(02): implement b")
+
+            feat_dir = _setup_feature(
+                repo,
+                tickets={
+                    "01": TicketState(
+                        file="01-a.md",
+                        title="Implement A",
+                        blockers=[],
+                        seam="src/a.py#a",
+                        status="resolved",
+                        commitSha=sha1,
+                    ),
+                    "02": TicketState(
+                        file="02-b.md",
+                        title="Implement B",
+                        blockers=["01"],
+                        seam="src/b.py#b",
+                        status="resolved",
+                        commitSha=sha2,
+                    ),
+                },
+            )
+            issues_dir = feat_dir / "issues"
+            _write_ticket_md(issues_dir, "01-a.md", "01", "Implement A", "resolved", verified_commit=sha1[:7])
+            _write_ticket_md(issues_dir, "02-b.md", "02", "Implement B", "resolved", blockers="01", verified_commit=sha2[:7])
+
+            # 1. code-review --start
+            r_start = start_phase(feat_dir, "code-review")
+            self.assertEqual(r_start.phase_key, "5")
+            st = load_state(feat_dir)
+            self.assertEqual(st.activePhase, "code-review")
+            self.assertEqual(st.phases["5"].status, "🟡 in-progress")
+
+            # 2. code-review FAIL --findings "Missing guard"
+            r_fail = report_phase(feat_dir, "code-review", "FAIL", findings="Missing guard")
+            self.assertIn("🛑 STOP TURN", r_fail.banner)
+            self.assertIn("🛑 STOP TURN", r_fail.message)
+            st = load_state(feat_dir)
+            self.assertEqual(st.phases["5"].verdict, "FAIL")
+            self.assertEqual(st.phases["5"].fixLoopCount, 1)
+            self.assertIn("fix-loop", st.phases["5"].status)
+            self.assertEqual(st.activePhase, "fix")
+            tg_fail = (feat_dir / "task-graph.md").read_text(encoding="utf-8")
+            self.assertIn("↳ Remediation Fix", tg_fail)
+
+            # 3. Remediation commit & code-review PASS --remediated --commit-sha <short>
+            rem_sha = _commit_file(repo, "src/b.py", "b = 2  # guarded\n", "fix(review): add missing guard")
+            r_pass = report_phase(
+                feat_dir,
+                "code-review",
+                "PASS",
+                summary="Remediated guard",
+                remediated=True,
+                commit_sha=rem_sha[:7],
+            )
+            self.assertIn("🛑 STOP TURN", r_pass.banner)
+            st = load_state(feat_dir)
+            self.assertEqual(st.phases["5"].status, "✅ completed")
+            self.assertEqual(st.phases["5"].verdict, "PASS")
+            self.assertEqual(st.phases["6"].status, "⏳ ready-for-audit")
+            self.assertEqual(st.phases["7"].status, "⏳ ready-for-pr")
+            self.assertEqual(st.activePhase, "code-review")
+            self.assertIn(rem_sha.lower(), st.reviewedCommits)
+
+            # 4. pr --start
+            r_pr_start = start_phase(feat_dir, "pr")
+            self.assertEqual(r_pr_start.phase_key, "7")
+            st = load_state(feat_dir)
+            self.assertEqual(st.phases["7"].status, "🟡 in-progress")
+            self.assertEqual(st.activePhase, "pr")
+
+            # 5. pr PASS
+            r_pr_pass = report_phase(feat_dir, "pr", "PASS", summary="PR created")
+            self.assertIn("🛑 STOP TURN", r_pr_pass.banner)
+            st = load_state(feat_dir)
+            self.assertEqual(st.phases["7"].status, "✅ completed")
+            self.assertEqual(st.phases["7"].verdict, "PASS")
+            self.assertEqual(st.phases["8"].status, "⏳ ready-for-retro")
+            self.assertEqual(st.activePhase, "pr")
+
+            # Verify every markdown table row has exact 5 columns and Phase 7 has clean Status/Deliverable
+            tg_text = (feat_dir / "task-graph.md").read_text(encoding="utf-8")
+            table_rows = [ln for ln in tg_text.splitlines() if ln.strip().startswith("|")]
+            self.assertTrue(table_rows)
+            for row in table_rows:
+                self.assertEqual(len(_split_unescaped_cells(row)), 5, msg=f"Bad column count: {row!r}")
+
+            p7_rows = [ln for ln in table_rows if "Pull Request & Sync" in ln]
+            self.assertEqual(len(p7_rows), 1)
+            p7_cells = _split_unescaped_cells(p7_rows[0])
+            self.assertEqual(p7_cells[2], "✅ completed")
+            self.assertEqual(p7_cells[4], "Draft PR & Spec Reconciliation")
+
+            # Verify standalone format_stop_turn_banner
+            banner = format_stop_turn_banner("code-review", "PASS")
+            self.assertIn("🛑 STOP TURN", banner)
+            self.assertIn("Command Center", banner)
+            self.assertIn("Recommend-and-Stop", banner)
+
+    def test_circuit_breaker_escalated_to_human_and_security_audit_and_retro(self) -> None:
+        """Circuit breaker triggers ⚠️ escalated-to-human at fixLoopCount >= 2; Phase 6 & 8 transitions work."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            _init_git_repo(repo, branch="main")
+            sha1 = _commit_file(repo, "src/a.py", "a = 1\n", "feat(01): implement a")
+            feat_dir = _setup_feature(
+                repo,
+                branch="main",
+                tickets={
+                    "01": TicketState(
+                        file="01-a.md",
+                        title="Implement A",
+                        blockers=[],
+                        seam="src/a.py#a",
+                        status="resolved",
+                        commitSha=sha1,
+                    )
+                },
+            )
+            _write_ticket_md(feat_dir / "issues", "01-a.md", "01", "Implement A", "resolved", verified_commit=sha1[:7])
+
+            start_phase(feat_dir, "code-review")
+            report_phase(feat_dir, "code-review", "FAIL", findings="First failure")
+            r2 = report_phase(feat_dir, "code-review", "FAIL", findings="Second failure")
+            st = load_state(feat_dir)
+            self.assertEqual(st.phases["5"].fixLoopCount, 2)
+            self.assertEqual(st.phases["5"].status, "⚠️ escalated-to-human")
+            self.assertEqual(st.activePhase, "escalation")
+            self.assertIn("🛑 STOP TURN", r2.banner)
+
+            # Recover via PASS -> security-audit -> pr -> retro
+            report_phase(feat_dir, "code-review", "PASS")
+            start_phase(feat_dir, "security-audit")
+            report_phase(feat_dir, "security-audit", "PASS", critical_findings=0, high_findings=0)
+            st = load_state(feat_dir)
+            self.assertEqual(st.phases["6"].status, "✅ completed")
+            self.assertEqual(st.phases["7"].status, "⏳ ready-for-pr")
+
+            start_phase(feat_dir, "pr")
+            report_phase(feat_dir, "pr", "PASS")
+            start_phase(feat_dir, "retro")
+            st = load_state(feat_dir)
+            self.assertEqual(st.phases["8"].status, "🟡 in-progress")
+            tg = (feat_dir / "task-graph.md").read_text(encoding="utf-8")
+            self.assertIn("Stage IV — Retrospective", tg)
+
+            report_phase(feat_dir, "retro", "PASS")
+            st = load_state(feat_dir)
+            self.assertEqual(st.phases["8"].status, "✅ completed")
+
+    def test_start_phase_prerequisites_and_git_lock_and_invalid_inputs(self) -> None:
+        """Prerequisite gates, .git/index.lock guard, and invalid phase/verdict rejection fail fast."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            _init_git_repo(repo, branch="main")
+            feat_dir = _setup_feature(
+                repo,
+                branch="main",
+                phases=_make_phases("demo-feat", p4_status="🟡 in-progress (0/1 resolved)", p5_status="⬜ pending"),
+                tickets={
+                    "01": TicketState(
+                        file="01-a.md",
+                        title="Implement A",
+                        blockers=[],
+                        seam="src/a.py#a",
+                        status="ready-for-agent",
+                    )
+                },
+            )
+            _write_ticket_md(feat_dir / "issues", "01-a.md", "01", "Implement A", "ready-for-agent")
+
+            # Unresolved ticket blocks code-review start
+            with self.assertRaises(StateConflictError):
+                start_phase(feat_dir, "code-review")
+
+            # Invalid phase / verdict raise StateValidationError
+            with self.assertRaises(StateValidationError):
+                start_phase(feat_dir, "invalid-phase")
+            with self.assertRaises(StateValidationError):
+                report_phase(feat_dir, "code-review", "MAYBE")
+
+            # Resolve ticket via state so prerequisites for code-review pass, but security-audit/pr/retro still blocked
+            sha1 = _commit_file(repo, "src/a.py", "a = 1\n", "feat(01): done")
+            st = load_state(feat_dir)
+            st.tickets["01"].status = "resolved"
+            st.tickets["01"].commitSha = sha1
+            st.phases["4"].status = "✅ completed (1/1 resolved)"
+            st.phases["5"].status = "⏳ ready-for-review"
+            save_state(feat_dir, st)
+            _write_ticket_md(feat_dir / "issues", "01-a.md", "01", "Implement A", "resolved", verified_commit=sha1[:7])
+
+            with self.assertRaises(StateConflictError):
+                start_phase(feat_dir, "security-audit")
+            with self.assertRaises(StateConflictError):
+                start_phase(feat_dir, "pr")
+            with self.assertRaises(StateConflictError):
+                start_phase(feat_dir, "retro")
+
+            # Git lock blocks start_phase and report_phase without mutating state.json
+            lock_file = repo / ".git" / "index.lock"
+            lock_file.write_text("", encoding="utf-8")
+            before_bytes = (feat_dir / "state.json").read_bytes()
+            with self.assertRaises(StateConflictError):
+                start_phase(feat_dir, "code-review")
+            with self.assertRaises(StateConflictError):
+                report_phase(feat_dir, "code-review", "PASS")
+            self.assertEqual((feat_dir / "state.json").read_bytes(), before_bytes)
+            lock_file.unlink()
+
+
+class TestJsonFirstStrictReconciler(unittest.TestCase):
+    def test_recon_json_01_ignores_task_graph_and_leading_digit_sha_phantoms(self) -> None:
+        """[RECON-JSON-01] Never scrapes task-graph.md; zero phantom IDs from 95ac9ed / 204a1ac; renders uniform 7-char SHAs."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            _init_git_repo(repo, branch="main")
+            sha_95 = "95ac9ed0123456789abcdef0123456789abcdef0"
+            sha_204 = "204a1ac0123456789abcdef0123456789abcdef0"
+
+            feat_dir = _setup_feature(
+                repo,
+                branch="main",
+                phases=_make_phases("demo-feat", p4_status="🟡 in-progress (2/3 resolved)", p5_status="⬜ pending"),
+                tickets={
+                    "01": TicketState(
+                        file="01-core.md",
+                        title="Core",
+                        blockers=[],
+                        seam="src/core.py#init",
+                        status="resolved",
+                        commitSha=sha_95,
+                    ),
+                    "02": TicketState(
+                        file="02-dag.md",
+                        title="DAG",
+                        blockers=["01"],
+                        seam="src/dag.py#build",
+                        status="resolved",
+                        commitSha=sha_204,
+                    ),
+                    "03": TicketState(
+                        file="03-ui.md",
+                        title="UI",
+                        blockers=["02"],
+                        seam="src/ui.py#render",
+                        status="ready-for-agent",
+                        commitSha=None,
+                    ),
+                },
+            )
+            issues_dir = feat_dir / "issues"
+            _write_ticket_md(issues_dir, "01-core.md", "01", "Core", "resolved", verified_commit="95ac9ed")
+            _write_ticket_md(issues_dir, "02-dag.md", "02", "DAG", "resolved", blockers="01", verified_commit="204a1ac")
+            _write_ticket_md(
+                issues_dir,
+                "03-ui.md",
+                "03",
+                "UI",
+                "ready-for-agent",
+                blockers="02",
+                body_extra=(
+                    "Note in prose: Status: resolved should not match unanchored.\n\n"
+                    "```markdown\n"
+                    "Status: resolved\n"
+                    "```\n"
+                ),
+            )
+
+            # Corrupt task-graph.md with numeric SHA prefixes and a fake resolved row for ticket 03 & 95 & 204
+            corrupted_tg = (
+                "# Corrupted\n"
+                "| [01](issues/01-core.md) | Core | None | ✅ resolved | 95ac9ed |\n"
+                "| [02](issues/02-dag.md) | DAG | 01 | ✅ resolved | 204a1ac |\n"
+                "| [03](issues/03-ui.md) | UI | 02 | ✅ resolved | deadbee |\n"
+                "| 95ac9ed | Phantom | None | ✅ resolved | 95ac9ed |\n"
+                "| 204a1ac | Phantom2 | None | ✅ resolved | 204a1ac |\n"
+                "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | col6 | col7 | col8 | col9 |\n"
+            )
+            (feat_dir / "task-graph.md").write_text(corrupted_tg, encoding="utf-8")
+
+            scanned = scan_resolved_ticket_ids(feat_dir)
+            self.assertEqual(scanned, {"01", "02"})
+            self.assertNotIn("95", scanned)
+            self.assertNotIn("204", scanned)
+            self.assertNotIn("03", scanned)
+
+            summary = reconcile_feature(feat_dir)
+            self.assertEqual(summary.resolved_ticket_ids, {"01", "02"})
+            self.assertNotIn("95", summary.resolved_ticket_ids)
+            self.assertNotIn("204", summary.resolved_ticket_ids)
+            self.assertNotIn("03", summary.resolved_ticket_ids)
+
+            st_after = load_state(feat_dir)
+            self.assertEqual(st_after.tickets["01"].commitSha, sha_95)
+            self.assertEqual(st_after.tickets["02"].commitSha, sha_204)
+            self.assertEqual(st_after.tickets["03"].status, "ready-for-agent")
+
+            tg_after = (feat_dir / "task-graph.md").read_text(encoding="utf-8")
+            self.assertIn("| 95ac9ed |", tg_after)
+            self.assertIn("| 204a1ac |", tg_after)
+            self.assertNotIn(sha_95, tg_after)
+            self.assertNotIn(sha_204, tg_after)
+            self.assertNotIn("Phantom", tg_after)
+            row_03 = [ln for ln in tg_after.splitlines() if "[03](issues/03-ui.md)" in ln]
+            self.assertEqual(len(row_03), 1)
+            self.assertIn("ready-for-agent", row_03[0])
+
+    def test_err_recon_json_01_corrupted_state_or_missing_dir_fails_fast(self) -> None:
+        """[ERR-RECON-JSON-01] Corrupted state.json or missing directory fails fast without Markdown fallback."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            other_dir = root / ".scratch" / "other-feat"
+            other_dir.mkdir(parents=True)
+            sentinel_file = other_dir / "sentinel.txt"
+            sentinel_file.write_text("untouched", encoding="utf-8")
+
+            # 1. Missing directory -> FileNotFoundError
+            with self.assertRaises(FileNotFoundError):
+                reconcile_feature(root / ".scratch" / "does-not-exist")
+            self.assertEqual(sentinel_file.read_text(encoding="utf-8"), "untouched")
+
+            # 2. Malformed state.json even when valid task-graph.md exists -> StateValidationError
+            bad_feat = root / ".scratch" / "bad-feat"
+            (bad_feat / "issues").mkdir(parents=True)
+            (bad_feat / "state.json").write_text("{corrupt json!!!", encoding="utf-8")
+            valid_tg = "| [01](issues/01.md) | One | None | ✅ resolved | abc1234 |\n"
+            (bad_feat / "task-graph.md").write_text(valid_tg, encoding="utf-8")
+
+            with self.assertRaises(StateValidationError):
+                reconcile_feature(bad_feat)
+            with self.assertRaises(StateValidationError):
+                scan_resolved_ticket_ids(bad_feat)
+            self.assertEqual((bad_feat / "task-graph.md").read_text(encoding="utf-8"), valid_tg)
+            self.assertEqual(sentinel_file.read_text(encoding="utf-8"), "untouched")
+
+    def test_edge_recon_json_01_lockstep_repair_from_verified_head_commit(self) -> None:
+        """[EDGE-RECON-JSON-01] Repairs stale in-progress ticket across state.json, frontmatter, and task-graph.md."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            _init_git_repo(repo, branch="main")
+            _git(repo, "checkout", "-b", "feat/runtime")
+
+            sha_03 = _commit_file(
+                repo,
+                "scripts/agy_matt/renderer.py",
+                "# renderer\n",
+                "feat(runtime): implement pure renderer (ticket 03)",
+            )
+            self.assertEqual(len(sha_03), 40)
+
+            feat_dir = _setup_feature(
+                repo,
+                feature="runtime",
+                branch="feat/runtime",
+                phases=_make_phases("runtime", p4_status="🟡 in-progress (0/1 resolved)", p5_status="⬜ pending"),
+                tickets={
+                    "03": TicketState(
+                        file="03-renderer.md",
+                        title="Pure Renderer",
+                        blockers=[],
+                        seam="scripts/agy_matt/renderer.py#render_task_graph",
+                        status="in-progress",
+                        commitSha=None,
+                    )
+                },
+            )
+            ticket_md = _write_ticket_md(
+                feat_dir / "issues",
+                "03-renderer.md",
+                "03",
+                "Pure Renderer",
+                "in-progress",
+                plain_status=True,
+                seam="scripts/agy_matt/renderer.py#render_task_graph",
+            )
+            write_task_graph(feat_dir)
+
+            result = reconcile_feature(feat_dir)
+            self.assertIn("03", result.reconciled_tickets)
+            self.assertEqual(result.verified_commits.get("03"), sha_03.lower())
+
+            st = load_state(feat_dir)
+            self.assertEqual(st.tickets["03"].status, "resolved")
+            self.assertEqual(st.tickets["03"].commitSha, sha_03.lower())
+            self.assertIn(sha_03.lower(), st.reviewedCommits)
+            self.assertEqual(st.phases["5"].status, "⏳ ready-for-review")
+
+            md_text = ticket_md.read_text(encoding="utf-8")
+            self.assertRegex(md_text, r"(?im)^Status:\s*resolved\b")
+            self.assertIn(sha_03[:7], md_text)
+
+            tg_text = (feat_dir / "task-graph.md").read_text(encoding="utf-8")
+            self.assertIn("✅ resolved", tg_text)
+            self.assertIn(sha_03[:7], tg_text)
+            self.assertNotIn(sha_03, tg_text)
+
+    def test_feature_branch_commit_scoping_ignores_pre_branch_main_commits(self) -> None:
+        """Feature-branch commit scoping (main..HEAD) prevents historical main commits from resolving new tickets."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            _init_git_repo(repo, branch="main")
+            # Pre-branch commit on main mentioning (ticket 02) and (ticket 03)
+            _commit_file(repo, "old.py", "old = 1\n", "feat(legacy): prior work (ticket 02)")
+            _commit_file(repo, "pr.py", "pr = 1\n", "Merge pull request #03 from user/branch")
+
+            # Create new feature branch off main
+            _git(repo, "checkout", "-b", "feat/new-initiative")
+            sha_01 = _commit_file(repo, "src/one.py", "one = 1\n", "feat(01): implement first slice")
+            # Seam-only commit without ticket marker MUST NOT resolve ticket 02
+            _commit_file(repo, "src/two.py", "two = 2\n", "chore: formatting cleanup")
+
+            feat_dir = _setup_feature(
+                repo,
+                feature="new-initiative",
+                branch="feat/new-initiative",
+                phases=_make_phases("new-initiative", p4_status="🟡 in-progress (0/3 resolved)", p5_status="⬜ pending"),
+                tickets={
+                    "01": TicketState(
+                        file="01-one.md",
+                        title="One",
+                        blockers=[],
+                        seam="src/one.py#one",
+                        status="in-progress",
+                    ),
+                    "02": TicketState(
+                        file="02-two.md",
+                        title="Two",
+                        blockers=["01"],
+                        seam="src/two.py#two",
+                        status="in-progress",
+                    ),
+                    "03": TicketState(
+                        file="03-three.md",
+                        title="Three",
+                        blockers=["01"],
+                        seam="src/three.py#three",
+                        status="ready-for-agent",
+                    ),
+                },
+            )
+            issues_dir = feat_dir / "issues"
+            _write_ticket_md(issues_dir, "01-one.md", "01", "One", "in-progress", seam="src/one.py#one")
+            _write_ticket_md(issues_dir, "02-two.md", "02", "Two", "in-progress", blockers="01", seam="src/two.py#two")
+            _write_ticket_md(issues_dir, "03-three.md", "03", "Three", "ready-for-agent", blockers="01", seam="src/three.py#three")
+
+            res = reconcile_feature(feat_dir)
+            self.assertEqual(res.reconciled_tickets, ["01"])
+            self.assertEqual(res.resolved_ticket_ids, {"01"})
+            st = load_state(feat_dir)
+            self.assertEqual(st.tickets["01"].status, "resolved")
+            self.assertEqual(st.tickets["01"].commitSha, sha_01.lower())
+            self.assertEqual(st.tickets["02"].status, "in-progress")
+            self.assertEqual(st.tickets["03"].status, "ready-for-agent")
+
+    def test_strict_commit_matcher_and_master_scoping_and_short_sha_upgrade(self) -> None:
+        """Strict matcher enforces explicit markers; master..HEAD scoping and short-to-40-char SHA upgrade work."""
+        self.assertTrue(matches_ticket_commit("feat(03): add feature", "03"))
+        self.assertTrue(matches_ticket_commit("fix(ticket-03): repair", "03"))
+        self.assertTrue(matches_ticket_commit("implement [03] module", "03"))
+        self.assertTrue(matches_ticket_commit("implement (ticket 03)", "03"))
+        self.assertTrue(matches_ticket_commit("closes #03", "03"))
+
+        self.assertFalse(matches_ticket_commit("Merge pull request #03 from branch", "03"))
+        self.assertFalse(matches_ticket_commit("PR [#03]: fix", "03"))
+        self.assertFalse(matches_ticket_commit("bump version to 03", "03"))
+        self.assertFalse(matches_ticket_commit("chore: touch scripts/agy_matt/renderer.py", "03"))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            _init_git_repo(repo, branch="master")
+            _commit_file(repo, "legacy.py", "x = 1\n", "feat: historical (ticket 02)")
+            _git(repo, "checkout", "-b", "feat/master-base")
+            sha_01 = _commit_file(repo, "src/one.py", "one = 1\n", "feat(01): add one")
+
+            feat_dir = _setup_feature(
+                repo,
+                feature="master-base",
+                branch="feat/master-base",
+                phases=_make_phases("master-base", p4_status="🟡 in-progress (1/2 resolved)", p5_status="⬜ pending"),
+                tickets={
+                    "01": TicketState(
+                        file="01-one.md",
+                        title="One",
+                        blockers=[],
+                        seam="src/one.py#one",
+                        status="resolved",
+                        commitSha=sha_01[:7],
+                    ),
+                    "02": TicketState(
+                        file="02-two.md",
+                        title="Two",
+                        blockers=["01"],
+                        seam="src/two.py#two",
+                        status="in-progress",
+                    ),
+                },
+            )
+            issues_dir = feat_dir / "issues"
+            _write_ticket_md(issues_dir, "01-one.md", "01", "One", "resolved", verified_commit=sha_01[:7])
+            _write_ticket_md(issues_dir, "02-two.md", "02", "Two", "in-progress", blockers="01")
+            write_task_graph(feat_dir)
+
+            # scan_resolved_ticket_ids accepts issues_dir or task-graph.md path without scraping task-graph.md
+            self.assertEqual(scan_resolved_ticket_ids(issues_dir), {"01"})
+            self.assertEqual(scan_resolved_ticket_ids(feat_dir / "task-graph.md"), {"01"})
+
+            res = reconcile_feature(feat_dir)
+            self.assertEqual(res.resolved_ticket_ids, {"01"})
+            st = load_state(feat_dir)
+            # Upgraded 7-char SHA in state.json to full 40-char SHA
+            self.assertEqual(st.tickets["01"].commitSha, sha_01.lower())
+            self.assertEqual(st.tickets["02"].status, "in-progress")
+
+            # Detached HEAD rejects reconcile_feature cleanly
+            _git(repo, "checkout", "--detach", "HEAD")
+            with self.assertRaises(StateConflictError):
+                reconcile_feature(feat_dir)
+
+    def test_security_audit_bypass_and_failure_gating_for_pr(self) -> None:
+        """Bypassed security-audit unlocks PR; failed security-audit blocks PR start."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            _init_git_repo(repo, branch="main")
+            sha1 = _commit_file(repo, "src/a.py", "a = 1\n", "feat(01): a")
+            feat_dir = _setup_feature(
+                repo,
+                branch="main",
+                tickets={
+                    "01": TicketState(
+                        file="01-a.md",
+                        title="A",
+                        blockers=[],
+                        seam="src/a.py#a",
+                        status="resolved",
+                        commitSha=sha1,
+                    )
+                },
+            )
+            _write_ticket_md(feat_dir / "issues", "01-a.md", "01", "A", "resolved", verified_commit=sha1[:7])
+
+            start_phase(feat_dir, "code-review")
+            report_phase(feat_dir, "code-review", "PASS")
+
+            # Failed security-audit blocks PR start
+            start_phase(feat_dir, "security-audit")
+            report_phase(feat_dir, "security-audit", "FAIL", findings="IDOR vulnerability", critical_findings=1)
+            with self.assertRaises(StateConflictError):
+                start_phase(feat_dir, "pr")
+
+            # Bypassed security-audit allows PR start
+            res_bypass = report_phase(
+                feat_dir,
+                "security-audit",
+                "PASS",
+                bypassed=True,
+                bypass_reason="0 attack surface files",
+            )
+            self.assertIn("⏭️ bypassed", res_bypass.status)
+            r_pr = start_phase(feat_dir, "pr")
+            self.assertEqual(r_pr.status, "🟡 in-progress")
+
+
+if __name__ == "__main__":
+    unittest.main()
