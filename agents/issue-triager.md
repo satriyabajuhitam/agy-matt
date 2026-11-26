@@ -10,7 +10,7 @@ tools:
   - send_message
 subagent: true
 mainAgent: false
-model: pro
+model: inherit
 commandExecutionPolicy: sandbox
 skills:
   - skills/triage

@@ -341,7 +341,7 @@ class TestFrontmatterValidator(unittest.TestCase):
             agent_dir.mkdir(parents=True)
             agent_file = agent_dir / "sample-agent.md"
             agent_file.write_text(
-                "---\nname: sample-agent\ndescription: Valid agent\ntools:\n  - view_file\n---\n# Prompt\n",
+                "---\nname: sample-agent\ndescription: Valid agent\nmodel: inherit\ntools:\n  - view_file\n---\n# Prompt\n",
                 encoding="utf-8",
             )
             errors = self.validator.validate_agent(agent_file)
@@ -353,7 +353,7 @@ class TestFrontmatterValidator(unittest.TestCase):
             agent_dir.mkdir(parents=True)
             agent_file = agent_dir / "sample-agent.md"
             agent_file.write_text(
-                "---\nname: wrong-agent-name\ndescription: Valid agent\ntools:\n  - view_file\n---\n# Prompt\n",
+                "---\nname: wrong-agent-name\ndescription: Valid agent\nmodel: inherit\ntools:\n  - view_file\n---\n# Prompt\n",
                 encoding="utf-8",
             )
             errors = self.validator.validate_agent(agent_file)
@@ -365,11 +365,69 @@ class TestFrontmatterValidator(unittest.TestCase):
             agent_dir.mkdir(parents=True)
             agent_file = agent_dir / "sample-agent.md"
             agent_file.write_text(
-                "---\nname: sample-agent\ndescription: Valid agent\n---\n# Prompt\n",
+                "---\nname: sample-agent\ndescription: Valid agent\nmodel: inherit\n---\n# Prompt\n",
                 encoding="utf-8",
             )
             errors = self.validator.validate_agent(agent_file)
             self.assertTrue(any("tools" in err.message for err in errors))
+
+    def test_model_inh_01_live_agents_declare_inherit_and_drop_flash_default(self):
+        """[MODEL-INH-01] All 8 agents/*.md declare model: inherit and implement-spawn omits --model=flash default."""
+        agents_dir = REPO_ROOT / "agents"
+        agent_files = sorted(agents_dir.glob("*.md"))
+        self.assertEqual(len(agent_files), 8, f"Expected 8 bundled agents, got {len(agent_files)}")
+        for agent_file in agent_files:
+            with self.subTest(agent=agent_file.name):
+                data = parse_frontmatter(agent_file.read_text(encoding="utf-8"))
+                self.assertEqual(data.get("model"), "inherit", f"{agent_file.name} must declare model: inherit")
+                errors = self.validator.validate_agent(agent_file)
+                self.assertEqual(errors, [], f"Expected 0 errors for {agent_file.name}, got: {errors}")
+
+        implement_spawn_skill = (REPO_ROOT / "skills" / "implement-spawn" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("--model=flash", implement_spawn_skill)
+        self.assertNotRegex(implement_spawn_skill, r"(?i)default:\s*`?flash`?")
+
+    def test_err_model_inh_01_rejects_pinned_or_missing_agent_model(self):
+        """[ERR-MODEL-INH-01] Rejects model: pro, model: flash, empty model, or missing model with AGENT_MODEL_POLICY_VIOLATION and exit 1."""
+        import subprocess
+
+        bad_cases = [
+            ("code-reviewer.md", "model: pro\n"),
+            ("primary-researcher.md", "model: flash\n"),
+            ("sample-agent.md", ""),
+            ("sample-agent.md", 'model: ""\n'),
+        ]
+        for filename, model_line in bad_cases:
+            stem = filename[:-3]
+            with self.subTest(filename=filename, model_line=model_line.strip()):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    agent_dir = Path(tmpdir) / "agents"
+                    agent_dir.mkdir(parents=True)
+                    agent_file = agent_dir / filename
+                    agent_file.write_text(
+                        f"---\nname: {stem}\ndescription: Test agent\n{model_line}tools:\n  - view_file\n---\n# Prompt\n",
+                        encoding="utf-8",
+                    )
+                    errors = self.validator.validate_agent(agent_file)
+                    policy_errors = [e for e in errors if e.category == "AGENT_MODEL_POLICY_VIOLATION"]
+                    self.assertEqual(len(policy_errors), 1, f"Expected AGENT_MODEL_POLICY_VIOLATION, got: {errors}")
+
+        # Full CLI exit code 1 check on a copied workspace with regressed code-reviewer.md
+        verify_py = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / "agents").mkdir(parents=True)
+            real_cr = (REPO_ROOT / "agents" / "code-reviewer.md").read_text(encoding="utf-8")
+            regressed_cr = re.sub(r"(?m)^model:\s*\S+.*$", "model: pro", real_cr)
+            (tmp_root / "agents" / "code-reviewer.md").write_text(regressed_cr, encoding="utf-8")
+            proc = subprocess.run(
+                [sys.executable, str(verify_py), "--root", str(tmp_root)],
+                capture_output=True,
+                text=True,
+                timeout=15.0,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("AGENT_MODEL_POLICY_VIOLATION", proc.stdout + proc.stderr)
 
     def test_skills_harmonized_slicing_content(self):
         to_tickets = REPO_ROOT / "skills" / "to-tickets" / "SKILL.md"
@@ -3926,21 +3984,27 @@ class TestNativeSwarmCompositionIntegrityValidator(unittest.TestCase):
     def setUp(self) -> None:
         self.validator = ManifestValidator()
 
+    def _seed_swarm_skills(self, tmp_root: Path) -> None:
+        for rel in (
+            Path("skills/implement-spawn/SKILL.md"),
+            Path("skills/to-tickets/SKILL.md"),
+            Path("skills/ask-matt/SKILL.md"),
+        ):
+            dest = tmp_root / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO_ROOT / rel, dest)
+
     def test_lazy_verifier_activation_live_repo_invariants_pass(self) -> None:
-        """[ERR-SWARM-COMP-01] Validates that live repository satisfies native swarm lazy verifier and workspace: 'share' invariants."""
+        """[ERR-SWARM-COMP-01] [DUAL-ENG-01] Validates that live repository satisfies native swarm lazy verifier, workspace: 'share', and Dual-Engine routing invariants."""
         scanned, errors = self.validator.validate_swarm_composition_invariants(REPO_ROOT)
-        self.assertEqual(scanned, 2, f"Expected 2 runbook files scanned, got {scanned}")
+        self.assertEqual(scanned, 3, f"Expected 3 runbook files scanned, got {scanned}")
         self.assertEqual(errors, [], f"Expected 0 errors on live repo, got: {[e.format(REPO_ROOT) for e in errors]}")
 
     def test_lazy_verifier_activation_err_swarm_comp_01_flags_missing_lazy_verifier(self) -> None:
         """[ERR-SWARM-COMP-01] Flags missing Lazy Verifier Activation or premature Turn 1 verifier spawning prohibition."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_root = Path(tmpdir)
-            (tmp_root / "skills" / "implement-spawn").mkdir(parents=True, exist_ok=True)
-            (tmp_root / "skills" / "ask-matt").mkdir(parents=True, exist_ok=True)
-
-            shutil.copy2(REPO_ROOT / "skills" / "implement-spawn" / "SKILL.md", tmp_root / "skills" / "implement-spawn" / "SKILL.md")
-            shutil.copy2(REPO_ROOT / "skills" / "ask-matt" / "SKILL.md", tmp_root / "skills" / "ask-matt" / "SKILL.md")
+            self._seed_swarm_skills(tmp_root)
 
             target_rel_paths = [
                 Path("skills/implement-spawn/SKILL.md"),
@@ -3955,7 +4019,7 @@ class TestNativeSwarmCompositionIntegrityValidator(unittest.TestCase):
                 file_path.write_text(corrupted, encoding="utf-8")
 
                 scanned, errors = self.validator.validate_swarm_composition_invariants(tmp_root)
-                self.assertEqual(scanned, 2)
+                self.assertEqual(scanned, 3)
                 self.assertTrue(
                     any(e.file_path == file_path and ("Lazy Verifier Activation" in e.message or "swarm{action: \"add\"}" in e.message) for e in errors),
                     f"Expected validation error on {rel_path} for missing Lazy Verifier Activation or swarm action add, got: {[e.message for e in errors]}",
@@ -3964,17 +4028,14 @@ class TestNativeSwarmCompositionIntegrityValidator(unittest.TestCase):
                 file_path.write_text(orig_text, encoding="utf-8")
 
     def test_lazy_verifier_activation_err_swarm_comp_01_flags_missing_workspace_share(self) -> None:
-        """[ERR-SWARM-COMP-01] Flags missing workspace: 'share' worktree rule."""
+        """[ERR-SWARM-COMP-01] Flags missing workspace: 'share' worktree rule across all 3 orchestration skills."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_root = Path(tmpdir)
-            (tmp_root / "skills" / "implement-spawn").mkdir(parents=True, exist_ok=True)
-            (tmp_root / "skills" / "ask-matt").mkdir(parents=True, exist_ok=True)
-
-            shutil.copy2(REPO_ROOT / "skills" / "implement-spawn" / "SKILL.md", tmp_root / "skills" / "implement-spawn" / "SKILL.md")
-            shutil.copy2(REPO_ROOT / "skills" / "ask-matt" / "SKILL.md", tmp_root / "skills" / "ask-matt" / "SKILL.md")
+            self._seed_swarm_skills(tmp_root)
 
             target_rel_paths = [
                 Path("skills/implement-spawn/SKILL.md"),
+                Path("skills/to-tickets/SKILL.md"),
                 Path("skills/ask-matt/SKILL.md"),
             ]
 
@@ -3996,11 +4057,7 @@ class TestNativeSwarmCompositionIntegrityValidator(unittest.TestCase):
         """[EDGE-SWARM-COMP-01] Flags missing 1 @verifier per 2–4 @author workers scaling ratio and single-ticket routing."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_root = Path(tmpdir)
-            (tmp_root / "skills" / "implement-spawn").mkdir(parents=True, exist_ok=True)
-            (tmp_root / "skills" / "ask-matt").mkdir(parents=True, exist_ok=True)
-
-            shutil.copy2(REPO_ROOT / "skills" / "implement-spawn" / "SKILL.md", tmp_root / "skills" / "implement-spawn" / "SKILL.md")
-            shutil.copy2(REPO_ROOT / "skills" / "ask-matt" / "SKILL.md", tmp_root / "skills" / "ask-matt" / "SKILL.md")
+            self._seed_swarm_skills(tmp_root)
 
             target_rel_paths = [
                 Path("skills/implement-spawn/SKILL.md"),
@@ -4010,7 +4067,6 @@ class TestNativeSwarmCompositionIntegrityValidator(unittest.TestCase):
             for rel_path in target_rel_paths:
                 file_path = tmp_root / rel_path
                 orig_text = file_path.read_text(encoding="utf-8")
-                # Corrupt scaling ratio
                 corrupted = re.sub(r"1\s*`?@verifier`?\s*per\s*2[–\-]4\s*`?@author", "1 verifier per author", orig_text)
                 file_path.write_text(corrupted, encoding="utf-8")
 
@@ -4021,6 +4077,98 @@ class TestNativeSwarmCompositionIntegrityValidator(unittest.TestCase):
                 )
 
                 file_path.write_text(orig_text, encoding="utf-8")
+
+    def test_dual_eng_01_02_and_edge_01_live_repo_routing_matrix_and_constraints(self) -> None:
+        """[DUAL-ENG-01] [DUAL-ENG-02] [EDGE-DUAL-ENG-01] Verifies Dual-Engine matrix, run_workflow constraints, and Lazy Verifier across all 3 skills."""
+        skill_paths = [
+            REPO_ROOT / "skills" / "implement-spawn" / "SKILL.md",
+            REPO_ROOT / "skills" / "to-tickets" / "SKILL.md",
+            REPO_ROOT / "skills" / "ask-matt" / "SKILL.md",
+        ]
+        for skill_path in skill_paths:
+            text = skill_path.read_text(encoding="utf-8")
+            with self.subTest(skill=skill_path.parent.name):
+                self.assertRegex(text, r"(?i)native\s+`?/swarm`?")
+                self.assertRegex(text, r'workspace:\s*"share"')
+                self.assertRegex(text, r"(?i)agy-matt\s+spawn")
+                self.assertRegex(text, r"(?i)concurrency\s*[=:]?\s*1")
+                self.assertIn("--allow-shared-tree", text)
+                self.assertIn("--frontier", text)
+                self.assertIn("--single-wave", text)
+                self.assertRegex(text, r"(?i)\[PROGRESS\]")
+                self.assertIn("600s", text)
+                self.assertIn("run_workflow", text)
+                self.assertRegex(text, r"(?i)read-only")
+                self.assertRegex(text, r"(?i)ungranted\s+approvals")
+                self.assertRegex(text, r"parallel\(\)")
+                self.assertRegex(text, r"(?i)cancel")
+
+    def test_err_dual_eng_01_rejects_omitted_matrix_or_run_workflow_constraints(self) -> None:
+        """[ERR-DUAL-ENG-01] Rejects missing Dual-Engine matrix, run_workflow constraints, or primary skill >250 lines with exit 1."""
+        import subprocess
+
+        target_rel_paths = [
+            Path("skills/implement-spawn/SKILL.md"),
+            Path("skills/to-tickets/SKILL.md"),
+            Path("skills/ask-matt/SKILL.md"),
+        ]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            self._seed_swarm_skills(tmp_root)
+
+            for rel_path in target_rel_paths:
+                file_path = tmp_root / rel_path
+                orig_text = file_path.read_text(encoding="utf-8")
+
+                # Case A: Omit run_workflow approval & parallel() cancellation constraints
+                corrupted_rw = re.sub(r"run_workflow", "parallel_eval", orig_text)
+                corrupted_rw = re.sub(r"parallel\(\)", "batch()", corrupted_rw)
+                corrupted_rw = re.sub(r"(?i)ungranted\s+approvals", "interactive prompts", corrupted_rw)
+                file_path.write_text(corrupted_rw, encoding="utf-8")
+
+                _, errors_rw = self.validator.validate_swarm_composition_invariants(tmp_root)
+                self.assertTrue(
+                    any(
+                        e.file_path == file_path and e.category == "SWARM_COMPOSITION_INVARIANT_VIOLATION"
+                        for e in errors_rw
+                    ),
+                    f"Expected SWARM_COMPOSITION_INVARIANT_VIOLATION on {rel_path} for missing run_workflow constraints, got: {errors_rw}",
+                )
+
+                # Case B: Omit Dual-Engine standalone sidebar options (concurrency=1 / --allow-shared-tree / --single-wave / 600s)
+                corrupted_de = re.sub(r"agy-matt\s+spawn", "manual-spawn", orig_text, flags=re.IGNORECASE)
+                corrupted_de = re.sub(r"--allow-shared-tree", "--unsafe", corrupted_de)
+                corrupted_de = re.sub(r"600s", "0s", corrupted_de)
+                file_path.write_text(corrupted_de, encoding="utf-8")
+
+                _, errors_de = self.validator.validate_swarm_composition_invariants(tmp_root)
+                self.assertTrue(
+                    any(
+                        e.file_path == file_path and e.category == "SWARM_COMPOSITION_INVARIANT_VIOLATION"
+                        for e in errors_de
+                    ),
+                    f"Expected SWARM_COMPOSITION_INVARIANT_VIOLATION on {rel_path} for missing Dual-Engine spawn matrix, got: {errors_de}",
+                )
+
+                file_path.write_text(orig_text, encoding="utf-8")
+
+        # Case C: Verify primary skill >250 lines still triggers SKILL_LINE_COUNT_EXCEEDED via CLI exit 1
+        verify_py = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / "skills" / "implement").mkdir(parents=True, exist_ok=True)
+            impl_text = (REPO_ROOT / "skills" / "implement" / "SKILL.md").read_text(encoding="utf-8")
+            (tmp_root / "skills" / "implement" / "SKILL.md").write_text(
+                impl_text + ("\n# extra padding line\n" * 60), encoding="utf-8"
+            )
+            proc = subprocess.run(
+                [sys.executable, str(verify_py), "--root", str(tmp_root)],
+                capture_output=True,
+                text=True,
+                timeout=15.0,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("SKILL_LINE_COUNT_EXCEEDED", proc.stdout + proc.stderr)
 
 
 class TestWorkspaceIsolationValidator(unittest.TestCase):

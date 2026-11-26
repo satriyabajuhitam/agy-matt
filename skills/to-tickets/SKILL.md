@@ -311,10 +311,14 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
         ````
         ````
 
-- **Multi-ticket DAG execution** $\rightarrow$ Output the fenced starter command for [`/implement-spawn`](../implement-spawn/SKILL.md) (or opt-in native `/swarm` for orthogonal seams):
-  ````markdown
-  ```bash
-  /implement-spawn --feature <feature-slug>
-  ```
-  ````
+- **Dual-Engine Multi-Ticket DAG Routing Matrix ([DUAL-ENG-01], [DUAL-ENG-02], [EDGE-DUAL-ENG-01])**:
+  - **Frontier Size `1`** (Single Ticket) $\rightarrow$ Route to `/implement <ticket-path>` (1-turn `invoke_subagent` micro-swarm).
+  - **Parallel Multi-Ticket Wave (`>= 2` orthogonal tickets)** $\rightarrow$ Route to **Native `/swarm` (`workspace: "share"`)** as the **primary engine** for parallel waves, providing isolated Git worktrees per `@author`, live Swarm UI observability, dynamic model switching, and sibling fault isolation (preserving Lazy Verifier Activation `[SWARM-COMP-01]`: no Turn 1 `swarm{action: "add"}` for `@verifier` wasting ~16,000 tokens; 1 `@verifier` per 2–4 `@author` workers).
+  - **Standalone Sidebar Tabs / Shared Working Tree** $\rightarrow$ Route to hardened [`/implement-spawn`](../implement-spawn/SKILL.md) (`agy-matt spawn --feature <slug> --frontier --auto`) with safe default `concurrency=1` (`--allow-shared-tree` opt-in for `> 1`), in-process multi-wave auto-chaining (`--frontier --auto` / `--native-watch`, `--single-wave` opt-in), and `[PROGRESS]` inactivity observability (`stall_timeout=600s`):
+    ````markdown
+    ```bash
+    /implement-spawn --feature <feature-slug> --frontier --auto
+    ```
+    ````
+  - **`run_workflow` (Strictly Read-Only Discovery & Evaluation Fan-Outs)** $\rightarrow$ Scoped solely to read-only research and evaluation fan-outs (e.g., parallel codebase research, 2-axis code review + security audit aggregation). Runtime constraints: workflow agents cannot prompt users for ungranted approvals (calls are denied), and any single failure inside `parallel()` cancels all sibling agents. Mutable multi-ticket implementation waves MUST NOT be routed to `run_workflow`.
 

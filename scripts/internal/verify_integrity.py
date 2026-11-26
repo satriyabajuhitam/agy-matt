@@ -550,6 +550,17 @@ class FrontmatterValidator:
         if not tools or not isinstance(tools, list) or len(tools) == 0:
             errors.append(ValidationError(agent_path, "MISSING_FIELD", "Missing or empty required field 'tools' (must be a non-empty list)"))
 
+        # Validate model (Inherit-First Model Policy [MODEL-INH-01], [ERR-MODEL-INH-01])
+        model = data.get("model")
+        if not isinstance(model, str) or model.strip() != "inherit":
+            errors.append(
+                ValidationError(
+                    agent_path,
+                    "AGENT_MODEL_POLICY_VIOLATION",
+                    f"Inherit-First Model Policy violation: agent '{expected_name}' must declare 'model: inherit' (got {model!r})",
+                )
+            )
+
         return errors
 
     def validate_all(self, root_dir: Path) -> tuple[int, int, list[ValidationError]]:
@@ -12192,21 +12203,22 @@ Upon completing TDD and compiler verification, report back via send_message adhe
     ) -> tuple[int, list[ValidationError]]:
         """
         [SWARM-COMP-01] [ERR-SWARM-COMP-01] [EDGE-SWARM-COMP-01]
-        Validates Native Swarm Composition, Lazy Verifier Activation, and Scaling Ratio Invariants:
-        Mechanically verifies that:
+        [DUAL-ENG-01] [DUAL-ENG-02] [ERR-DUAL-ENG-01] [EDGE-DUAL-ENG-01]
+        Validates Native Swarm Composition, Lazy Verifier Activation, Scaling Ratio,
+        and Dual-Engine Multi-Ticket Orchestration Invariants across:
         1. skills/implement-spawn/SKILL.md
-        2. skills/ask-matt/SKILL.md
-        both contain:
-        - Lazy Verifier Activation invariant and premature Turn 1 verifier spawning prohibition
-          via swarm{action: "add"} alongside @author wasting ~16,000 input tokens ([ERR-SWARM-COMP-01]).
-        - Isolated Git worktree execution rule via workspace: "share" ([ERR-SWARM-COMP-01]).
-        - Verifier scaling ratio of 1 @verifier per 2–4 @author workers ([EDGE-SWARM-COMP-01]).
-        - Single-ticket routing to /implement rather than incurring multi-agent /swarm board overhead ([EDGE-SWARM-COMP-01]).
+        2. skills/to-tickets/SKILL.md
+        3. skills/ask-matt/SKILL.md
         """
         errors: list[ValidationError] = []
         root = Path(root_dir)
+        lazy_verifier_rel_paths: set[Path] = {
+            Path("skills/implement-spawn/SKILL.md"),
+            Path("skills/ask-matt/SKILL.md"),
+        }
         target_rel_paths: tuple[Path, ...] = (
             Path("skills/implement-spawn/SKILL.md"),
+            Path("skills/to-tickets/SKILL.md"),
             Path("skills/ask-matt/SKILL.md"),
         )
         scanned = len(target_rel_paths)
@@ -12235,53 +12247,104 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 )
                 continue
 
-            # Invariant 1: Lazy Verifier Activation and prohibition of premature Turn 1 verifier spawning ([ERR-SWARM-COMP-01])
-            has_lazy_verifier = bool(re.search(r"(?i)lazy\s+verifier\s+activation", content))
-            has_err_tag = "[ERR-SWARM-COMP-01]" in content
-            has_swarm_action_add = bool(re.search(r'swarm\{\s*action:\s*"add"\s*\}', content))
-            has_verifier_token_waste = bool(re.search(r"16,?000", content))
-            if not (has_lazy_verifier and has_err_tag and has_swarm_action_add and has_verifier_token_waste):
-                errors.append(
-                    ValidationError(
-                        file_path,
-                        "SWARM_COMPOSITION_INVARIANT_VIOLATION",
-                        f"'{rel_path}' must document Lazy Verifier Activation and explicitly forbid premature Turn 1 verifier spawning via swarm{{action: \"add\"}} wasting ~16,000 input tokens ([ERR-SWARM-COMP-01])",
+            # Lazy Verifier Activation & Verifier Scaling Ratio preserved on implement-spawn and ask-matt
+            if rel_path in lazy_verifier_rel_paths:
+                has_lazy_verifier = bool(re.search(r"(?i)lazy\s+verifier\s+activation", content))
+                has_err_tag = "[ERR-SWARM-COMP-01]" in content
+                has_swarm_action_add = bool(re.search(r'swarm\{\s*action:\s*"add"\s*\}', content))
+                has_verifier_token_waste = bool(re.search(r"16,?000", content))
+                if not (has_lazy_verifier and has_err_tag and has_swarm_action_add and has_verifier_token_waste):
+                    errors.append(
+                        ValidationError(
+                            file_path,
+                            "SWARM_COMPOSITION_INVARIANT_VIOLATION",
+                            f"'{rel_path}' must document Lazy Verifier Activation and explicitly forbid premature Turn 1 verifier spawning via swarm{{action: \"add\"}} wasting ~16,000 input tokens ([ERR-SWARM-COMP-01])",
+                        )
                     )
-                )
 
-            # Invariant 2: Isolated Git worktrees rule via workspace: "share" ([ERR-SWARM-COMP-01])
+                has_edge_tag = "[EDGE-SWARM-COMP-01]" in content
+                has_scaling_ratio = bool(re.search(r"1\s*`?@verifier`?\s*per\s*2[–\-]4\s*`?@author", content))
+                if not (has_edge_tag and has_scaling_ratio):
+                    errors.append(
+                        ValidationError(
+                            file_path,
+                            "SWARM_COMPOSITION_INVARIANT_VIOLATION",
+                            f"'{rel_path}' must document verifier scaling ratio of 1 @verifier per 2–4 @author workers ([EDGE-SWARM-COMP-01])",
+                        )
+                    )
+
+            if rel_path == Path("skills/implement-spawn/SKILL.md"):
+                if "--model=flash" in content or re.search(r"(?i)default:\s*`?flash`?", content):
+                    errors.append(
+                        ValidationError(
+                            file_path,
+                            "SWARM_COMPOSITION_INVARIANT_VIOLATION",
+                            f"'{rel_path}' must drop legacy '--model=flash' defaults and document model omission by default ([MODEL-INH-01])",
+                        )
+                    )
+
+            # Isolated Git worktrees rule via workspace: "share" & primary /swarm parallel routing ([ERR-SWARM-COMP-01], [DUAL-ENG-01])
             has_workspace_share = bool(re.search(r'workspace:\s*"share"', content))
-            if not has_workspace_share:
+            has_primary_swarm = bool(re.search(r"(?i)native\s+`?/swarm`?", content)) and bool(
+                re.search(r"(?i)primary", content)
+            )
+            if not (has_workspace_share and has_primary_swarm):
                 errors.append(
                     ValidationError(
                         file_path,
                         "SWARM_COMPOSITION_INVARIANT_VIOLATION",
-                        f"'{rel_path}' must document isolated Git worktree execution rule with 'workspace: \"share\"' ([ERR-SWARM-COMP-01])",
+                        f"'{rel_path}' must designate native /swarm with 'workspace: \"share\"' as primary engine for parallel multi-ticket waves ([ERR-SWARM-COMP-01], [DUAL-ENG-01])",
                     )
                 )
 
-            # Invariant 3: Verifier scaling ratio of 1 @verifier per 2-4 @author workers ([EDGE-SWARM-COMP-01])
-            has_edge_tag = "[EDGE-SWARM-COMP-01]" in content
-            has_scaling_ratio = bool(re.search(r"1\s*`?@verifier`?\s*per\s*2[–\-]4\s*`?@author", content))
-            if not (has_edge_tag and has_scaling_ratio):
-                errors.append(
-                    ValidationError(
-                        file_path,
-                        "SWARM_COMPOSITION_INVARIANT_VIOLATION",
-                        f"'{rel_path}' must document verifier scaling ratio of 1 @verifier per 2–4 @author workers ([EDGE-SWARM-COMP-01])",
-                    )
-                )
-
-            # Invariant 4: Single-ticket routing to /implement (frontier size 1) ([EDGE-SWARM-COMP-01])
+            # Single-ticket routing to /implement (frontier size 1) ([EDGE-SWARM-COMP-01], [EDGE-DUAL-ENG-01])
             has_single_ticket_routing = bool(re.search(r"/implement", content)) and bool(
-                re.search(r"(?i)(?:frontier\s*size\s*1|single\s*(?:unblocked\s*)?ticket)", content)
+                re.search(r"(?i)(?:frontier\s*size\s*`?1`?|single\s*(?:unblocked\s*)?ticket)", content)
             )
             if not has_single_ticket_routing:
                 errors.append(
                     ValidationError(
                         file_path,
                         "SWARM_COMPOSITION_INVARIANT_VIOLATION",
-                        f"'{rel_path}' must direct single-ticket execution to /implement micro-swarms rather than native /swarm ([EDGE-SWARM-COMP-01])",
+                        f"'{rel_path}' must direct single-ticket execution (frontier size 1) to /implement micro-swarms rather than native /swarm ([EDGE-SWARM-COMP-01], [EDGE-DUAL-ENG-01])",
+                    )
+                )
+
+            # Standalone /implement-spawn engine contract ([DUAL-ENG-01], [EDGE-DUAL-ENG-01])
+            has_spawn_cmd = bool(re.search(r"(?i)agy-matt\s+spawn", content))
+            has_concurrency_one = bool(re.search(r"(?i)concurrency\s*[=:]?\s*`?1`?", content))
+            has_allow_shared = "--allow-shared-tree" in content
+            has_multi_wave_flags = (
+                "--frontier" in content
+                and "--single-wave" in content
+                and ("--auto" in content or "--native-watch" in content)
+            )
+            has_progress_stall = bool(re.search(r"\[PROGRESS\]", content)) and "600s" in content
+            if not (has_spawn_cmd and has_concurrency_one and has_allow_shared and has_multi_wave_flags and has_progress_stall):
+                errors.append(
+                    ValidationError(
+                        file_path,
+                        "SWARM_COMPOSITION_INVARIANT_VIOLATION",
+                        f"'{rel_path}' must document standalone /implement-spawn (agy-matt spawn --feature <slug>) with safe default concurrency=1, --allow-shared-tree, --frontier/--auto/--single-wave, and [PROGRESS] stall_timeout=600s ([DUAL-ENG-01])",
+                    )
+                )
+
+            # run_workflow read-only scope & runtime constraints ([DUAL-ENG-02], [ERR-DUAL-ENG-01])
+            has_run_workflow = "run_workflow" in content
+            has_readonly = bool(re.search(r"(?i)read-only", content))
+            has_approval_constraint = bool(re.search(r"(?i)cannot\s+prompt.*ungranted\s+approvals", content))
+            has_parallel_cancel = bool(re.search(r"parallel\(\)", content)) and bool(
+                re.search(r"(?i)cancel\w*\s+all\s+sibling|cancels\s+sibling", content)
+            )
+            has_mutable_ban = bool(
+                re.search(r"(?i)mutable.*implementation.*(?:must\s+not|barred|prohibited|forbidden)", content)
+            )
+            if not (has_run_workflow and has_readonly and has_approval_constraint and has_parallel_cancel and has_mutable_ban):
+                errors.append(
+                    ValidationError(
+                        file_path,
+                        "SWARM_COMPOSITION_INVARIANT_VIOLATION",
+                        f"'{rel_path}' must scope run_workflow strictly to read-only discovery/evaluation fan-outs, document both constraints (no ungranted approval prompts; single failure inside parallel() cancels all sibling agents), and bar mutable implementation waves ([DUAL-ENG-02], [ERR-DUAL-ENG-01])",
                     )
                 )
 
