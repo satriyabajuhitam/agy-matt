@@ -7585,7 +7585,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
     def validate_task_dashboard_content(self, content: str) -> tuple[bool, list[str]]:
         """
         [DASH-01] [MOD-COCKPIT-01] Validates Antigravity task graph artifact content:
-        - For modular four-stage cockpit: requires 4 stage headers and status progress table. Prunes Mermaid requirement.
+        - For modular three-stage cockpit: requires 3 stage headers (Stage I, Stage II, Stage III) and status progress table.
         - For legacy dual-layer cockpit: must contain interactive Mermaid DAG ('graph TD').
         - Must contain status progress table with columns: Ticket, Title, Blockers, Status.
         - Strictly forbids raw starter prompt code blocks or fenced /implement commands.
@@ -7596,7 +7596,6 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             re.search(r"^##\s*Stage\s+I\s*:", content, re.MULTILINE | re.IGNORECASE)
             and re.search(r"^##\s*Stage\s+II\s*:", content, re.MULTILINE | re.IGNORECASE)
             and re.search(r"^##\s*Stage\s+III\s*:", content, re.MULTILINE | re.IGNORECASE)
-            and re.search(r"^##\s*Stage\s+IV\s*:", content, re.MULTILINE | re.IGNORECASE)
         )
 
         if not has_stages:
@@ -7666,11 +7665,11 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         """
         [TMPL-01] [EDGE-TMPL-PROMPT-FENCE] Validates canonical task graph template contract:
         - Must exist on disk at skills/to-tickets/resources/task-graph-template.md when checked by path.
-        - Must define the Dual-Layer Task Graph Cockpit structure:
-          * Layer 1: Macro 8-phase Lifecycle Tracker table
-          * Layer 2: Clustered Subgraphs in Mermaid graph TD (S_RESOLVED, S_IN_PROGRESS, S_FRONTIER, S_BLOCKED)
+        - Must define the Three-Stage Dual-Layer Task Graph Cockpit structure:
+          * Layer 1: Macro 7-phase Three-Stage Lifecycle Tracker table (Stages I & III, Phases 1-3 and 5-7)
+          * Layer 2: Stage II Implementation Swarm + Clustered Subgraphs in Mermaid graph TD
           * 5-column status table (| Ticket | Title | Blockers | Status | Verified Commit |)
-        - Must contain zero raw starter prompt code blocks or Layer 3 code fences.
+        - Must contain zero Stage IV / Phase 8 Retrospective sections, raw starter prompt code blocks, or Layer 3 code fences.
         """
         errors: list[str] = []
         base_root = Path(root_dir) if root_dir else REPO_ROOT
@@ -7741,8 +7740,20 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         has_stage_1 = bool(re.search(r"^##\s*Stage\s+I\s*:", content, re.MULTILINE | re.IGNORECASE))
         has_stage_2 = bool(re.search(r"^##\s*Stage\s+II\s*:", content, re.MULTILINE | re.IGNORECASE))
         has_stage_3 = bool(re.search(r"^##\s*Stage\s+III\s*:", content, re.MULTILINE | re.IGNORECASE))
-        has_stage_4 = bool(re.search(r"^##\s*Stage\s+IV\s*:", content, re.MULTILINE | re.IGNORECASE))
-        is_modular = has_stage_1 and has_stage_2 and has_stage_3 and has_stage_4
+        has_stage_4 = bool(re.search(r"^#{1,6}\s*Stage\s+IV\b", content, re.MULTILINE | re.IGNORECASE))
+        has_phase_8_retro = bool(
+            re.search(
+                r"^\|\s*(?:\*\*)?8(?:\*\*)?\s*\|\s*(?:Retro\w*|[^\n]*/retro\b)",
+                content,
+                re.MULTILINE | re.IGNORECASE,
+            )
+        )
+        is_modular = has_stage_1 and has_stage_2 and has_stage_3
+
+        if has_stage_4 or has_phase_8_retro:
+            errors.append(
+                "[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Three-Stage Cockpit schema contract (prohibited Stage IV / Phase 8 Retrospective section present)"
+            )
 
         has_l1_table = bool(re.search(r"\|\s*#\s*\|\s*Phase\s*\|\s*Status\s*\|\s*Command\s*\|\s*Deliverable\s*\|", content, re.IGNORECASE))
 
@@ -7768,6 +7779,13 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         else:
             if not re.search(r">\s*\*\*Mission\*\*:", content, re.IGNORECASE):
                 errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Modular Cockpit schema contract (missing Mission block)")
+            if not has_l1_table:
+                errors.append("[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Dual-Layer Cockpit schema contract (missing Lifecycle phase table)")
+            for req_phase in ("1", "2", "3", "5", "6", "7"):
+                if not re.search(rf"^\|\s*{req_phase}\s*\|", content, re.MULTILINE):
+                    errors.append(
+                        f"[ERR-TMPL-CORRUPT] task-graph-template.md violates canonical Three-Stage Cockpit schema contract (missing Phase {req_phase} row)"
+                    )
             if mermaid_match:
                 mermaid_body = mermaid_match.group(1)
                 has_graph_td = bool(re.search(r"^\s*graph\s+TD\b", mermaid_body, re.MULTILINE | re.IGNORECASE))
@@ -7783,7 +7801,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         in_lifecycle_section = False
         for line in lines:
             line_str = line.strip()
-            if "Main Flow Lifecycle" in line_str or "Stage I:" in line_str or "Stage III:" in line_str or "Stage IV:" in line_str:
+            if "Main Flow Lifecycle" in line_str or "Stage I:" in line_str or "Stage III:" in line_str:
                 in_lifecycle_section = True
                 in_status_section = False
                 continue
@@ -12586,6 +12604,328 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
         return scanned, errors
 
+    @staticmethod
+    def _has_preceding_prohibition(clause_prefix: str) -> bool:
+        """Return True when a prohibition precedes the target path in the same clause."""
+        return bool(
+            re.search(
+                r"(?i)\b(?:never|not\s+target|must\s+not|prohibit\w*|forbid\w*|ban\w*|rather\s+than|instead\s+of|do\s+not|don't)\b",
+                clause_prefix,
+            )
+        )
+
+    @staticmethod
+    def _split_clause_for_pos(line: str, pos: int) -> tuple[str, str]:
+        """Return (full_clause, clause_prefix_before_pos) split on ';' or '. ' boundaries."""
+        start = 0
+        for sep_match in re.finditer(r";|\.\s", line[:pos]):
+            start = sep_match.end()
+        end_match = re.search(r";|\.\s", line[pos:])
+        end = pos + end_match.start() if end_match else len(line)
+        return line[start:end], line[start:pos]
+
+    @classmethod
+    def _validate_retro_consumer_path_hygiene(
+        cls,
+        file_path: Path,
+        content: str,
+        rel_label: str,
+    ) -> list[ValidationError]:
+        """Ensure consumer documentation never recommends unqualified rules/AGENTS.md or root hooks.json."""
+        errors: list[ValidationError] = []
+        authoring_context_re = re.compile(r"(?i)\b(?:authoring\s+mode|canonical\s+root)\b")
+        consumer_context_re = re.compile(r"(?i)\bconsumer\s+mode\b")
+        standalone_hooks_re = re.compile(r"(?<![\w-])(?:\./|/)?hooks\.json\b")
+        rules_agents_re = re.compile(r"rules/AGENTS\.md\b")
+
+        in_authoring_targets_block = False
+        for line_no, raw_line in enumerate(content.splitlines(), start=1):
+            stripped = raw_line.strip()
+            if re.search(r"(?i)^\s*[-*]\s*\*\*Authoring Mode Targets\*\*", raw_line):
+                in_authoring_targets_block = True
+                continue
+            if in_authoring_targets_block:
+                if not stripped or stripped.startswith("#") or re.match(r"^\s*[-*]\s*\*\*", raw_line):
+                    in_authoring_targets_block = False
+
+            for match in rules_agents_re.finditer(raw_line):
+                _, prefix = cls._split_clause_for_pos(raw_line, match.start())
+                if not cls._has_preceding_prohibition(prefix):
+                    errors.append(
+                        ValidationError(
+                            file_path,
+                            "RETRO_BOUNDARY_VIOLATION",
+                            f"'{rel_label}' directs consumer workspaces to unqualified 'rules/AGENTS.md'",
+                            line=line_no,
+                        )
+                    )
+                    break
+
+            masked_line = raw_line.replace(".agents/hooks.json", "").replace("schemas/hooks.json", "")
+            for match in standalone_hooks_re.finditer(masked_line):
+                if in_authoring_targets_block:
+                    continue
+                clause, prefix = cls._split_clause_for_pos(masked_line, match.start())
+                is_prohibited = cls._has_preceding_prohibition(prefix)
+                is_pure_authoring = bool(authoring_context_re.search(clause)) and not bool(
+                    consumer_context_re.search(clause)
+                )
+                if not is_prohibited and not is_pure_authoring:
+                    errors.append(
+                        ValidationError(
+                            file_path,
+                            "RETRO_BOUNDARY_VIOLATION",
+                            f"'{rel_label}' directs consumer workspaces to unqualified root 'hooks.json' instead of '.agents/hooks.json'",
+                            line=line_no,
+                        )
+                    )
+                    break
+        return errors
+
+    @staticmethod
+    def _read_text_safe(
+        file_path: Path,
+        rel_label: str,
+        errors: list[ValidationError],
+    ) -> str | None:
+        if not file_path.is_file():
+            errors.append(
+                ValidationError(
+                    file_path,
+                    "RETRO_BOUNDARY_VIOLATION",
+                    f"Missing required file '{rel_label}'",
+                )
+            )
+            return None
+        try:
+            return file_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            errors.append(
+                ValidationError(
+                    file_path,
+                    "FILE_READ_ERROR",
+                    f"Could not read '{rel_label}': {exc}",
+                )
+            )
+            return None
+
+    def validate_retro_boundary_and_three_stage_invariants(
+        self, root_dir: Path | str | None = None
+    ) -> tuple[int, list[ValidationError]]:
+        """
+        [ECO-INTEG-01] [ERR-ECO-01] [ERR-ECO-02] Validates ADR 0057 invariants:
+        1. skills/retro/SKILL.md enforces Authoring vs. Consumer Mode Detection,
+           Consumer Plugin Boundary Guard (.agents/plugins/agy-matt/**, ~/.gemini/config/plugins/agy-matt/**),
+           .agents/hooks.json consumer hook targeting, Two-Bucket proposals, and opt-in .scratch/retro-upstream-agy-matt.md.
+        2. skills/retro/SKILL.md and skills/retro/resources/retro-artifact-template.md do not direct
+           consumer workspaces to unqualified rules/AGENTS.md or root hooks.json.
+        3. skills/retro/resources/hook-proposal-template.json parses as valid JSON free of ./skills/implement/scripts/verify-build.sh.
+        4. skills/ask-matt/SKILL.md classifies retro under engineering (not main-flow) with zero Stage IV / Phase 8 references.
+        """
+        root = Path(root_dir) if root_dir is not None else REPO_ROOT
+        errors: list[ValidationError] = []
+        scanned = 4
+
+        # 1. skills/retro/SKILL.md
+        retro_skill_path = root / "skills" / "retro" / "SKILL.md"
+        retro_skill_text = self._read_text_safe(retro_skill_path, "skills/retro/SKILL.md", errors)
+        if retro_skill_text is not None:
+            required_checks: tuple[tuple[bool, str], ...] = (
+                (
+                    "Authoring vs. Consumer Mode Detection" in retro_skill_text
+                    and "Authoring Mode" in retro_skill_text
+                    and "Consumer Mode" in retro_skill_text,
+                    "skills/retro/SKILL.md must enforce Authoring vs. Consumer Mode Detection",
+                ),
+                (
+                    "Consumer Plugin Boundary Guard" in retro_skill_text
+                    and ".agents/plugins/agy-matt/**" in retro_skill_text
+                    and "~/.gemini/config/plugins/agy-matt/**" in retro_skill_text
+                    and bool(re.search(r"(?i)\b(?:strictly\s+prohibited|prohibit\w*|forbid\w*)\b", retro_skill_text)),
+                    "skills/retro/SKILL.md must enforce Consumer Plugin Boundary Guard prohibiting .agents/plugins/agy-matt/** and ~/.gemini/config/plugins/agy-matt/** mutations",
+                ),
+                (
+                    ".agents/hooks.json" in retro_skill_text,
+                    "skills/retro/SKILL.md must target .agents/hooks.json in Consumer Mode",
+                ),
+                (
+                    "Project Environment Fixes" in retro_skill_text
+                    and bool(re.search(r"Upstream\s+`?agy-matt`?\s+Friction", retro_skill_text)),
+                    "skills/retro/SKILL.md must define Two-Bucket proposals (Project Environment Fixes and Upstream agy-matt Friction)",
+                ),
+                (
+                    ".scratch/retro-upstream-agy-matt.md" in retro_skill_text
+                    and bool(re.search(r"(?i)opt-in", retro_skill_text)),
+                    "skills/retro/SKILL.md must require opt-in .scratch/retro-upstream-agy-matt.md reporting",
+                ),
+            )
+            for passed, msg in required_checks:
+                if not passed:
+                    errors.append(ValidationError(retro_skill_path, "RETRO_BOUNDARY_VIOLATION", msg))
+            errors.extend(
+                self._validate_retro_consumer_path_hygiene(
+                    retro_skill_path, retro_skill_text, "skills/retro/SKILL.md"
+                )
+            )
+
+        # 2. skills/retro/resources/retro-artifact-template.md
+        retro_tmpl_path = root / "skills" / "retro" / "resources" / "retro-artifact-template.md"
+        retro_tmpl_text = self._read_text_safe(
+            retro_tmpl_path, "skills/retro/resources/retro-artifact-template.md", errors
+        )
+        if retro_tmpl_text is not None:
+            if ".agents/hooks.json" not in retro_tmpl_text:
+                errors.append(
+                    ValidationError(
+                        retro_tmpl_path,
+                        "RETRO_BOUNDARY_VIOLATION",
+                        "skills/retro/resources/retro-artifact-template.md must target .agents/hooks.json for consumer hooks",
+                    )
+                )
+            if "Project Environment Fixes" not in retro_tmpl_text or not re.search(
+                r"Upstream\s+`?agy-matt`?\s+Friction", retro_tmpl_text
+            ):
+                errors.append(
+                    ValidationError(
+                        retro_tmpl_path,
+                        "RETRO_BOUNDARY_VIOLATION",
+                        "skills/retro/resources/retro-artifact-template.md must separate Project Environment Fixes and Upstream agy-matt Friction",
+                    )
+                )
+            errors.extend(
+                self._validate_retro_consumer_path_hygiene(
+                    retro_tmpl_path,
+                    retro_tmpl_text,
+                    "skills/retro/resources/retro-artifact-template.md",
+                )
+            )
+
+        # 3. skills/retro/resources/hook-proposal-template.json
+        hook_tmpl_path = root / "skills" / "retro" / "resources" / "hook-proposal-template.json"
+        hook_tmpl_text = self._read_text_safe(
+            hook_tmpl_path, "skills/retro/resources/hook-proposal-template.json", errors
+        )
+        if hook_tmpl_text is not None:
+            if re.search(r"(?:\./)?skills/implement/scripts/verify-build\.sh", hook_tmpl_text):
+                errors.append(
+                    ValidationError(
+                        hook_tmpl_path,
+                        "RETRO_BOUNDARY_VIOLATION",
+                        "skills/retro/resources/hook-proposal-template.json must not reference legacy ./skills/implement/scripts/verify-build.sh",
+                    )
+                )
+            try:
+                parsed_hook = json.loads(hook_tmpl_text)
+            except json.JSONDecodeError as exc:
+                errors.append(
+                    ValidationError(
+                        hook_tmpl_path,
+                        "RETRO_HOOK_TEMPLATE_INVALID_JSON",
+                        f"Malformed JSON in skills/retro/resources/hook-proposal-template.json: {exc}",
+                    )
+                )
+            else:
+                if not isinstance(parsed_hook, dict) or parsed_hook.get("target") != ".agents/hooks.json":
+                    errors.append(
+                        ValidationError(
+                            hook_tmpl_path,
+                            "RETRO_BOUNDARY_VIOLATION",
+                            "skills/retro/resources/hook-proposal-template.json must be a JSON object with '\"target\": \".agents/hooks.json\"'",
+                        )
+                    )
+
+        # 4. skills/ask-matt/SKILL.md
+        ask_matt_path = root / "skills" / "ask-matt" / "SKILL.md"
+        ask_matt_text = self._read_text_safe(ask_matt_path, "skills/ask-matt/SKILL.md", errors)
+        if ask_matt_text is not None:
+            if re.search(r"(?i)\bStage\s+IV\b|\bPhase\s+8\b", ask_matt_text):
+                errors.append(
+                    ValidationError(
+                        ask_matt_path,
+                        "RETRO_THREE_STAGE_VIOLATION",
+                        "skills/ask-matt/SKILL.md must contain zero Stage IV or Phase 8 references",
+                    )
+                )
+
+            main_sub = re.search(r'subgraph\s+S_MAIN\b(.*?)\n\s*end\b', ask_matt_text, re.DOTALL)
+            if main_sub is None or re.search(r"(?i)(?:/retro|\bretro\b|MF7)", main_sub.group(1)):
+                errors.append(
+                    ValidationError(
+                        ask_matt_path,
+                        "RETRO_THREE_STAGE_VIOLATION",
+                        "skills/ask-matt/SKILL.md Mermaid S_MAIN subgraph must exclude /retro and MF7",
+                    )
+                )
+
+            eng_sub = re.search(r'subgraph\s+S_ENG\b(.*?)\n\s*end\b', ask_matt_text, re.DOTALL)
+            if eng_sub is None or "/retro" not in eng_sub.group(1):
+                errors.append(
+                    ValidationError(
+                        ask_matt_path,
+                        "RETRO_THREE_STAGE_VIOLATION",
+                        "skills/ask-matt/SKILL.md Mermaid S_ENG subgraph must include /retro",
+                    )
+                )
+
+            main_sec = re.search(
+                r"##\s*3\.\s*The Main Flow(.*?)##\s*4\.\s*Engineering Operations",
+                ask_matt_text,
+                re.DOTALL,
+            )
+            if main_sec is None or re.search(r"(?i)(?:/retro|\bretro\b)", main_sec.group(1)):
+                errors.append(
+                    ValidationError(
+                        ask_matt_path,
+                        "RETRO_THREE_STAGE_VIOLATION",
+                        "skills/ask-matt/SKILL.md Section 3 Main Flow must exclude /retro",
+                    )
+                )
+
+            eng_sec = re.search(
+                r"##\s*4\.\s*Engineering Operations(.*?)##\s*5\.\s*Reference",
+                ask_matt_text,
+                re.DOTALL,
+            )
+            if eng_sec is None or "/retro" not in eng_sec.group(1):
+                errors.append(
+                    ValidationError(
+                        ask_matt_path,
+                        "RETRO_THREE_STAGE_VIOLATION",
+                        "skills/ask-matt/SKILL.md Section 4 Engineering Operations must document /retro",
+                    )
+                )
+
+            matrix_idx = ask_matt_text.find("## Routing Quick-Reference Matrix")
+            if matrix_idx == -1:
+                errors.append(
+                    ValidationError(
+                        ask_matt_path,
+                        "RETRO_THREE_STAGE_VIOLATION",
+                        "skills/ask-matt/SKILL.md missing Routing Quick-Reference Matrix",
+                    )
+                )
+            else:
+                matrix_section = ask_matt_text[matrix_idx:]
+                retro_rows = [
+                    line
+                    for line in matrix_section.splitlines()
+                    if line.lstrip().startswith("|") and re.search(r"(?i)(?:/retro|\bretro\b)", line)
+                ]
+                if (
+                    len(retro_rows) != 1
+                    or "`engineering`" not in retro_rows[0]
+                    or re.search(r"(?i)\bmain-flow\b", retro_rows[0])
+                ):
+                    errors.append(
+                        ValidationError(
+                            ask_matt_path,
+                            "RETRO_THREE_STAGE_VIOLATION",
+                            "skills/ask-matt/SKILL.md Routing Quick-Reference Matrix must classify /retro strictly under `engineering` (not `main-flow`)",
+                        )
+                    )
+
+        return scanned, errors
+
 
 SKIPPED_SCHEMES: tuple[str, ...] = (
     "http://",
@@ -12652,11 +12992,7 @@ DEFAULT_TASK_GRAPH_TEMPLATE: str = (
     "| :-: | :--- | :---: | :--- | :--- |\n"
     "| 5 | Two-Axis Code Review | ⬜ pending | `/code-review` | `.scratch/<slug>/code-review.md` |\n"
     "| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⬜ pending | `/security-audit` | `.scratch/<slug>/security-audit.md` |\n"
-    "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |\n\n"
-    "## Stage IV: Retrospective\n"
-    "| # | Phase | Status | Command | Deliverable |\n"
-    "| :-: | :--- | :---: | :--- | :--- |\n"
-    "| 8 | Retrospective | ⬜ pending | `/retro` | Automated Checks & Hooks |\n"
+    "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |\n"
 )
 
 
@@ -13400,6 +13736,12 @@ def run_integrity_check(
     all_errors.extend(test_iso_errors)
     if verbose or not test_iso_errors:
         reporter.report_success("test workspace isolation & mutating entrypoint safety ([TEST-ISO-02])", test_iso_scanned)
+
+    # 3zu. Retro consumer boundary guard & Three-Stage Main Flow ecosystem invariants (ADR 0057, [ECO-INTEG-01])
+    retro_scanned, retro_errors = manifest_validator.validate_retro_boundary_and_three_stage_invariants(root_dir)
+    all_errors.extend(retro_errors)
+    if verbose or not retro_errors:
+        reporter.report_success("retro consumer boundary guard & three-stage main flow invariants", retro_scanned)
 
     if check_collisions:
         collision_pairs, collision_errors = manifest_validator.check_skill_collisions(skills_dir)

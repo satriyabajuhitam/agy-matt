@@ -3822,8 +3822,7 @@ graph TD
             "| 4 | Implementation Swarm | 🟡 in-progress (0/2 resolved) | `/implement <NN>` | Verified Commits on HEAD |\n"
             "| 5 | Two-Axis Code Review | ⬜ pending | `/code-review` | `.scratch/test/code-review.md` |\n"
             "| 6 | Semantic Security Audit | ⬜ pending | `/security-audit` | `.scratch/test/security-audit.md` |\n"
-            "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |\n"
-            "| 8 | Retrospective | ⬜ pending | `/retro` | Automated Checks & Hooks |\n\n"
+            "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |\n\n"
             "## Dependency DAG\n"
             "```mermaid\n"
             "graph TD\n"
@@ -7988,8 +7987,7 @@ class TestTaskGraphSchemaAndTemplateHygiene(unittest.TestCase):
             "| 4 | Implementation Swarm | 🟡 in-progress (0/2 resolved) | `/implement <NN>` | Verified Commits |\n"
             "| 5 | Two-Axis Code Review | ⬜ pending | `/code-review` | `.scratch/feat/code-review.md` |\n"
             "| 6 | Semantic Security Audit | ⬜ pending | `/security-audit` | `.scratch/feat/security-audit.md` |\n"
-            "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR |\n"
-            "| 8 | Retrospective | ⬜ pending | `/retro` | Automated Checks |\n\n"
+            "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR |\n\n"
             "## Dependency DAG\n"
             "```mermaid\n"
             "graph TD\n"
@@ -8047,12 +8045,13 @@ class TestTaskGraphSchemaAndTemplateHygiene(unittest.TestCase):
         self.assertTrue(self.template_path.is_file(), f"Missing template file: {self.template_path}")
         content = self.template_path.read_text(encoding="utf-8")
 
-        # Modular Four-Stage Task Graph Cockpit structure
+        # Modular Three-Stage Task Graph Cockpit structure
         self.assertIn("> **Mission**:", content)
         self.assertIn("## Stage I: Inception & Architecture", content)
         self.assertIn("## Stage II: Implementation Swarm", content)
         self.assertIn("## Stage III: Verification & Delivery", content)
-        self.assertIn("## Stage IV: Retrospective", content)
+        self.assertNotIn("## Stage IV", content)
+        self.assertNotIn("| 8 | Retrospective", content)
 
         # 5-column status table
         self.assertIn("| Ticket | Title | Blockers | Status | Verified Commit |", content)
@@ -8318,7 +8317,8 @@ class TestTaskGraphSchemaAndTemplateHygiene(unittest.TestCase):
         self.assertIn("Stage I: Inception & Architecture", DEFAULT_TASK_GRAPH_TEMPLATE)
         self.assertIn("Stage II: Implementation Swarm", DEFAULT_TASK_GRAPH_TEMPLATE)
         self.assertIn("Stage III: Verification & Delivery", DEFAULT_TASK_GRAPH_TEMPLATE)
-        self.assertIn("Stage IV: Retrospective", DEFAULT_TASK_GRAPH_TEMPLATE)
+        self.assertNotIn("Stage IV", DEFAULT_TASK_GRAPH_TEMPLATE)
+        self.assertNotIn("| 8 | Retrospective", DEFAULT_TASK_GRAPH_TEMPLATE)
         self.assertIn("| Ticket | Title | Blockers | Status | Verified Commit |", DEFAULT_TASK_GRAPH_TEMPLATE)
 
         is_valid_default, default_errors = validate_task_graph_template_contract(DEFAULT_TASK_GRAPH_TEMPLATE)
@@ -9144,9 +9144,9 @@ class TestDeterministicCliScaffolding(unittest.TestCase):
         self.assertIn("Semantic Security Audit", tg_content)
         self.assertIn("| 7 | Pull Request & Sync | ⬜ pending |", tg_content)
 
-        # Stage IV: Retrospective
-        self.assertIn("## Stage IV: Retrospective", tg_content)
-        self.assertIn("| 8 | Retrospective | ⬜ pending |", tg_content)
+        # Three-Stage Main Flow: zero Stage IV / Phase 8
+        self.assertNotIn("## Stage IV", tg_content)
+        self.assertNotIn("| 8 | Retrospective", tg_content)
 
     def test_deterministic_cli_scaffolding_err_scaffold_empty_missing_dir(self):
         """
