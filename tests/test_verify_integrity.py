@@ -4765,6 +4765,162 @@ class TestModularRuntimeIntegrityDecoupling(unittest.TestCase):
             self.assertEqual(proc.returncode, 1)
             self.assertIn("agy_matt", proc.stdout + proc.stderr)
 
+    def test_cli_05_main_flow_skills_canonical_agy_matt_paths(self) -> None:
+        """[CLI-05] All 7 Main Flow skills standardize on canonical agy-matt <subcommand> with zero shell fallback chains."""
+        main_flow_skills = (
+            "to-spec",
+            "to-tickets",
+            "implement",
+            "implement-spawn",
+            "code-review",
+            "security-audit",
+            "pr",
+        )
+        expected_subcommands = {
+            "to-spec": ["agy-matt spec"],
+            "to-tickets": ["agy-matt render", "agy-matt resolve", "agy-matt report", "agy-matt spawn"],
+            "implement": ["agy-matt resolve", "agy-matt claim"],
+            "implement-spawn": ["agy-matt spawn", "agy-matt reconcile", "agy-matt claim", "agy-matt resolve"],
+            "code-review": ["agy-matt report"],
+            "security-audit": ["agy-matt resolve", "agy-matt report"],
+            "pr": ["agy-matt resolve", "agy-matt spec --reconcile"],
+        }
+        legacy_chain_re = re.compile(r'\[\s+-f\s+["\']\./scripts/[^"\']+["\']\s+\]\s+&&')
+        for skill_name in main_flow_skills:
+            skill_path = REPO_ROOT / "skills" / skill_name / "SKILL.md"
+            text = skill_path.read_text(encoding="utf-8")
+            self.assertIsNone(
+                legacy_chain_re.search(text),
+                f"{skill_path} must not contain legacy '[ -f \"./scripts/...\" ] &&' fallback chains",
+            )
+            for cmd in expected_subcommands[skill_name]:
+                self.assertIn(cmd, text, f"{skill_path} must use canonical '{cmd}'")
+
+        # implement/SKILL.md references must also have zero legacy fallback chains
+        for ref_file in (REPO_ROOT / "skills" / "implement" / "references").glob("*.md"):
+            ref_text = ref_file.read_text(encoding="utf-8")
+            self.assertIsNone(
+                legacy_chain_re.search(ref_text),
+                f"{ref_file} must not contain legacy '[ -f \"./scripts/...\" ] &&' fallback chains",
+            )
+
+        # implement/SKILL.md line count <= 250
+        impl_lines = (REPO_ROOT / "skills" / "implement" / "SKILL.md").read_text(encoding="utf-8").splitlines()
+        self.assertLessEqual(len(impl_lines), 250, f"skills/implement/SKILL.md must be <= 250 lines, got {len(impl_lines)}")
+
+        _, t32_errs = self.validator.validate_track_32_invariants(REPO_ROOT)
+        self.assertEqual(t32_errs, [], f"validate_track_32_invariants failed: {t32_errs}")
+        _, ex_errs = self.validator.validate_execution_state_invariants(REPO_ROOT)
+        self.assertEqual(ex_errs, [], f"validate_execution_state_invariants failed: {ex_errs}")
+        _, t12_errs = self.validator.validate_track_12_invariants(REPO_ROOT)
+        self.assertEqual(t12_errs, [], f"validate_track_12_invariants failed: {t12_errs}")
+
+    def test_err_cli_02_rejects_legacy_fallback_chains_and_missing_canonical_subcommands(self) -> None:
+        """[ERR-CLI-02] Coupled ManifestValidator checks fail on legacy fallback chains or missing canonical agy-matt subcommands."""
+        import shutil
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            for d in ("skills", "rules", "scripts", "docs", "schemas", "templates"):
+                shutil.copytree(REPO_ROOT / d, root / d)
+
+            # 1. code-review reintroducing [ -f "./scripts/report-phase.sh" ] &&
+            cr_path = root / "skills" / "code-review" / "SKILL.md"
+            orig_cr = cr_path.read_text(encoding="utf-8")
+            cr_path.write_text(
+                orig_cr + '\n[ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh code-review PASS || .agents/plugins/agy-matt/scripts/report-phase.sh code-review PASS\n',
+                encoding="utf-8",
+            )
+            _, errs = self.validator.validate_track_32_invariants(root)
+            self.assertTrue(any(e.category == "TRACK32_CASCADE_VIOLATION" for e in errs), f"Expected TRACK32_CASCADE_VIOLATION, got {errs}")
+            cr_path.write_text(orig_cr, encoding="utf-8")
+
+            # 2. security-audit omitting agy-matt report
+            sa_path = root / "skills" / "security-audit" / "SKILL.md"
+            orig_sa = sa_path.read_text(encoding="utf-8")
+            sa_path.write_text(orig_sa.replace("agy-matt report", "legacy-tool"), encoding="utf-8")
+            _, errs_sa = self.validator.validate_execution_state_invariants(root)
+            self.assertTrue(any(e.category == "STRICT_PR_AIRGAP_VIOLATION" for e in errs_sa), f"Expected STRICT_PR_AIRGAP_VIOLATION, got {errs_sa}")
+            sa_path.write_text(orig_sa, encoding="utf-8")
+
+            # 3. implement reintroducing [ -f "./scripts/resolve-ticket.sh" ] &&
+            imp_path = root / "skills" / "implement" / "SKILL.md"
+            orig_imp = imp_path.read_text(encoding="utf-8")
+            imp_path.write_text(
+                orig_imp + '\n[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh 01 abc || .agents/plugins/agy-matt/scripts/resolve-ticket.sh 01 abc\n',
+                encoding="utf-8",
+            )
+            _, errs_imp = self.validator.validate_execution_state_invariants(root)
+            self.assertTrue(any(e.category == "STRICT_PR_AIRGAP_VIOLATION" for e in errs_imp), f"Expected STRICT_PR_AIRGAP_VIOLATION, got {errs_imp}")
+            imp_path.write_text(orig_imp, encoding="utf-8")
+
+            # 4. to-spec omitting agy-matt spec
+            ts_path = root / "skills" / "to-spec" / "SKILL.md"
+            orig_ts = ts_path.read_text(encoding="utf-8")
+            ts_path.write_text(orig_ts.replace("agy-matt spec", "legacy-spec-check"), encoding="utf-8")
+            _, errs_ts = self.validator.validate_track_12_invariants(root)
+            self.assertTrue(any(e.category == "TRACK12_TIER3_RULES_VIOLATION" for e in errs_ts), f"Expected TRACK12_TIER3_RULES_VIOLATION, got {errs_ts}")
+            ts_path.write_text(orig_ts, encoding="utf-8")
+
+            # 5. pr omitting agy-matt spec --reconcile
+            pr_path = root / "skills" / "pr" / "SKILL.md"
+            orig_pr = pr_path.read_text(encoding="utf-8")
+            pr_path.write_text(orig_pr.replace("agy-matt spec --reconcile", "legacy-reconcile"), encoding="utf-8")
+            _, errs_pr = self.validator.validate_track_12_invariants(root)
+            self.assertTrue(any(e.category == "TRACK12_ANTI_SCENARIO_LOSS_VIOLATION" for e in errs_pr), f"Expected TRACK12_ANTI_SCENARIO_LOSS_VIOLATION, got {errs_pr}")
+            pr_path.write_text(orig_pr, encoding="utf-8")
+
+            # 6. to-tickets reintroducing [ -f "./scripts/resolve-ticket.sh" ] &&
+            tt_path = root / "skills" / "to-tickets" / "SKILL.md"
+            orig_tt = tt_path.read_text(encoding="utf-8")
+            tt_path.write_text(
+                orig_tt + '\n[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh 01 abc || true\n',
+                encoding="utf-8",
+            )
+            _, errs_tt = self.validator.validate_upstream_ticket_standards(root)
+            self.assertTrue(any(e.category == "UPSTREAM_TICKET_STANDARDS_VIOLATION" for e in errs_tt), f"Expected UPSTREAM_TICKET_STANDARDS_VIOLATION, got {errs_tt}")
+            tt_path.write_text(orig_tt, encoding="utf-8")
+
+            # 7. implement/references reintroducing [ -f "./scripts/claim-ticket.sh" ] && and implement-spawn reintroducing [ -f "./scripts/implement-spawn.sh" ] &&
+            imp_ref = root / "skills" / "implement" / "references" / "error-handling-and-recovery.md"
+            orig_ref = imp_ref.read_text(encoding="utf-8")
+            imp_ref.write_text(orig_ref + '\n[ -f "./scripts/claim-ticket.sh" ] && ./scripts/claim-ticket.sh 01 || true\n', encoding="utf-8")
+            _, errs_ref = self.validator.validate_execution_state_invariants(root)
+            self.assertTrue(any(e.category == "STRICT_PR_AIRGAP_VIOLATION" for e in errs_ref), f"Expected STRICT_PR_AIRGAP_VIOLATION, got {errs_ref}")
+            imp_ref.write_text(orig_ref, encoding="utf-8")
+
+            isp_path = root / "skills" / "implement-spawn" / "SKILL.md"
+            orig_isp = isp_path.read_text(encoding="utf-8")
+            isp_path.write_text(orig_isp + '\n[ -f "./scripts/implement-spawn.sh" ] && ./scripts/implement-spawn.sh --frontier || true\n', encoding="utf-8")
+            _, errs_isp = self.validator.validate_execution_state_invariants(root)
+            self.assertTrue(any(e.category == "STRICT_PR_AIRGAP_VIOLATION" for e in errs_isp), f"Expected STRICT_PR_AIRGAP_VIOLATION, got {errs_isp}")
+
+    def test_edge_cli_02_canonical_agy_matt_atomic_and_thin_shims_delegate(self) -> None:
+        """[EDGE-CLI-02] Canonical agy-matt invocations pass validate_atomic_command_discipline() and thin shims delegate cleanly."""
+        import subprocess
+
+        canonical_commands = (
+            "agy-matt resolve 01 abcdef1 --feature demo",
+            ".agents/plugins/agy-matt/scripts/agy-matt report code-review PASS --feature demo",
+            "agy-matt spec --validate .scratch/demo/spec.md --strict",
+            "agy-matt spec --reconcile .scratch/demo/spec.md",
+            "agy-matt claim 01 --feature demo",
+            "agy-matt render --feature demo",
+            "agy-matt reconcile --feature demo",
+            "agy-matt spawn --feature demo --frontier --auto",
+            "agy-matt status --json --feature demo",
+        )
+        for cmd in canonical_commands:
+            ok, reasons = self.validator.validate_atomic_command_discipline(cmd)
+            self.assertTrue(ok, f"Canonical command '{cmd}' failed atomic discipline: {reasons}")
+
+        # Legacy thin shims preserve delegation and identical exit codes for --help
+        for shim_name in ("report-phase.sh", "resolve-ticket.sh", "claim-ticket.sh", "implement-spawn.sh", "verify-spec.sh"):
+            shim_path = REPO_ROOT / "scripts" / shim_name
+            self.assertTrue(shim_path.is_file(), f"Missing legacy shim {shim_path}")
+            proc = subprocess.run([str(shim_path), "--help"], capture_output=True, text=True, timeout=10.0)
+            self.assertEqual(proc.returncode, 0, f"Shim {shim_name} --help failed: {proc.stderr}")
+
 
 if __name__ == "__main__":
     filtered_args = []

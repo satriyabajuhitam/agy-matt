@@ -29,9 +29,9 @@ sequenceDiagram
 
     rect rgb(240, 248, 255)
         Note over CC: 1. Pre-Flight Reconcile & Validation Gate
-        CC->>Disk: ./scripts/resolve-ticket.sh --reconcile
+        CC->>Disk: agy-matt reconcile --feature <slug>
         CC->>Disk: Verify .scratch/<slug>/issues/06-*.md (Blockers resolved?)
-        CC->>Disk: ./scripts/claim-ticket.sh 06 (Status: in-progress)
+        CC->>Disk: agy-matt claim 06 --feature <slug> (Status: in-progress)
     end
 
     rect rgb(255, 250, 240)
@@ -57,12 +57,12 @@ sequenceDiagram
 ## Operational Invariants
 
 1. **One-Way Tab Spawning (Fire-and-Forget)**: Worker tabs are launched via `agentapi new-conversation` with an ultra-lean starter prompt (`/implement .scratch/<feature-slug>/issues/<NN>-<slug>.md`). Worker tabs execute independently and terminate under Recommend-and-Stop without emitting cross-conversation IPC signals to the Command Center.
-2. **Pre-Flight Reconcile**: Before validating or launching any ticket, the engine executes `./scripts/resolve-ticket.sh --reconcile` (or `resolve_ticket.py --reconcile`) to verify completed Git commits on HEAD, update on-disk issue frontmatter to `Status: resolved`, and refresh the active DAG frontier.
+2. **Pre-Flight Reconcile**: Before validating or launching any ticket, the engine executes `agy-matt reconcile --feature <slug>` (or `.agents/plugins/agy-matt/scripts/agy-matt reconcile --feature <slug>`) to verify completed Git commits on HEAD, update on-disk issue frontmatter to `Status: resolved`, and refresh the active DAG frontier.
 3. **Blocker Validation Gate**: All upstream dependencies declared in a ticket's `Blocked by:` / `Blockers:` frontmatter must be verified on disk as `Status: resolved`. Spawning is deterministically rejected for tickets with unresolved dependencies or detected topological cycles.
-4. **Atomic Claiming Protocol**: Candidate tickets are transitioned on disk to `Status: in-progress` using `./scripts/claim-ticket.sh <ticket-id>` before tab spawning. `task-graph.md` is updated synchronously. If spawning fails, an atomic unclaim rollback resets frontmatter to `Status: ready-for-agent`.
+4. **Atomic Claiming Protocol**: Candidate tickets are transitioned on disk to `Status: in-progress` using `agy-matt claim <ticket-id> --feature <slug>` before tab spawning. `task-graph.md` is updated synchronously. If spawning fails, an atomic unclaim rollback resets frontmatter to `Status: ready-for-agent`.
 5. **Seam Collision Guard**: When spawning multi-ticket batches, the engine inspects candidate tickets' `**Seam:**` metadata. If two or more tickets declare overlapping file paths, simultaneous dispatch is rejected (`🛑 [ERR-SEAM-COLLISION]`), automatically falling back to sequential execution of the primary ticket to prevent workspace git lock contention.
 6. **Safe Shared-Tree Concurrency Default**: On a single shared working tree without worktree isolation, safe concurrency defaults to `concurrency=1` (serial execution). Dispatching `> 1` concurrent worker tabs on a shared working tree requires explicit `--allow-shared-tree` opt-in (hard advisory ceiling: 5 parallel tabs), emitting a Concurrency Advisory alerting the operator to git lock and file contention risks.
-7. **Reactive Auto-Chaining & Multi-Wave Watch**: Signal tokens (`.pending_signal_<ticket-id>.json`) are written by `resolve-ticket.sh` upon verified Git commit creation and dispatched mechanically by the `adaptive-gate.sh` Stop Hook only after certified exit code 0 (`decision: "allow"`), waking the Command Center to advance the unblocked DAG frontier. `--frontier --auto` / `--native-watch` executes true in-process multi-wave auto-chaining with `[PROGRESS]` inactivity observability (`stall_timeout=600s`) unless `--single-wave` is passed.
+7. **Reactive Auto-Chaining & Multi-Wave Watch**: Signal tokens (`.pending_signal_<ticket-id>.json`) are written by `agy-matt resolve` upon verified Git commit creation and dispatched mechanically by the `adaptive-gate.sh` Stop Hook only after certified exit code 0 (`decision: "allow"`), waking the Command Center to advance the unblocked DAG frontier. `--frontier --auto` / `--native-watch` executes true in-process multi-wave auto-chaining with `[PROGRESS]` inactivity observability (`stall_timeout=600s`) unless `--single-wave` is passed.
 8. **Dual-Engine Multi-Ticket Orchestration & Lazy Verifier Activation ([DUAL-ENG-01], [DUAL-ENG-02], [EDGE-DUAL-ENG-01], [SWARM-COMP-01], [ERR-SWARM-COMP-01], [EDGE-SWARM-COMP-01])**:
    - **Frontier Size 1**: Routes directly to `/implement` (1-turn `invoke_subagent` micro-swarm).
    - **Native `/swarm` (`workspace: "share"`) — Primary Engine for Parallel Waves (`>= 2` orthogonal tickets)**: Spawns parallel `@author` workers in isolated Git worktrees (`workspace: "share"`) with explicit `Owns` (`**Seam:**`) and `Must Not Touch` boundaries, live Swarm UI observability, dynamic model switching, and sibling fault isolation. Enforces **Lazy Verifier Activation**: `@verifier` is NOT added via `swarm{action: "add"}` on Turn 1 alongside `@author` (preventing premature wakeups wasting ~16,000 input tokens), scaling 1 `@verifier` per 2–4 `@author` workers.
@@ -102,8 +102,8 @@ When an unblocked DAG frontier contains multiple orthogonal tickets, the operato
 ## Antigravity Command Center Native Watch Protocol
 
 When `/implement-spawn` is invoked with `--auto`, `--watch`, `--watcher`, or `--native-watch` inside an Antigravity Command Center session (`ANTIGRAVITY_AGENT=1`):
-1. Execute `./scripts/implement-spawn.sh ...` with `BypassSandbox: true` and `WaitMsBeforeAsync: 5000` (so Antigravity automatically transitions the in-process `watch_for_signals()` loop into a native background task after flushing the spawned `conversation://...` links).
-2. Prefer `./scripts/implement-spawn.sh --frontier --native-watch` (or pass `--auto` / `--watcher` directly — the engine auto-routes to `_run_native_watch_after_spawn()` inside Antigravity instead of forking an unmonitored OS daemon).
+1. Execute `agy-matt spawn ... --feature <slug>` (or `.agents/plugins/agy-matt/scripts/agy-matt spawn ... --feature <slug>`) with `BypassSandbox: true` and `WaitMsBeforeAsync: 5000` (so Antigravity automatically transitions the in-process `watch_for_signals()` loop into a native background task after flushing the spawned `conversation://...` links).
+2. Prefer `agy-matt spawn --feature <slug> --frontier --native-watch` (or pass `--auto` / `--watcher` directly — the engine auto-routes to `_run_native_watch_after_spawn()` inside Antigravity instead of forking an unmonitored OS daemon).
 3. Once `run_command` moves to the background, immediately output the spawned worker tab link(s) to the operator and **end your turn** (call no more tools, no polling). Antigravity will reactively wake this Command Center tab when the watcher exits on ticket completion or stall.
 
 ---
@@ -113,22 +113,23 @@ When `/implement-spawn` is invoked with `--auto`, `--watch`, `--watcher`, or `--
 ### Primary Entrypoint
 
 ```bash
-./scripts/implement-spawn.sh [TICKETS...] [OPTIONS]
+agy-matt spawn [TICKETS...] [OPTIONS]
 ```
+*(In consumer workspaces without `~/.local/bin/agy-matt` on `PATH`, invoke `.agents/plugins/agy-matt/scripts/agy-matt spawn [TICKETS...] [OPTIONS]` directly.)*
 
 ### Usage Modes
 
 | Invocation Pattern | Purpose |
 | :--- | :--- |
-| `./scripts/implement-spawn.sh 06` | Explicit numeric mode: validates blockers, claims ticket 06, and spawns tab. |
-| `./scripts/implement-spawn.sh 06 10` | Multi-ticket mode: spawns multiple tabs with Seam Collision Guard and Concurrency Advisory. |
-| `./scripts/implement-spawn.sh "kerjakan tiket #06"` | Conversational / Quote Mode: regex-extracts ticket target from transcript context. |
-| `./scripts/implement-spawn.sh --frontier` | Frontier Mode: discovers all unblocked DAG frontier tickets and queues for spawn. |
-| `./scripts/implement-spawn.sh --unclaim 06` | Unclaim / Reset Mode: resets ticket 06 frontmatter to `ready-for-agent` and updates task graph. |
-| `./scripts/implement-spawn.sh --auto` | Auto-Chaining Mode: spawns frontier tickets; inside Antigravity (`ANTIGRAVITY_AGENT=1`) enters in-process native watch automatically (`WaitMsBeforeAsync: 5000`), and in standalone CLI terminals forks a detached OS watcher (`[AUTO-SPAWN-BG-01]`). |
-| `./scripts/implement-spawn.sh --frontier --native-watch` | Antigravity Native Auto-Watch: spawns frontier tabs, flushes worker URLs immediately, and enters the in-process multi-wave watch loop (`stall_timeout=600s`, `[PROGRESS]` heartbeats). Invoke with `WaitMsBeforeAsync: 5000` so Antigravity auto-backgrounds it and wakes CC upon ticket completion. |
-| `./scripts/implement-spawn.sh --watch` (or `--watcher`) | Filesystem Watcher: standalone watcher when called alone; when combined with `--frontier` or ticket IDs, spawns first and then enters in-process watch. |
-| `./scripts/implement-spawn.sh --signal "DONE:10 commit=04fc660" --auto` | Reactive Signal Mode: processes inbound completion signal, marks ticket resolved, and auto-spawns next frontier ticket. |
+| `agy-matt spawn 06 --feature <slug>` | Explicit numeric mode: validates blockers, claims ticket 06, and spawns tab. |
+| `agy-matt spawn 06 10 --feature <slug>` | Multi-ticket mode: spawns multiple tabs with Seam Collision Guard and Concurrency Advisory. |
+| `agy-matt spawn "kerjakan tiket #06" --feature <slug>` | Conversational / Quote Mode: regex-extracts ticket target from transcript context. |
+| `agy-matt spawn --frontier --feature <slug>` | Frontier Mode: discovers all unblocked DAG frontier tickets and queues for spawn. |
+| `agy-matt spawn --unclaim 06 --feature <slug>` | Unclaim / Reset Mode: resets ticket 06 frontmatter to `ready-for-agent` and updates task graph. |
+| `agy-matt spawn --auto --feature <slug>` | Auto-Chaining Mode: spawns frontier tickets; inside Antigravity (`ANTIGRAVITY_AGENT=1`) enters in-process native watch automatically (`WaitMsBeforeAsync: 5000`), and in standalone CLI terminals forks a detached OS watcher (`[AUTO-SPAWN-BG-01]`). |
+| `agy-matt spawn --frontier --native-watch --feature <slug>` | Antigravity Native Auto-Watch: spawns frontier tabs, flushes worker URLs immediately, and enters the in-process multi-wave watch loop (`stall_timeout=600s`, `[PROGRESS]` heartbeats). Invoke with `WaitMsBeforeAsync: 5000` so Antigravity auto-backgrounds it and wakes CC upon ticket completion. |
+| `agy-matt spawn --watch --feature <slug>` (or `--watcher`) | Filesystem Watcher: standalone watcher when called alone; when combined with `--frontier` or ticket IDs, spawns first and then enters in-process watch. |
+| `agy-matt spawn --signal "DONE:10 commit=04fc660" --auto --feature <slug>` | Reactive Signal Mode: processes inbound completion signal, marks ticket resolved, and auto-spawns next frontier ticket. |
 
 ### CLI Options Reference
 
@@ -156,7 +157,7 @@ When `/implement-spawn` is invoked with `--auto`, `--watch`, `--watcher`, or `--
 ### 1. `agentapi` CLI Failure or Missing Binary (`[ERR-SPAWN-01]`)
 - **Symptom**: `agentapi` is not installed on PATH or daemon socket returns non-zero exit code.
 - **Engine Recovery**:
-  1. Atomically rolls back claimed ticket frontmatter via `./scripts/claim-ticket.sh <NN> --unclaim`.
+  1. Atomically rolls back claimed ticket frontmatter via `agy-matt claim <NN> --unclaim --feature <slug>`.
   2. Emits an actionable manual fallback block enclosed in 4 backticks:
      ````markdown
      ```bash

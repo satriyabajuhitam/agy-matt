@@ -27,7 +27,8 @@ class TestSWARMSpecOrchestration(unittest.TestCase):
 
         self.orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
         self.assertTrue(self.orch_path.is_file(), "rules/subagent-orchestration.md must exist")
-        self.orch_content = self.orch_path.read_text(encoding="utf-8")
+        from scripts.internal.verify_integrity import ManifestValidator
+        self.orch_content = ManifestValidator().read_rule_content(self.orch_path)
 
         self.op_path = REPO_ROOT / "rules" / "operational-invariants.md"
         self.assertTrue(self.op_path.is_file(), "rules/operational-invariants.md must exist")
@@ -146,7 +147,7 @@ class TestSWARMSpecOrchestration(unittest.TestCase):
             uncommitted = tmp / "dirty.txt"
             uncommitted.write_text("dirty\n", encoding="utf-8")
             res_dirty = subprocess.run(
-                ["bash", "-c", gate_script, "--", "sample-feature-2"],
+                ["bash", "-c", gate_script, "--", "sample-feature"],
                 cwd=tmp,
                 capture_output=True,
                 text=True,
@@ -859,8 +860,8 @@ class TestGATEDoubleVerificationAndCockpitSync(unittest.TestCase):
         )
         self.assertRegex(
             content,
-            r"\./scripts/verify-spec\.sh\s+--validate\s+(\.scratch/<feature-slug>/spec\.md|<path[_-]to[_-]spec>)\s+--strict",
-            "skills/to-spec/SKILL.md must execute ./scripts/verify-spec.sh --validate <path> --strict",
+            r"(?:\./scripts/verify-spec\.sh|(?:\.agents/plugins/agy-matt/scripts/)?agy-matt\s+spec)\s+--validate\s+(\.scratch/<feature-slug>/spec\.md|<path[_-]to[_-]spec>)\s+--strict",
+            "skills/to-spec/SKILL.md must execute agy-matt spec --validate <path> --strict",
         )
         self.assertRegex(
             content,
@@ -869,8 +870,8 @@ class TestGATEDoubleVerificationAndCockpitSync(unittest.TestCase):
         )
         self.assertRegex(
             content,
-            r"(?i)Layer 1 Phase 2\s*\((?:Living\s*/\s*Delta Spec|Living Spec|Delta Spec)\)",
-            "skills/to-spec/SKILL.md must reference updating Layer 1 Phase 2 (Living / Delta Spec)",
+            r"(?i)(?:Stage I|Layer 1) Phase 2\s*\((?:Living\s*/\s*Delta Spec|Living Spec|Delta Spec)\)",
+            "skills/to-spec/SKILL.md must reference updating Stage I Phase 2 (Living / Delta Spec)",
         )
         self.assertRegex(
             content,
@@ -1415,7 +1416,8 @@ class TestEVALSpecSwarmIntegrity(unittest.TestCase):
 
         self.orch_path = REPO_ROOT / "rules" / "subagent-orchestration.md"
         self.assertTrue(self.orch_path.is_file(), "rules/subagent-orchestration.md must exist")
-        self.orch_content = self.orch_path.read_text(encoding="utf-8")
+        from scripts.internal.verify_integrity import ManifestValidator
+        self.orch_content = ManifestValidator().read_rule_content(self.orch_path)
 
     def test_eval_01_manifest_and_integrity_validator_enforcement(self):
         """[EVAL-01] ManifestValidator verifies to-spec SKILL.md and rules/subagent-orchestration.md invariants."""
@@ -1473,7 +1475,14 @@ class TestEVALSpecSwarmIntegrity(unittest.TestCase):
             rules_dir = tmp / "rules"
             rules_dir.mkdir(parents=True)
             orch_file = rules_dir / "subagent-orchestration.md"
-            orch_file.write_text(self.orch_content, encoding="utf-8")
+            orch_file.write_text(
+                (REPO_ROOT / "rules" / "subagent-orchestration.md").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            orch_sub_src = REPO_ROOT / "rules" / "orchestration"
+            if orch_sub_src.is_dir():
+                import shutil
+                shutil.copytree(orch_sub_src, rules_dir / "orchestration")
 
             agents_file = rules_dir / "AGENTS.md"
             agents_file.write_text((REPO_ROOT / "rules" / "AGENTS.md").read_text(encoding="utf-8"), encoding="utf-8")
@@ -1905,6 +1914,374 @@ class TestEVALSpecSwarmIntegrity(unittest.TestCase):
         self.assertIn("def test_branch_exists_idempotent_checkout", test_file_content)
         self.assertIn("def test_branch_creation_on_clean_working_tree", test_file_content)
         self.assertIn("def test_swarm_on_feature_branch", test_file_content)
+
+
+class TestBranchFirstInceptionCommit(unittest.TestCase):
+    """[BRANCH-FIRST-01] [ERR-BRANCH-FIRST-01] [EDGE-BRANCH-FIRST-01] Branch-First /to-spec Step 1 tests."""
+
+    def setUp(self) -> None:
+        self.to_spec_path = REPO_ROOT / "skills" / "to-spec" / "SKILL.md"
+        self.to_spec_content = self.to_spec_path.read_text(encoding="utf-8")
+        match = re.search(
+            r"```bash\s*\n(# Pre-Flight Feature Branch Gate.*?)\n```",
+            self.to_spec_content,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(match, "skills/to-spec/SKILL.md must define Pre-Flight Feature Branch Gate bash block")
+        assert match is not None
+        self.gate_script = match.group(1)
+
+    def _init_repo(self, tmp: Path) -> str:
+        subprocess.run(["git", "init"], cwd=tmp, check=True, capture_output=True)
+        subprocess.run(["git", "checkout", "-B", "main"], cwd=tmp, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=tmp, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp, check=True, capture_output=True)
+        (tmp / "README.md").write_text("base\n", encoding="utf-8")
+        subprocess.run(["git", "add", "README.md"], cwd=tmp, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=tmp, check=True, capture_output=True)
+        return subprocess.run(
+            ["git", "rev-parse", "main"], cwd=tmp, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    def test_branch_first_01_switches_before_committing_context_and_custom_domain_docs(self) -> None:
+        """[BRANCH-FIRST-01] Checks out feat/<slug> BEFORE committing GLOSSARY.md, GLOSSARY-MAP.md, CONTEXT.md, docs/adr/*, and custom docs/agents/domain.md paths; leaves main untouched."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "docs" / "agents").mkdir(parents=True)
+            (tmp / "docs" / "agents" / "domain.md").write_text(
+                "# Domain Docs\n\n- Custom domain model: `docs/domain-model.md`\n",
+                encoding="utf-8",
+            )
+            base_sha = self._init_repo(tmp)
+            subprocess.run(["git", "add", "docs/agents/domain.md"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "add domain config"], cwd=tmp, check=True, capture_output=True)
+            main_sha_before = subprocess.run(
+                ["git", "rev-parse", "main"], cwd=tmp, check=True, capture_output=True, text=True
+            ).stdout.strip()
+            self.assertNotEqual(main_sha_before, base_sha)
+
+            # Create uncommitted inception domain documents on main
+            (tmp / "GLOSSARY.md").write_text("# Glossary\n", encoding="utf-8")
+            (tmp / "GLOSSARY-MAP.md").write_text("# Map\n", encoding="utf-8")
+            (tmp / "CONTEXT.md").write_text("# Context\n", encoding="utf-8")
+            (tmp / "docs" / "adr").mkdir(parents=True, exist_ok=True)
+            (tmp / "docs" / "adr" / "0057-new.md").write_text("# ADR 0057\n", encoding="utf-8")
+            (tmp / "docs" / "domain-model.md").write_text("# Domain Model\n", encoding="utf-8")
+
+            res = subprocess.run(
+                ["bash", "-c", self.gate_script, "--", "my-feature"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"Expected exit 0, got {res.returncode}:\nSTDOUT:{res.stdout}\nSTDERR:{res.stderr}")
+
+            active_branch = subprocess.run(
+                ["git", "branch", "--show-current"], cwd=tmp, check=True, capture_output=True, text=True
+            ).stdout.strip()
+            self.assertEqual(active_branch, "feat/my-feature")
+
+            main_sha_after = subprocess.run(
+                ["git", "rev-parse", "main"], cwd=tmp, check=True, capture_output=True, text=True
+            ).stdout.strip()
+            self.assertEqual(main_sha_after, main_sha_before, "main branch MUST NOT receive any inception commit")
+
+            feat_sha = subprocess.run(
+                ["git", "rev-parse", "feat/my-feature"], cwd=tmp, check=True, capture_output=True, text=True
+            ).stdout.strip()
+            self.assertNotEqual(feat_sha, main_sha_before)
+
+            committed_files = subprocess.run(
+                ["git", "diff-tree", "--no-commit-id", "--name-only", "-r", "feat/my-feature"],
+                cwd=tmp,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.splitlines()
+            for expected in (
+                "GLOSSARY.md",
+                "GLOSSARY-MAP.md",
+                "CONTEXT.md",
+                "docs/adr/0057-new.md",
+                "docs/domain-model.md",
+            ):
+                self.assertIn(expected, committed_files, f"Expected {expected} committed on feat/my-feature")
+
+            porcelain = subprocess.run(
+                ["git", "status", "--porcelain"], cwd=tmp, check=True, capture_output=True, text=True
+            ).stdout.strip()
+            self.assertEqual(porcelain, "", f"Working tree should be clean after inception commit, got: {porcelain}")
+
+    def test_err_branch_first_01_rejects_mixed_dirty_code_slug_nested_and_lock_without_touching_main(self) -> None:
+        """[ERR-BRANCH-FIRST-01] Rejects (a) mixed dirty tree (CONTEXT.md + src/app.ts), (b) dirty src/app.py, (c) invalid slug, (d) unrelated branch, (e) .git/index.lock / read-only .git without touching main."""
+        # (a) Mixed dirty working tree: uncommitted CONTEXT.md + src/app.ts
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            main_sha = self._init_repo(tmp)
+            (tmp / "CONTEXT.md").write_text("# Context\n", encoding="utf-8")
+            (tmp / "src").mkdir()
+            (tmp / "src" / "app.ts").write_text("export const x = 1;\n", encoding="utf-8")
+
+            res = subprocess.run(
+                ["bash", "-c", self.gate_script, "--", "my-feature"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("[ERR-BRANCH-DIRTY]", res.stdout + res.stderr)
+            self.assertEqual(
+                subprocess.run(["git", "branch", "--show-current"], cwd=tmp, check=True, capture_output=True, text=True).stdout.strip(),
+                "main",
+            )
+            self.assertEqual(
+                subprocess.run(["git", "rev-parse", "main"], cwd=tmp, check=True, capture_output=True, text=True).stdout.strip(),
+                main_sha,
+            )
+            branches = subprocess.run(["git", "branch"], cwd=tmp, check=True, capture_output=True, text=True).stdout
+            self.assertNotIn("feat/my-feature", branches)
+
+        # (b) Dirty src/app.py alone
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            main_sha = self._init_repo(tmp)
+            (tmp / "src").mkdir()
+            (tmp / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+
+            res = subprocess.run(
+                ["bash", "-c", self.gate_script, "--", "my-feature"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("[ERR-BRANCH-DIRTY]", res.stdout + res.stderr)
+            self.assertEqual(
+                subprocess.run(["git", "rev-parse", "main"], cwd=tmp, check=True, capture_output=True, text=True).stdout.strip(),
+                main_sha,
+            )
+
+        # (c) Invalid slug Bad_Slug!
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            main_sha = self._init_repo(tmp)
+            (tmp / "CONTEXT.md").write_text("# Context\n", encoding="utf-8")
+
+            res = subprocess.run(
+                ["bash", "-c", self.gate_script, "--", "Bad_Slug!"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("[ERR-BRANCH-SLUG]", res.stdout + res.stderr)
+            self.assertEqual(
+                subprocess.run(["git", "rev-parse", "main"], cwd=tmp, check=True, capture_output=True, text=True).stdout.strip(),
+                main_sha,
+            )
+
+        # (d) Unrelated active branch feat/other
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            main_sha = self._init_repo(tmp)
+            subprocess.run(["git", "checkout", "-b", "feat/other"], cwd=tmp, check=True, capture_output=True)
+            (tmp / "CONTEXT.md").write_text("# Context\n", encoding="utf-8")
+
+            res = subprocess.run(
+                ["bash", "-c", self.gate_script, "--", "my-feature"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("[ERR-BRANCH-NESTED]", res.stdout + res.stderr)
+            self.assertEqual(
+                subprocess.run(["git", "branch", "--show-current"], cwd=tmp, check=True, capture_output=True, text=True).stdout.strip(),
+                "feat/other",
+            )
+            self.assertEqual(
+                subprocess.run(["git", "rev-parse", "main"], cwd=tmp, check=True, capture_output=True, text=True).stdout.strip(),
+                main_sha,
+            )
+
+        # (e) .git/index.lock, .git/HEAD.lock, and read-only .git with dirty CONTEXT.md
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            main_sha = self._init_repo(tmp)
+            (tmp / "CONTEXT.md").write_text("# Context\n", encoding="utf-8")
+            (tmp / ".git" / "index.lock").write_text("lock\n", encoding="utf-8")
+
+            res = subprocess.run(
+                ["bash", "-c", self.gate_script, "--", "my-feature"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("[ERR-BRANCH-LOCK]", res.stdout + res.stderr)
+            self.assertEqual(
+                subprocess.run(["git", "branch", "--show-current"], cwd=tmp, check=True, capture_output=True, text=True).stdout.strip(),
+                "main",
+            )
+            self.assertEqual(
+                subprocess.run(["git", "rev-parse", "main"], cwd=tmp, check=True, capture_output=True, text=True).stdout.strip(),
+                main_sha,
+            )
+
+            # Also check .git/HEAD.lock
+            (tmp / ".git" / "index.lock").unlink()
+            (tmp / ".git" / "HEAD.lock").write_text("lock\n", encoding="utf-8")
+            res_head = subprocess.run(
+                ["bash", "-c", self.gate_script, "--", "my-feature"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_head.returncode, 1)
+            self.assertIn("[ERR-BRANCH-LOCK]", res_head.stdout + res_head.stderr)
+            (tmp / ".git" / "HEAD.lock").unlink()
+
+            # Also check read-only .git directory causing git checkout -b IO failure
+            import os
+            refs_heads = tmp / ".git" / "refs" / "heads"
+            os.chmod(refs_heads, 0o555)
+            os.chmod(tmp / ".git", 0o555)
+            try:
+                res_ro = subprocess.run(
+                    ["bash", "-c", self.gate_script, "--", "my-feature"],
+                    cwd=tmp,
+                    capture_output=True,
+                    text=True,
+                )
+            finally:
+                os.chmod(tmp / ".git", 0o755)
+                os.chmod(refs_heads, 0o755)
+            self.assertEqual(res_ro.returncode, 1)
+            self.assertIn("[ERR-BRANCH-LOCK]", res_ro.stdout + res_ro.stderr)
+            self.assertEqual(
+                subprocess.run(["git", "branch", "--show-current"], cwd=tmp, check=True, capture_output=True, text=True).stdout.strip(),
+                "main",
+            )
+            self.assertEqual(
+                subprocess.run(["git", "rev-parse", "main"], cwd=tmp, check=True, capture_output=True, text=True).stdout.strip(),
+                main_sha,
+            )
+
+    def test_branch_first_handles_staged_rename_deletion_and_readonly_on_feature_branch(self) -> None:
+        """[BRANCH-FIRST-01] [ERR-BRANCH-FIRST-01] Handles staged rename (git mv) / deletion of inception docs and read-only .git when already on feat/<slug>."""
+        import os
+
+        # 1. Staged rename + staged deletion of inception docs on main -> committed strictly on feat/<slug>
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "docs" / "agents").mkdir(parents=True)
+            (tmp / "docs" / "agents" / "domain.md").write_text("- Custom: `./docs/domain-model.md`\n", encoding="utf-8")
+            (tmp / "GLOSSARY.md").write_text("# Glossary\n", encoding="utf-8")
+            (tmp / "CONTEXT.md").write_text("# Context\n", encoding="utf-8")
+            self._init_repo(tmp)
+            subprocess.run(["git", "add", "docs/agents/domain.md", "GLOSSARY.md", "CONTEXT.md"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "add inception baselines"], cwd=tmp, check=True, capture_output=True)
+            main_sha_before = subprocess.run(["git", "rev-parse", "main"], cwd=tmp, check=True, capture_output=True, text=True).stdout.strip()
+
+            subprocess.run(["git", "mv", "GLOSSARY.md", "GLOSSARY-MAP.md"], cwd=tmp, check=True, capture_output=True)
+            subprocess.run(["git", "rm", "CONTEXT.md"], cwd=tmp, check=True, capture_output=True)
+            (tmp / "docs" / "domain-model.md").write_text("# Domain Model\n", encoding="utf-8")
+
+            res = subprocess.run(["bash", "-c", self.gate_script, "--", "rename-feature"], cwd=tmp, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, f"Expected exit 0, got {res.returncode}:\nSTDOUT:{res.stdout}\nSTDERR:{res.stderr}")
+            self.assertEqual(subprocess.run(["git", "branch", "--show-current"], cwd=tmp, check=True, capture_output=True, text=True).stdout.strip(), "feat/rename-feature")
+            self.assertEqual(subprocess.run(["git", "rev-parse", "main"], cwd=tmp, check=True, capture_output=True, text=True).stdout.strip(), main_sha_before)
+            self.assertEqual(subprocess.run(["git", "status", "--porcelain"], cwd=tmp, check=True, capture_output=True, text=True).stdout.strip(), "")
+
+        # 2. Already on feat/<slug> with read-only .git emits [ERR-BRANCH-LOCK]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            self._init_repo(tmp)
+            subprocess.run(["git", "checkout", "-b", "feat/ro-feature"], cwd=tmp, check=True, capture_output=True)
+            (tmp / "CONTEXT.md").write_text("# Context\n", encoding="utf-8")
+            os.chmod(tmp / ".git", 0o555)
+            try:
+                res = subprocess.run(["bash", "-c", self.gate_script, "--", "ro-feature"], cwd=tmp, capture_output=True, text=True)
+            finally:
+                os.chmod(tmp / ".git", 0o755)
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("[ERR-BRANCH-LOCK]", res.stdout + res.stderr)
+
+    def test_edge_branch_first_01_idempotent_checkout_commits_on_existing_feature_branch(self) -> None:
+        """[EDGE-BRANCH-FIRST-01] Idempotent checkout onto existing feat/existing-track commits GLOSSARY.md, CONTEXT.md, docs/adr/0058-decision.md strictly on feature branch."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            main_sha = self._init_repo(tmp)
+            subprocess.run(["git", "branch", "feat/existing-track"], cwd=tmp, check=True, capture_output=True)
+
+            (tmp / "GLOSSARY.md").write_text("# Glossary\n", encoding="utf-8")
+            (tmp / "CONTEXT.md").write_text("# Context\n", encoding="utf-8")
+            (tmp / "docs" / "adr").mkdir(parents=True, exist_ok=True)
+            (tmp / "docs" / "adr" / "0058-decision.md").write_text("# ADR 0058\n", encoding="utf-8")
+
+            res = subprocess.run(
+                ["bash", "-c", self.gate_script, "--", "existing-track"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"Expected exit 0, got {res.returncode}:\nSTDOUT:{res.stdout}\nSTDERR:{res.stderr}")
+            self.assertIn("[EDGE-BRANCH-EXISTS]", res.stdout + res.stderr)
+
+            active_branch = subprocess.run(
+                ["git", "branch", "--show-current"], cwd=tmp, check=True, capture_output=True, text=True
+            ).stdout.strip()
+            self.assertEqual(active_branch, "feat/existing-track")
+
+            main_sha_after = subprocess.run(
+                ["git", "rev-parse", "main"], cwd=tmp, check=True, capture_output=True, text=True
+            ).stdout.strip()
+            self.assertEqual(main_sha_after, main_sha)
+
+            committed_files = subprocess.run(
+                ["git", "diff-tree", "--no-commit-id", "--name-only", "-r", "feat/existing-track"],
+                cwd=tmp,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.splitlines()
+            for expected in ("GLOSSARY.md", "CONTEXT.md", "docs/adr/0058-decision.md"):
+                self.assertIn(expected, committed_files)
+
+    def test_validate_spec_swarm_invariants_enforces_branch_first_and_whitelists(self) -> None:
+        """ManifestValidator.validate_spec_swarm_invariants rejects commit-before-checkout ordering and missing CONTEXT.md/GLOSSARY-MAP.md/domain.md whitelist support."""
+        import shutil
+        from scripts.internal.verify_integrity import ManifestValidator
+
+        validator = ManifestValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "skills" / "to-spec").mkdir(parents=True)
+            (tmp / "rules").mkdir(parents=True)
+            (tmp / "skills" / "to-spec" / "SKILL.md").write_text(self.to_spec_content, encoding="utf-8")
+            for rname in ("subagent-orchestration.md", "AGENTS.md", "operational-invariants.md"):
+                (tmp / "rules" / rname).write_text((REPO_ROOT / "rules" / rname).read_text(encoding="utf-8"), encoding="utf-8")
+            shutil.copytree(REPO_ROOT / "rules" / "orchestration", tmp / "rules" / "orchestration")
+
+            _, base_errs = validator.validate_spec_swarm_invariants(tmp)
+            self.assertEqual(base_errs, [], f"Baseline must pass: {base_errs}")
+
+            # 1. Missing CONTEXT.md in whitelist
+            (tmp / "skills" / "to-spec" / "SKILL.md").write_text(
+                self.to_spec_content.replace("CONTEXT.md", "OTHER.md"), encoding="utf-8"
+            )
+            _, errs_ctx = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(any(e.category == "SPEC_SWARM_VIOLATION" and "CONTEXT.md" in e.message for e in errs_ctx))
+
+            # 2. Commit before checkout ordering regression
+            inverted = self.to_spec_content.replace(
+                "# Pre-Flight Feature Branch Gate",
+                "# Pre-Flight Feature Branch Gate\ngit commit -m 'premature'\n",
+                1,
+            )
+            (tmp / "skills" / "to-spec" / "SKILL.md").write_text(inverted, encoding="utf-8")
+            _, errs_order = validator.validate_spec_swarm_invariants(tmp)
+            self.assertTrue(any(e.category == "SPEC_SWARM_VIOLATION" and "Branch-First" in e.message for e in errs_order))
 
 if __name__ == "__main__":
     unittest.main()

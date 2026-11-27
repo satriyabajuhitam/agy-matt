@@ -83,9 +83,9 @@ Every ticket produced by `/to-tickets` must declare unambiguous, binding executi
    - **Absolute Ban on Free-Text Markdown Drafting of `task-graph.md` ([DISK-01])**:
      The LLM agent is strictly barred from free-text markdown drafting or manual synthesized editing of `task-graph.md`.
    - **Mandatory CLI Scaffolding Invocation ([DISK-01])**:
-     Immediately upon writing deconstructed ticket files to `.scratch/<feature-slug>/issues/`, the agent MUST invoke:
+     Immediately upon writing deconstructed ticket files to `.scratch/<feature-slug>/issues/`, the agent MUST invoke `agy-matt render` (or `.agents/plugins/agy-matt/scripts/agy-matt render` in consumer workspaces without `PATH` symlink):
      ```bash
-     python3 scripts/internal/resolve_ticket.py --render-dashboard .scratch/<feature-slug>
+     agy-matt render --feature <feature-slug>
      ```
      The scaffolding engine scans ticket frontmatter from disk, validates topological acyclicity, and writes the canonical Modular Four-Stage Task Graph Cockpit directly and exclusively to `.scratch/<feature-slug>/task-graph.md` on the workspace filesystem:
      - **Stage I: Inception & Architecture (Command Center)**: Phases 1-3 (`/grill-with-docs`, `/to-spec`, `/to-tickets`) with commands, deliverables, and completion statuses.
@@ -201,7 +201,7 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
       - Whenever the user or worker indicates ticket completion, or when an operator returns to the Command Center session tab after executing a ticket in a worker session and provides input (or sends an update message/prompt), the Command Center agent MUST immediately autonomously re-scan `.scratch/<feature-slug>/task-graph.md` and `.scratch/<feature-slug>/issues/` on disk via `rescan_and_refresh_dashboard` ([REFRESH-01]).
       - The agent updates `.scratch/<feature-slug>/task-graph.md` directly on the workspace filesystem in-place with zero Brain UI Artifact mirroring ([REFRESH-01], [BAN-01]).
       - The refreshed on-disk task graph immediately reflects newly resolved tickets, updated active stage progress, and recalculated unblocked frontier tickets ([REFRESH-01]).
-    - **In-Place Task Dashboard Update ([REACT-01])**: Updates the Task Dashboard file (`task-graph.md`) in place via `rescan_and_refresh_dashboard` (or `python3 scripts/internal/resolve_ticket.py --render-dashboard .scratch/<feature-slug>`):
+    - **In-Place Task Dashboard Update ([REACT-01])**: Updates the Task Dashboard file (`task-graph.md`) in place via `rescan_and_refresh_dashboard` (or `agy-matt render --feature <feature-slug>` / `.agents/plugins/agy-matt/scripts/agy-matt render --feature <feature-slug>`):
       - Marks the completed ticket as `✅ resolved` with its verified commit SHA in the status progress table.
       - Updates the active frontier list and active stage indicators.
       - Recalculates the active unblocked frontier tickets based on resolved blockers.
@@ -228,7 +228,7 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
 
   - **Phase Routing State Machine & Dual-Domain Security Audit Gate ([ROUTE-01], [BRIEF-02], [ROUTE-03], [ROUTE-04])**:
     - **Inbound Verdict Signal Ingestion & Explicit Manual Override ([ROUTE-04])**:
-      When the Command Center receives an evaluation report or inspects results from `./scripts/report-phase.sh`, the Command Center parses the `verdict:` field (`PASS` or `FAIL`).
+      When the Command Center receives an evaluation report or inspects results from `agy-matt report` (or `.agents/plugins/agy-matt/scripts/agy-matt report`), the Command Center parses the `verdict:` field (`PASS` or `FAIL`).
       If the inbound review payload specifies `audit_required: true` OR the Command Center is invoked with `--audit` or `--force-audit`, Trigger H evaluation unconditionally sets `trigger_matched = True` regardless of pattern matching.
     - **Dual-Domain Attack Surface Matrix Evaluation ([ROUTE-01])**:
       On `verdict: PASS`, the Command Center evaluates the committed diff against the Dual-Domain Attack Surface Matrix:

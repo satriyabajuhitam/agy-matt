@@ -3429,8 +3429,10 @@ class ManifestValidator:
                 ts_content = to_spec_skill.read_text(encoding="utf-8")
                 if "Greenfield" not in ts_content or "Brownfield Delta" not in ts_content:
                     errors.append(ValidationError(to_spec_skill, "TRACK12_TIER3_RULES_VIOLATION", "skills/to-spec/SKILL.md missing Dual-Mode detection"))
-                if "verify-spec.sh" not in ts_content:
-                    errors.append(ValidationError(to_spec_skill, "TRACK12_TIER3_RULES_VIOLATION", "skills/to-spec/SKILL.md missing verify-spec.sh command reference"))
+                if '[ -f "./scripts/verify-spec.sh" ] &&' in ts_content:
+                    errors.append(ValidationError(to_spec_skill, "TRACK12_TIER3_RULES_VIOLATION", "skills/to-spec/SKILL.md must retire legacy '[ -f \"./scripts/verify-spec.sh\" ] &&' fallback chain"))
+                if not re.search(r"(?:\.agents/plugins/agy-matt/scripts/)?agy-matt\s+spec\b", ts_content):
+                    errors.append(ValidationError(to_spec_skill, "TRACK12_TIER3_RULES_VIOLATION", "skills/to-spec/SKILL.md missing canonical 'agy-matt spec' command reference"))
             except Exception as exc:
                 errors.append(ValidationError(to_spec_skill, "FILE_READ_ERROR", f"Could not read {to_spec_skill.name}: {exc}"))
 
@@ -3466,8 +3468,10 @@ class ManifestValidator:
         if pr_skill.is_file():
             try:
                 pr_content = pr_skill.read_text(encoding="utf-8")
-                if "verify-spec.sh --reconcile" not in pr_content:
-                    errors.append(ValidationError(pr_skill, "TRACK12_ANTI_SCENARIO_LOSS_VIOLATION", "skills/pr/SKILL.md missing verify-spec.sh --reconcile command"))
+                if '[ -f "./scripts/verify-spec.sh" ] &&' in pr_content:
+                    errors.append(ValidationError(pr_skill, "TRACK12_ANTI_SCENARIO_LOSS_VIOLATION", "skills/pr/SKILL.md must retire legacy '[ -f \"./scripts/verify-spec.sh\" ] &&' fallback chain"))
+                if not re.search(r"(?:\.agents/plugins/agy-matt/scripts/)?agy-matt\s+spec\s+--reconcile", pr_content):
+                    errors.append(ValidationError(pr_skill, "TRACK12_ANTI_SCENARIO_LOSS_VIOLATION", "skills/pr/SKILL.md missing canonical 'agy-matt spec --reconcile' command"))
             except Exception as exc:
                 errors.append(ValidationError(pr_skill, "FILE_READ_ERROR", f"Could not read {pr_skill.name}: {exc}"))
 
@@ -9722,6 +9726,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 errors.append(ValidationError(resolve_ticket_py, "FILE_READ_ERROR", f"Could not read {resolve_ticket_py.name}: {exc}"))
 
         # Invariant 5: [AIRGAP-01] Strict PR Airgap in skills/security-audit/SKILL.md & rules/gemini-behavior-guardrails.md
+        legacy_chain_re = re.compile(r'\[\s+-f\s+["\']\./scripts/(?:report-phase|resolve-ticket|claim-ticket|implement-spawn|verify-spec)\.sh["\']\s+\]\s+&&')
         if not sec_audit_skill.is_file():
             errors.append(ValidationError(sec_audit_skill, "STRICT_PR_AIRGAP_VIOLATION", "Missing required skill 'skills/security-audit/SKILL.md'"))
         else:
@@ -9729,10 +9734,55 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 sa_content = sec_audit_skill.read_text(encoding="utf-8")
                 if "[AIRGAP-01]" not in sa_content:
                     errors.append(ValidationError(sec_audit_skill, "STRICT_PR_AIRGAP_VIOLATION", "skills/security-audit/SKILL.md must document [AIRGAP-01]"))
-                if "report-phase.sh" not in sa_content:
-                    errors.append(ValidationError(sec_audit_skill, "STRICT_PR_AIRGAP_VIOLATION", "skills/security-audit/SKILL.md must direct to use report-phase.sh"))
+                if legacy_chain_re.search(sa_content):
+                    errors.append(ValidationError(sec_audit_skill, "STRICT_PR_AIRGAP_VIOLATION", "skills/security-audit/SKILL.md must retire legacy '[ -f \"./scripts/...\" ] &&' fallback chain"))
+                if not re.search(r"(?:\.agents/plugins/agy-matt/scripts/)?agy-matt\s+report\b", sa_content):
+                    errors.append(ValidationError(sec_audit_skill, "STRICT_PR_AIRGAP_VIOLATION", "skills/security-audit/SKILL.md must direct to use canonical 'agy-matt report'"))
             except Exception as exc:
                 errors.append(ValidationError(sec_audit_skill, "FILE_READ_ERROR", f"Could not read {sec_audit_skill.name}: {exc}"))
+
+        implement_skill_path = root / "skills" / "implement" / "SKILL.md"
+        if implement_skill_path.is_file():
+            try:
+                imp_skill_content = implement_skill_path.read_text(encoding="utf-8")
+                if legacy_chain_re.search(imp_skill_content):
+                    errors.append(ValidationError(implement_skill_path, "STRICT_PR_AIRGAP_VIOLATION", "skills/implement/SKILL.md must retire legacy '[ -f \"./scripts/...\" ] &&' fallback chain"))
+                if not re.search(r"(?:\.agents/plugins/agy-matt/scripts/)?agy-matt\s+resolve\b", imp_skill_content):
+                    errors.append(ValidationError(implement_skill_path, "STRICT_PR_AIRGAP_VIOLATION", "skills/implement/SKILL.md must direct to use canonical 'agy-matt resolve'"))
+                if not re.search(r"(?:\.agents/plugins/agy-matt/scripts/)?agy-matt\s+claim\b", imp_skill_content):
+                    errors.append(ValidationError(implement_skill_path, "STRICT_PR_AIRGAP_VIOLATION", "skills/implement/SKILL.md must direct to use canonical 'agy-matt claim'"))
+            except Exception as exc:
+                errors.append(ValidationError(implement_skill_path, "FILE_READ_ERROR", f"Could not read {implement_skill_path.name}: {exc}"))
+
+        implement_refs_dir = root / "skills" / "implement" / "references"
+        if implement_refs_dir.is_dir():
+            for ref_path in sorted(implement_refs_dir.glob("*.md")):
+                try:
+                    ref_content = ref_path.read_text(encoding="utf-8")
+                    if legacy_chain_re.search(ref_content):
+                        errors.append(ValidationError(ref_path, "STRICT_PR_AIRGAP_VIOLATION", f"skills/implement/references/{ref_path.name} must retire legacy '[ -f \"./scripts/...\" ] &&' fallback chain"))
+                except Exception as exc:
+                    errors.append(ValidationError(ref_path, "FILE_READ_ERROR", f"Could not read {ref_path.name}: {exc}"))
+
+        implement_spawn_path = root / "skills" / "implement-spawn" / "SKILL.md"
+        if implement_spawn_path.is_file():
+            try:
+                isp_content = implement_spawn_path.read_text(encoding="utf-8")
+                if legacy_chain_re.search(isp_content):
+                    errors.append(ValidationError(implement_spawn_path, "STRICT_PR_AIRGAP_VIOLATION", "skills/implement-spawn/SKILL.md must retire legacy '[ -f \"./scripts/...\" ] &&' fallback chain"))
+                if not re.search(r"(?:\.agents/plugins/agy-matt/scripts/)?agy-matt\s+spawn\b", isp_content):
+                    errors.append(ValidationError(implement_spawn_path, "STRICT_PR_AIRGAP_VIOLATION", "skills/implement-spawn/SKILL.md must direct to use canonical 'agy-matt spawn'"))
+            except Exception as exc:
+                errors.append(ValidationError(implement_spawn_path, "FILE_READ_ERROR", f"Could not read {implement_spawn_path.name}: {exc}"))
+
+        pr_skill_path = root / "skills" / "pr" / "SKILL.md"
+        if pr_skill_path.is_file():
+            try:
+                pr_skill_content = pr_skill_path.read_text(encoding="utf-8")
+                if legacy_chain_re.search(pr_skill_content):
+                    errors.append(ValidationError(pr_skill_path, "STRICT_PR_AIRGAP_VIOLATION", "skills/pr/SKILL.md must retire legacy '[ -f \"./scripts/...\" ] &&' fallback chain"))
+            except Exception as exc:
+                errors.append(ValidationError(pr_skill_path, "FILE_READ_ERROR", f"Could not read {pr_skill_path.name}: {exc}"))
 
         if not guardrails_rule.is_file():
             errors.append(ValidationError(guardrails_rule, "STRICT_PR_AIRGAP_VIOLATION", "Missing required rule 'rules/gemini-behavior-guardrails.md'"))
@@ -10260,19 +10310,24 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             except (OSError, UnicodeDecodeError) as exc:
                 errors.append(ValidationError(guardrails_rule, "FILE_READ_ERROR", f"Could not read {guardrails_rule.name}: {exc}"))
 
-        # --- Invariant 1: Resilient Phase Reporting Cascade ([CASC-01], [CASC-02]) ---
-        cascade_pattern = r"\[\s+-f\s+[\"']\./scripts/report-phase\.sh[\"']\s+\]\s+&&\s+\./scripts/report-phase\.sh\s+\S+\s+\S+.*?\|\|\s+\.agents/plugins/agy-matt/scripts/report-phase\.sh"
+        # --- Invariant 1: Canonical agy-matt report invocation ([CASC-01], [CASC-02], [CLI-05]) ---
+        legacy_cascade_re = re.compile(r'\[\s+-f\s+["\']\./scripts/(?:report-phase|resolve-ticket|claim-ticket|implement-spawn|verify-spec)\.sh["\']\s+\]\s+&&')
+        canonical_report_re = re.compile(r'(?:\.agents/plugins/agy-matt/scripts/)?agy-matt\s+report\b')
         if cr_content is not None:
-            if not re.search(cascade_pattern, cr_content):
-                errors.append(ValidationError(code_review_skill, "TRACK32_CASCADE_VIOLATION", "skills/code-review/SKILL.md must mandate resilient phase reporting cascade"))
+            if legacy_cascade_re.search(cr_content):
+                errors.append(ValidationError(code_review_skill, "TRACK32_CASCADE_VIOLATION", "skills/code-review/SKILL.md must retire legacy '[ -f \"./scripts/report-phase.sh\" ] &&' fallback chain"))
+            if not canonical_report_re.search(cr_content):
+                errors.append(ValidationError(code_review_skill, "TRACK32_CASCADE_VIOLATION", "skills/code-review/SKILL.md must mandate canonical 'agy-matt report' phase reporting"))
             if "[CASC-01]" not in cr_content:
                 errors.append(ValidationError(code_review_skill, "TRACK32_CASCADE_VIOLATION", "skills/code-review/SKILL.md must reference scenario [CASC-01]"))
             if "[CASC-02]" not in cr_content:
                 errors.append(ValidationError(code_review_skill, "TRACK32_CASCADE_VIOLATION", "skills/code-review/SKILL.md must reference scenario [CASC-02]"))
 
         if sec_content is not None:
-            if not re.search(cascade_pattern, sec_content):
-                errors.append(ValidationError(security_audit_skill, "TRACK32_CASCADE_VIOLATION", "skills/security-audit/SKILL.md must mandate resilient phase reporting cascade"))
+            if legacy_cascade_re.search(sec_content):
+                errors.append(ValidationError(security_audit_skill, "TRACK32_CASCADE_VIOLATION", "skills/security-audit/SKILL.md must retire legacy '[ -f \"./scripts/report-phase.sh\" ] &&' fallback chain"))
+            if not canonical_report_re.search(sec_content):
+                errors.append(ValidationError(security_audit_skill, "TRACK32_CASCADE_VIOLATION", "skills/security-audit/SKILL.md must mandate canonical 'agy-matt report' phase reporting"))
             if "[CASC-01]" not in sec_content:
                 errors.append(ValidationError(security_audit_skill, "TRACK32_CASCADE_VIOLATION", "skills/security-audit/SKILL.md must reference scenario [CASC-01]"))
 
@@ -10815,6 +10870,30 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must verify working tree cleanliness via 'git status --porcelain'"))
                 if "git branch --show-current" not in content:
                     errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must verify base branch alignment via 'git branch --show-current'"))
+
+                gate_match = re.search(r"```bash\s*\n(# Pre-Flight Feature Branch Gate.*?)\n```", content, re.DOTALL)
+                if not gate_match:
+                    errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must include executable Pre-Flight Feature Branch Gate bash block"))
+                else:
+                    gate_text = gate_match.group(1)
+                    for req_doc in ("GLOSSARY.md", "GLOSSARY-MAP.md", "CONTEXT.md", "docs/adr/", "docs/agents/domain.md"):
+                        if req_doc not in gate_text:
+                            errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", f"skills/to-spec/SKILL.md Pre-Flight gate must whitelist '{req_doc}'"))
+                    checkout_idx = gate_text.find("git checkout")
+                    add_idx = gate_text.find("git add")
+                    commit_idx = gate_text.find("git commit")
+                    if checkout_idx == -1:
+                        errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md Pre-Flight gate must execute git checkout for Branch-First inception"))
+                    elif commit_idx == -1:
+                        errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md Pre-Flight gate must commit whitelisted inception docs after git checkout"))
+                    elif commit_idx < checkout_idx or (add_idx != -1 and add_idx < checkout_idx):
+                        errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md Pre-Flight gate violates Branch-First ordering: git add/commit appears before git checkout"))
+                    slug_idx = gate_text.find("[ERR-BRANCH-SLUG]")
+                    nested_idx = gate_text.find("[ERR-BRANCH-NESTED]")
+                    dirty_idx = gate_text.find("[ERR-BRANCH-DIRTY]")
+                    lock_idx = gate_text.find("[ERR-BRANCH-LOCK]")
+                    if not (0 <= slug_idx < nested_idx < dirty_idx < lock_idx):
+                        errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md Pre-Flight gate must order validations strictly: [ERR-BRANCH-SLUG] -> [ERR-BRANCH-NESTED] -> [ERR-BRANCH-DIRTY] -> [ERR-BRANCH-LOCK]"))
 
             except Exception as exc:
                 errors.append(ValidationError(to_spec_skill, "FILE_READ_ERROR", f"Could not read {to_spec_skill.name}: {exc}"))

@@ -172,36 +172,32 @@ class TestResilientPhaseReportingCascade(unittest.TestCase):
         self.tmp_dir.cleanup()
 
     def test_resilient_phase_reporting_cascade_casc_01(self):
-        """[CASC-01] Two-stage fallback cascade executes cleanly in consumer workspace and updates activePhase."""
+        """[CASC-01] Canonical agy-matt report invocation executes cleanly in consumer workspace and updates activePhase."""
         code_review_skill = (REPO_ROOT / "skills" / "code-review" / "SKILL.md").read_text(encoding="utf-8")
         security_audit_skill = (REPO_ROOT / "skills" / "security-audit" / "SKILL.md").read_text(encoding="utf-8")
 
-        expected_cascade_pattern = (
-            '[ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh'
-        )
-        plugin_fallback_pattern = (
-            '.agents/plugins/agy-matt/scripts/report-phase.sh'
-        )
+        self.assertNotIn('[ -f "./scripts/report-phase.sh" ] &&', code_review_skill)
+        self.assertNotIn('[ -f "./scripts/report-phase.sh" ] &&', security_audit_skill)
+        self.assertIn("agy-matt report code-review", code_review_skill)
+        self.assertIn("agy-matt report security-audit", security_audit_skill)
 
-        self.assertIn(expected_cascade_pattern, code_review_skill)
-        self.assertIn(plugin_fallback_pattern, code_review_skill)
-        self.assertIn(expected_cascade_pattern, security_audit_skill)
-        self.assertIn(plugin_fallback_pattern, security_audit_skill)
-
-        # Execute cascade in consumer workspace where ./scripts/report-phase.sh does not exist
-        cascade_cmd = (
-            '[ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh security-audit PASS --summary "0 Critical, 0 High findings" '
-            '|| .agents/plugins/agy-matt/scripts/report-phase.sh security-audit PASS --summary "0 Critical, 0 High findings"'
-        )
+        # Execute canonical .agents/plugins/agy-matt/scripts/agy-matt report in consumer workspace
         proc = subprocess.run(
-            ["bash", "-c", cascade_cmd],
+            [
+                str(self.consumer_root / ".agents" / "plugins" / "agy-matt" / "scripts" / "agy-matt"),
+                "report",
+                "security-audit",
+                "PASS",
+                "--summary",
+                "0 Critical, 0 High findings",
+            ],
             cwd=str(self.consumer_root),
             capture_output=True,
             text=True,
             timeout=10.0,
         )
 
-        self.assertEqual(proc.returncode, 0, f"Cascade command failed: {proc.stderr}")
+        self.assertEqual(proc.returncode, 0, f"Canonical agy-matt report failed: {proc.stderr}")
         self.assertIn("STOP TURN: Phase evaluation complete.", proc.stdout)
         self.assertIn("Phase: security-audit | Verdict: PASS", proc.stdout)
         self.assertIn("Recommend-and-Stop", proc.stdout)
@@ -214,23 +210,21 @@ class TestResilientPhaseReportingCascade(unittest.TestCase):
         """[CASC-02] Code-review phase completion updates activePhase and emits STOP TURN for PASS and FAIL."""
         code_review_skill = (REPO_ROOT / "skills" / "code-review" / "SKILL.md").read_text(encoding="utf-8")
 
-        self.assertIn("code-review PASS", code_review_skill)
-        self.assertIn("code-review FAIL", code_review_skill)
+        self.assertIn("agy-matt report code-review PASS", code_review_skill)
+        self.assertIn("agy-matt report code-review FAIL", code_review_skill)
         self.assertIn("Recommend-and-Stop", code_review_skill)
 
-        # 1. Execute PASS review cascade
-        pass_cmd = (
-            '[ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh code-review PASS --summary "Standards and Spec conformant" '
-            '|| .agents/plugins/agy-matt/scripts/report-phase.sh code-review PASS --summary "Standards and Spec conformant"'
-        )
+        agy_matt_bin = str(self.consumer_root / ".agents" / "plugins" / "agy-matt" / "scripts" / "agy-matt")
+
+        # 1. Execute PASS review report
         pass_proc = subprocess.run(
-            ["bash", "-c", pass_cmd],
+            [agy_matt_bin, "report", "code-review", "PASS", "--summary", "Standards and Spec conformant"],
             cwd=str(self.consumer_root),
             capture_output=True,
             text=True,
             timeout=10.0,
         )
-        self.assertEqual(pass_proc.returncode, 0, f"PASS cascade command failed: {pass_proc.stderr}")
+        self.assertEqual(pass_proc.returncode, 0, f"PASS report command failed: {pass_proc.stderr}")
         self.assertIn("STOP TURN: Phase evaluation complete.", pass_proc.stdout)
         self.assertIn("Phase: code-review | Verdict: PASS", pass_proc.stdout)
         self.assertIn("Recommend-and-Stop", pass_proc.stdout)
@@ -242,18 +236,14 @@ class TestResilientPhaseReportingCascade(unittest.TestCase):
         state_data["activePhase"] = "implementation"
         (self.scratch_dir / "state.json").write_text(json.dumps(state_data, indent=2) + "\n", encoding="utf-8")
 
-        fail_cmd = (
-            '[ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh code-review FAIL --summary "Violations detected on Standards axis" '
-            '|| .agents/plugins/agy-matt/scripts/report-phase.sh code-review FAIL --summary "Violations detected on Standards axis"'
-        )
         fail_proc = subprocess.run(
-            ["bash", "-c", fail_cmd],
+            [agy_matt_bin, "report", "code-review", "FAIL", "--summary", "Violations detected on Standards axis"],
             cwd=str(self.consumer_root),
             capture_output=True,
             text=True,
             timeout=10.0,
         )
-        self.assertEqual(fail_proc.returncode, 0, f"FAIL cascade command failed: {fail_proc.stderr}")
+        self.assertEqual(fail_proc.returncode, 0, f"FAIL report command failed: {fail_proc.stderr}")
         self.assertIn("STOP TURN: Phase evaluation complete.", fail_proc.stdout)
         self.assertIn("Phase: code-review | Verdict: FAIL", fail_proc.stdout)
         self.assertIn("Recommend-and-Stop", fail_proc.stdout)
@@ -870,7 +860,7 @@ class TestReportPhaseStartClaimProtocol(unittest.TestCase):
         """
         [REPT-01] [PHASE-START-01] Verifies that Step 1 of evaluation skill runbooks
         (skills/code-review/SKILL.md and skills/security-audit/SKILL.md)
-        integrates the Phase Start Claim Protocol (./scripts/report-phase.sh <phase> --start).
+        integrates the Phase Start Claim Protocol (agy-matt report <phase> --start).
         """
         cr_content = (REPO_ROOT / "skills" / "code-review" / "SKILL.md").read_text(encoding="utf-8")
         sec_content = (REPO_ROOT / "skills" / "security-audit" / "SKILL.md").read_text(encoding="utf-8")
@@ -878,13 +868,13 @@ class TestReportPhaseStartClaimProtocol(unittest.TestCase):
         # 1. Assert Step 1 in code-review/SKILL.md defines phase start claim
         self.assertIn("Step 1:", cr_content)
         self.assertIn("Phase Start Claim Protocol", cr_content)
-        self.assertIn("./scripts/report-phase.sh code-review --start", cr_content)
+        self.assertIn("agy-matt report code-review --start", cr_content)
         self.assertIn("[PHASE-START-01]", cr_content)
 
         # 2. Assert Step 1 in security-audit/SKILL.md defines phase start claim
         self.assertIn("Step 1:", sec_content)
         self.assertIn("Phase Start Claim Protocol", sec_content)
-        self.assertIn("./scripts/report-phase.sh security-audit --start", sec_content)
+        self.assertIn("agy-matt report security-audit --start", sec_content)
         self.assertIn("[PHASE-START-01]", sec_content)
 
 
