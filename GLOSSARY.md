@@ -834,6 +834,23 @@ _Avoid_: Pre-checkout commit on `main`, `GLOSSARY.md`-only whitelist, dirty base
 The host execution protocol that attempts sandboxed commands first once per session and switches to direct `BypassSandbox: true` for the remainder of that session only after encountering the Linux `readonly /etc/*: globs not supported` error, preserving Antigravity's native sandbox posture on healthy hosts.
 _Avoid_: Unconditional pre-emptive sandbox bypass, repeated failing sandbox round-trips
 
+**Consumer Plugin Boundary Guard**:
+The universal operational isolation invariant in `/retro` prohibiting direct edits to installed plugin bundle directories (`.agents/plugins/agy-matt/**` and `~/.gemini/config/plugins/agy-matt/**`) in both Consumer Mode and Authoring Mode; in Consumer Mode, environment remediations are confined strictly to workspace-owned targets (`AGENTS.md`, `CODING_STANDARDS.md`, `.agents/rules/*.md`, `.agents/hooks.json`, project scripts, and CI/linter configs), while Authoring Mode edits canonical source files at the repository root.
+_Avoid_: Local vendor patching, mutating installed plugin bundles, editing `.agents/plugins/agy-matt/` in consumer or authoring repos
+
+**Authoring vs. Consumer Mode Detection**:
+The deterministic workspace classification rule checking whether `<workspace_root>/plugin.json` exists with exact `"name": "agy-matt"` outside plugin installation paths to distinguish the `agy-matt` authoring repository from downstream consumer workspaces, defaulting fail-closed to Consumer Mode.
+_Avoid_: Heuristic repo guessing, checking only for any `plugin.json`, assuming authoring paths in consumer repos
+
+**Upstream Plugin Friction Report**:
+A dedicated read-only triage bucket in `/retro` proposals—paired with an opt-in portable note at `.scratch/retro-upstream-agy-matt.md` written only upon operator approval—capturing session friction caused by bugs or gaps in `agy-matt` itself without modifying the local vendored plugin bundle.
+_Avoid_: Silently patching vendor bundle, mixing upstream plugin bugs with consumer project fixes
+
+**Three-Stage Main Flow Lifecycle**:
+The canonical 3-stage, 7-phase delivery pipeline tracked by `state.json` (`PHASE_KEYS = ("1".."7")`) and `task-graph.md` (`Stage I: Inception & Architecture` Phases 1–3, `Stage II: Implementation Swarm` Phase 4, and `Stage III: Verification & Delivery` Phases 5–7 terminating cleanly at `/pr`), positioning `/retro` strictly as an on-demand Engineering Operation.
+_Avoid_: Mandatory Stage IV retrospective gate, lingering Phase 8 `ready-for-retro` status
+
+
 
 
 

@@ -28,8 +28,3 @@
 | 5 | Two-Axis Code Review | ⬜ pending | `/code-review` | `.scratch/<slug>/code-review.md` |
 | 6 | Semantic Security Audit (optional / attack-surface dependent) | ⬜ pending | `/security-audit` | `.scratch/<slug>/security-audit.md` |
 | 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |
-
-## Stage IV: Retrospective
-| # | Phase | Status | Command | Deliverable |
-| :-: | :--- | :---: | :--- | :--- |
-| 8 | Retrospective | ⬜ pending | `/retro` | Automated Checks & Hooks |

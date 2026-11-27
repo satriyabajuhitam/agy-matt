@@ -1761,6 +1761,71 @@ class TestPhaseCascadeAndLockResilience(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, f"Shadowing test failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
 
+    def test_pr_pass_does_not_emit_phase_8_or_ready_for_retro_and_rejects_retro(self) -> None:
+        """[MOD-COCKPIT-01] [ECO-FLOW-01] report_phase_atomic('pr', 'PASS') omits Phase 8 / ready-for-retro and rejects retro."""
+        from scripts.internal.report_phase import report_phase_atomic
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo), check=True)
+            subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(repo), check=True)
+            subprocess.run(["git", "commit", "--allow-empty", "-q", "-m", "chore: init"], cwd=str(repo), check=True)
+            head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=str(repo), text=True).strip()
+
+            feat_dir = repo / ".scratch" / "three-stage-pr-test"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            (issues_dir / "01-core.md").write_text(
+                f"# 01: Core\n**Status:** resolved\n**Verified Commit:** {head_sha}\n",
+                encoding="utf-8",
+            )
+            (feat_dir / "session.json").write_text(
+                json.dumps(
+                    {
+                        "feature": "three-stage-pr-test",
+                        "createdAt": "2026-11-26T10:00:00Z",
+                        "activePhase": "pr",
+                        "reviewedCommits": [head_sha],
+                        "phaseOverrides": {"5": "✅ completed", "6": "✅ completed", "7": "🟡 in-progress", "8": "⏳ ready-for-retro"},
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            res = report_phase_atomic(
+                phase="pr",
+                verdict="PASS",
+                root_dir=repo,
+                feature_dir=feat_dir,
+                summary="PR published cleanly",
+            )
+            self.assertEqual(res.exit_code, 0, res.message)
+
+            session_after = json.loads((feat_dir / "session.json").read_text(encoding="utf-8"))
+            overrides_after = session_after.get("phaseOverrides", {})
+            self.assertEqual(overrides_after.get("7"), "✅ completed")
+            self.assertNotIn("8", overrides_after)
+
+            state_after = json.loads((feat_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(tuple(state_after["phases"].keys()), ("1", "2", "3", "4", "5", "6", "7"))
+            self.assertEqual(state_after["phases"]["7"]["status"], "✅ completed")
+
+            tg_after = (feat_dir / "task-graph.md").read_text(encoding="utf-8")
+            self.assertNotIn("ready-for-retro", tg_after)
+            self.assertNotIn("## Stage IV", tg_after)
+            self.assertIn("Stage III — Completed & Shipped", tg_after)
+
+            res_retro_start = report_phase_atomic(phase="retro", start=True, root_dir=repo, feature_dir=feat_dir)
+            self.assertEqual(res_retro_start.exit_code, 1)
+            self.assertIn("Engineering Operation", res_retro_start.message)
+
+            res_retro_pass = report_phase_atomic(phase="retro", verdict="PASS", root_dir=repo, feature_dir=feat_dir)
+            self.assertEqual(res_retro_pass.exit_code, 1)
+            self.assertIn("Engineering Operation", res_retro_pass.message)
+
 
 if __name__ == "__main__":
     unittest.main()

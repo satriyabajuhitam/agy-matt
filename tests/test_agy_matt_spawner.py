@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from scripts.agy_matt import is_worker_quiescent as pkg_is_worker_quiescent
 from scripts.agy_matt.phase import ReconciliationSummary, reconcile_feature
 from scripts.agy_matt.spawner import (
     DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
@@ -34,6 +35,7 @@ from scripts.agy_matt.spawner import (
     ActivityProbeResult,
     WaveLoopOutcome,
     format_progress_heartbeat,
+    is_worker_quiescent,
     probe_worker_activity,
     resolve_transcript_path,
     run_multi_wave_loop,
@@ -92,7 +94,6 @@ def _default_phases(slug: str, total: int) -> dict[str, PhaseState]:
         "5": PhaseState(status="⬜ pending", deliverable=f"`.scratch/{slug}/code-review.md`"),
         "6": PhaseState(status="⬜ pending", deliverable=f"`.scratch/{slug}/security-audit.md`"),
         "7": PhaseState(status="⬜ pending", deliverable="Draft PR & Spec Reconciliation"),
-        "8": PhaseState(status="⬜ pending", deliverable="Automated Checks & Hooks"),
     }
 
 
@@ -384,6 +385,29 @@ class TestMultiWaveLoop(unittest.TestCase):
                         status="resolved",
                         seam="src/long.py#run",
                     )
+                    (feature_dir / "execution-state.json").write_text(
+                        json.dumps(
+                            {
+                                "ticketId": "01",
+                                "activeStage": "STAGE_5_COMMIT_AND_RESOLVE",
+                                "5_commit_and_resolve": "COMPLETED",
+                            }
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                    with transcript.open("a", encoding="utf-8") as tf:
+                        tf.write(
+                            json.dumps(
+                                {
+                                    "source": "MODEL",
+                                    "type": "PLANNER_RESPONSE",
+                                    "status": "DONE",
+                                    "tool_calls": [],
+                                }
+                            )
+                            + "\n"
+                        )
 
             outcome = run_multi_wave_loop(
                 feature_dir,
@@ -936,6 +960,521 @@ class TestMultiWaveLoop(unittest.TestCase):
                 format_progress_heartbeat(probe),
                 "[PROGRESS] Ticket 01 | stage=STAGE_3_REVIEW | last_tool=5s ago | elapsed=2m",
             )
+
+    def test_wave2_spawn_writes_claim_token_and_rollback_cleans_it(self) -> None:
+        """Wave 2+ claims must emit .spawn_claim_<tid> before spawn and clean it on rollback."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            feature_dir = _setup_feature_workspace(
+                root,
+                "wave-claim-token",
+                [
+                    ("01", "01-first.md", "First", [], "src/first.py#run", "ready-for-agent"),
+                    ("02", "02-second.md", "Second", ["01"], "src/second.py#run", "ready-for-agent"),
+                ],
+            )
+            clock = _FakeClock(20_000.0)
+            observed_token_exists_in_wave2 = False
+
+            def spawn_wave(targets: list[str]) -> dict[str, str]:
+                nonlocal observed_token_exists_in_wave2
+                tid = targets[0]
+                if tid == "02":
+                    observed_token_exists_in_wave2 = (feature_dir / ".spawn_claim_02").is_file()
+                _commit_ticket_change(root, tid, f"src/{tid}.py", f"VAL = {tid!r}\n")
+                return {tid: f"conv-{tid}"}
+
+            outcome = run_multi_wave_loop(
+                feature_dir,
+                spawn_wave_fn=spawn_wave,
+                clock_fn=clock,
+                sleep_fn=lambda s: clock.advance(s),
+                stream=io.StringIO(),
+                app_data_dir=root / "antigravity",
+            )
+            self.assertEqual(outcome.status, "DAG_COMPLETE")
+            self.assertTrue(
+                observed_token_exists_in_wave2,
+                "Expected .spawn_claim_02 to exist when Wave 2 worker tab spawns",
+            )
+
+            # On spawn failure, rollback must also delete .spawn_claim_<tid>
+            fail_root = root / "rollback_ws"
+            fail_feat = _setup_feature_workspace(
+                fail_root,
+                "wave-claim-rollback",
+                [
+                    ("01", "01-first.md", "First", [], "src/first.py#run", "ready-for-agent"),
+                    ("02", "02-second.md", "Second", ["01"], "src/second.py#run", "ready-for-agent"),
+                ],
+            )
+
+            def failing_wave2(targets: list[str]) -> dict[str, str]:
+                if targets == ["01"]:
+                    _commit_ticket_change(fail_root, "01", "src/first.py", "DONE = 1\n")
+                    return {"01": "conv-01"}
+                raise RuntimeError("agentapi down")
+
+            fail_outcome = run_multi_wave_loop(
+                fail_feat,
+                spawn_wave_fn=failing_wave2,
+                clock_fn=clock,
+                sleep_fn=lambda s: clock.advance(s),
+                stream=io.StringIO(),
+                app_data_dir=fail_root / "antigravity",
+            )
+            self.assertEqual(fail_outcome.status, "ERROR")
+            self.assertFalse((fail_feat / ".spawn_claim_02").exists())
+
+    def test_probe_ignores_stale_execution_state_for_different_ticket(self) -> None:
+        """execution-state.json belonging to another ticket must not leak stage or mtime."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            feature_dir = _setup_feature_workspace(
+                root,
+                "exec-filter",
+                [
+                    ("03", "03-prev.md", "Prev", [], "src/prev.py#run", "resolved"),
+                    ("04", "04-curr.md", "Curr", ["03"], "src/curr.py#run", "in-progress"),
+                ],
+                with_git=False,
+            )
+            exec_state = feature_dir / "execution-state.json"
+            exec_state.write_text(
+                json.dumps({"ticket": "03", "activeStage": "STAGE_5_COMMIT_AND_RESOLVE"}) + "\n",
+                encoding="utf-8",
+            )
+
+            now = 1_700_001_000.0
+            os.utime(exec_state, (now - 5.0, now - 5.0))
+            os.utime(feature_dir / "state.json", (now - 60.0, now - 60.0))
+            os.utime(feature_dir / "issues" / "04-curr.md", (now - 120.0, now - 120.0))
+
+            stale_probe = probe_worker_activity(
+                feature_dir,
+                "04",
+                None,
+                started_at=now - 90.0,
+                now=now,
+                app_data_dir=root / "antigravity",
+                workspace_root=root,
+            )
+            self.assertEqual(stale_probe.stage, "unknown")
+            self.assertEqual(stale_probe.source, "state.json")
+            self.assertAlmostEqual(stale_probe.inactivity_seconds, 60.0, places=3)
+
+            exec_state.write_text(
+                json.dumps({"ticketId": "4", "activeStage": "STAGE_2_BUILDER"}) + "\n",
+                encoding="utf-8",
+            )
+            os.utime(exec_state, (now - 5.0, now - 5.0))
+
+            active_probe = probe_worker_activity(
+                feature_dir,
+                "04",
+                None,
+                started_at=now - 90.0,
+                now=now,
+                app_data_dir=root / "antigravity",
+                workspace_root=root,
+            )
+            self.assertEqual(active_probe.stage, "STAGE_2_BUILDER")
+            self.assertEqual(active_probe.source, "execution-state.json")
+            self.assertAlmostEqual(active_probe.inactivity_seconds, 5.0, places=3)
+
+
+class TestWorkerQuiescenceGate(unittest.TestCase):
+    def test_quiesce_01_is_worker_quiescent_contract_and_reexport(self) -> None:
+        """[QUIESCE-01] Validates is_worker_quiescent across transcript.jsonl, execution-state.json, and re-export."""
+        self.assertIs(pkg_is_worker_quiescent, is_worker_quiescent)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            feature_dir = _setup_feature_workspace(
+                root,
+                "quiesce-unit",
+                [("01", "01-task.md", "Task", [], "src/a.py#run", "resolved")],
+                with_git=False,
+            )
+            app_data = root / "antigravity"
+            transcript = resolve_transcript_path("conv-q1", app_data_dir=app_data)
+            assert transcript is not None
+            transcript.parent.mkdir(parents=True, exist_ok=True)
+
+            # 1. Transcript ending in GENERIC tool result -> False
+            transcript.write_text(
+                json.dumps({"source": "SYSTEM", "type": "GENERIC", "status": "DONE"}) + "\n",
+                encoding="utf-8",
+            )
+            self.assertFalse(is_worker_quiescent(feature_dir, "01", "conv-q1", app_data_dir=app_data))
+
+            # 2. Transcript ending in PLANNER_RESPONSE with non-empty tool_calls -> False
+            with transcript.open("a", encoding="utf-8") as fh:
+                fh.write(
+                    json.dumps(
+                        {
+                            "source": "MODEL",
+                            "type": "PLANNER_RESPONSE",
+                            "status": "DONE",
+                            "tool_calls": [{"name": "run_command"}],
+                        }
+                    )
+                    + "\n"
+                )
+            self.assertFalse(is_worker_quiescent(feature_dir, "01", "conv-q1", app_data_dir=app_data))
+
+            # 3. Transcript ending in PLANNER_RESPONSE with status != DONE -> False
+            with transcript.open("a", encoding="utf-8") as fh:
+                fh.write(
+                    json.dumps(
+                        {
+                            "source": "MODEL",
+                            "type": "PLANNER_RESPONSE",
+                            "status": "IN_PROGRESS",
+                            "tool_calls": [],
+                        }
+                    )
+                    + "\n"
+                )
+            self.assertFalse(is_worker_quiescent(feature_dir, "01", "conv-q1", app_data_dir=app_data))
+
+            # 4. Transcript ending in MODEL / PLANNER_RESPONSE / DONE with empty tool_calls -> True
+            with transcript.open("a", encoding="utf-8") as fh:
+                fh.write(
+                    json.dumps(
+                        {
+                            "source": "MODEL",
+                            "type": "PLANNER_RESPONSE",
+                            "status": "DONE",
+                            "tool_calls": [],
+                        }
+                    )
+                    + "\n\n"
+                )
+            self.assertTrue(is_worker_quiescent(feature_dir, "01", "conv-q1", app_data_dir=app_data))
+
+            # 5. Transcript absent tool_calls key -> True
+            transcript.write_text(
+                json.dumps({"source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE"}) + "\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(is_worker_quiescent(feature_dir, "01", "conv-q1", app_data_dir=app_data))
+
+            # 6. Readable DONE transcript overrides mid-stage execution-state.json
+            exec_state = feature_dir / "execution-state.json"
+            exec_state.write_text(
+                json.dumps(
+                    {
+                        "ticketId": "01",
+                        "activeStage": "STAGE_4_DOUBLE_VERIFY",
+                        "5_commit_and_resolve": "PENDING",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertTrue(is_worker_quiescent(feature_dir, "01", "conv-q1", app_data_dir=app_data))
+
+            # 7. Without transcript, mid-stage execution-state.json owned by ticket -> False
+            transcript.unlink()
+            for active_stage, stage5, expected in (
+                ("STAGE_1_PREFLIGHT", "PENDING", False),
+                ("STAGE_2_BUILDER", "PENDING", False),
+                ("STAGE_3_ADAPTIVE_REVIEW", "PENDING", False),
+                ("STAGE_4_DOUBLE_VERIFY", "PENDING", False),
+                ("STAGE_5_COMMIT_AND_RESOLVE", "IN_PROGRESS", False),
+                ("STAGE_5_COMMIT_AND_RESOLVE", "COMPLETED", True),
+            ):
+                exec_state.write_text(
+                    json.dumps(
+                        {
+                            "ticketId": "01",
+                            "activeStage": active_stage,
+                            "stages": {"5_commit_and_resolve": stage5},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                self.assertEqual(
+                    is_worker_quiescent(feature_dir, "01", "conv-q1", app_data_dir=app_data),
+                    expected,
+                    msg=f"Failed for stage={active_stage}, stage5={stage5}",
+                )
+
+            # 8. execution-state.json belonging to another ticket does not block
+            exec_state.write_text(
+                json.dumps({"ticket": "02", "activeStage": "STAGE_2_BUILDER"}),
+                encoding="utf-8",
+            )
+            self.assertTrue(is_worker_quiescent(feature_dir, "01", "conv-q1", app_data_dir=app_data))
+
+    def test_quiesce_01_multi_wave_waits_for_quiescence_before_spawning_wave2_and_dag_complete(self) -> None:
+        """[QUIESCE-01] run_multi_wave_loop waits for worker quiescence after commit before spawning Wave 2 or exiting."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            feature_dir = _setup_feature_workspace(
+                root,
+                "quiesce-wave",
+                [
+                    ("01", "01-first.md", "First", [], "src/first.py#run", "ready-for-agent"),
+                    ("02", "02-second.md", "Second", ["01"], "src/second.py#run", "ready-for-agent"),
+                ],
+            )
+            app_data = root / "antigravity"
+            clock = _FakeClock(1_700_000_000.0)
+            spawn_calls: list[list[str]] = []
+            poll_count = 0
+            saw_01_resolved_before_wave2 = False
+
+            def fake_spawn(targets: list[str]) -> dict[str, str]:
+                spawn_calls.append(list(targets))
+                convs: dict[str, str] = {}
+                for tid in targets:
+                    cid = f"conv-{tid}"
+                    convs[tid] = cid
+                    t_path = resolve_transcript_path(cid, app_data_dir=app_data)
+                    assert t_path is not None
+                    t_path.parent.mkdir(parents=True, exist_ok=True)
+                    t_path.write_text(
+                        json.dumps({"source": "SYSTEM", "type": "GENERIC", "status": "DONE"}) + "\n",
+                        encoding="utf-8",
+                    )
+                    os.utime(t_path, (clock.now, clock.now))
+                    _commit_ticket_change(root, tid, f"src/{tid}.py", f"VAL = {tid!r}\n")
+                return convs
+
+            def fake_sleep(seconds: float) -> None:
+                nonlocal poll_count, saw_01_resolved_before_wave2
+                clock.advance(seconds)
+                poll_count += 1
+                st = load_state(feature_dir)
+                if st.tickets["01"].status == "resolved" and len(spawn_calls) == 1:
+                    saw_01_resolved_before_wave2 = True
+
+                # Poll 1: ticket 01 still has tool_calls in transcript -> must NOT spawn 02 yet
+                if poll_count == 1:
+                    t1 = resolve_transcript_path("conv-01", app_data_dir=app_data)
+                    assert t1 is not None
+                    with t1.open("a", encoding="utf-8") as fh:
+                        fh.write(
+                            json.dumps(
+                                {
+                                    "source": "MODEL",
+                                    "type": "PLANNER_RESPONSE",
+                                    "status": "DONE",
+                                    "tool_calls": [{"name": "agy-matt"}],
+                                }
+                            )
+                            + "\n"
+                        )
+                    os.utime(t1, (clock.now, clock.now))
+                # Poll 2: ticket 01 finishes its turn cleanly -> now Wave 2 (02) may spawn
+                elif poll_count == 2:
+                    t1 = resolve_transcript_path("conv-01", app_data_dir=app_data)
+                    assert t1 is not None
+                    with t1.open("a", encoding="utf-8") as fh:
+                        fh.write(
+                            json.dumps(
+                                {
+                                    "source": "MODEL",
+                                    "type": "PLANNER_RESPONSE",
+                                    "status": "DONE",
+                                    "tool_calls": [],
+                                }
+                            )
+                            + "\n"
+                        )
+                    os.utime(t1, (clock.now, clock.now))
+                # Poll 4: ticket 02 finishes its turn cleanly -> now DAG_COMPLETE may return
+                elif poll_count >= 4:
+                    t2 = resolve_transcript_path("conv-02", app_data_dir=app_data)
+                    assert t2 is not None
+                    with t2.open("a", encoding="utf-8") as fh:
+                        fh.write(
+                            json.dumps(
+                                {
+                                    "source": "MODEL",
+                                    "type": "PLANNER_RESPONSE",
+                                    "status": "DONE",
+                                }
+                            )
+                            + "\n"
+                        )
+                    os.utime(t2, (clock.now, clock.now))
+
+            outcome = run_multi_wave_loop(
+                feature_dir,
+                spawn_wave_fn=fake_spawn,
+                clock_fn=clock,
+                sleep_fn=fake_sleep,
+                stream=io.StringIO(),
+                app_data_dir=app_data,
+                poll_interval=2.0,
+            )
+
+            self.assertEqual(outcome.status, "DAG_COMPLETE")
+            self.assertEqual(outcome.exit_code, 0)
+            self.assertEqual(outcome.waves_completed, 2)
+            self.assertEqual(spawn_calls, [["01"], ["02"]])
+            self.assertTrue(saw_01_resolved_before_wave2)
+            self.assertGreaterEqual(poll_count, 4)
+
+            # Also verify single_wave=True defers SINGLE_WAVE_COMPLETE while execution-state.json is IN_PROGRESS
+            sw_root = root / "sw_ws"
+            sw_feat = _setup_feature_workspace(
+                sw_root,
+                "sw-quiesce",
+                [
+                    ("01", "01-first.md", "First", [], "src/first.py#run", "ready-for-agent"),
+                    ("02", "02-second.md", "Second", ["01"], "src/second.py#run", "ready-for-agent"),
+                ],
+            )
+            sw_polls = 0
+
+            def sw_spawn(targets: list[str]) -> dict[str, str]:
+                (sw_feat / "execution-state.json").write_text(
+                    json.dumps(
+                        {
+                            "ticketId": "01",
+                            "activeStage": "STAGE_5_COMMIT_AND_RESOLVE",
+                            "5_commit_and_resolve": "IN_PROGRESS",
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                _commit_ticket_change(sw_root, targets[0], "src/sw1.py", "SW = 1\n")
+                return {targets[0]: "conv-sw-01"}
+
+            def sw_sleep(seconds: float) -> None:
+                nonlocal sw_polls
+                clock.advance(seconds)
+                sw_polls += 1
+                if sw_polls == 2:
+                    (sw_feat / "execution-state.json").write_text(
+                        json.dumps(
+                            {
+                                "ticketId": "01",
+                                "activeStage": "STAGE_5_COMMIT_AND_RESOLVE",
+                                "5_commit_and_resolve": "COMPLETED",
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+
+            sw_outcome = run_multi_wave_loop(
+                sw_feat,
+                spawn_wave_fn=sw_spawn,
+                clock_fn=clock,
+                sleep_fn=sw_sleep,
+                stream=io.StringIO(),
+                app_data_dir=sw_root / "antigravity",
+                single_wave=True,
+            )
+            self.assertEqual(sw_outcome.status, "SINGLE_WAVE_COMPLETE")
+            self.assertEqual(sw_outcome.waves_completed, 1)
+            self.assertGreaterEqual(sw_polls, 2)
+
+    def test_err_quiesce_01_post_commit_non_quiescent_stall_triggers_stall_detected(self) -> None:
+        """[ERR-QUIESCE-01] Worker stalling after committing without reaching quiescence triggers [STALL_DETECTED]."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            feature_dir = _setup_feature_workspace(
+                root,
+                "quiesce-stall",
+                [("01", "01-stall.md", "Stall", [], "src/stall.py#run", "ready-for-agent")],
+                with_git=False,
+            )
+            app_data = root / "antigravity"
+            t0 = 1_700_000_000.0
+            clock = _FakeClock(t0)
+            stream = io.StringIO()
+
+            def fake_spawn(targets: list[str]) -> dict[str, str]:
+                t_path = resolve_transcript_path("conv-01", app_data_dir=app_data)
+                assert t_path is not None
+                t_path.parent.mkdir(parents=True, exist_ok=True)
+                t_path.write_text(
+                    json.dumps({"source": "SYSTEM", "type": "GENERIC", "status": "DONE"}) + "\n",
+                    encoding="utf-8",
+                )
+                os.utime(t_path, (t0, t0))
+                # Mark ticket resolved while transcript stays non-quiescent and frozen at t0
+                st = load_state(feature_dir)
+                st.tickets["01"].status = "resolved"
+                st.tickets["01"].commitSha = "b" * 40
+                save_state(feature_dir, st)
+                _write_ticket_md(
+                    feature_dir / "issues",
+                    "01-stall.md",
+                    "01",
+                    "Stall",
+                    status="resolved",
+                    seam="src/stall.py#run",
+                )
+                os.utime(feature_dir / "state.json", (t0, t0))
+                os.utime(feature_dir / "issues" / "01-stall.md", (t0, t0))
+                return {"01": "conv-01"}
+
+            outcome = run_multi_wave_loop(
+                feature_dir,
+                spawn_wave_fn=fake_spawn,
+                clock_fn=clock,
+                sleep_fn=lambda s: clock.advance(s),
+                stream=stream,
+                app_data_dir=app_data,
+                stall_timeout=120.0,
+                poll_interval=30.0,
+            )
+
+            self.assertEqual(outcome.status, "STALL_DETECTED")
+            self.assertEqual(outcome.exit_code, 0)
+            self.assertIn("[STALL_DETECTED]", outcome.diagnostic)
+            self.assertIn("01", outcome.diagnostic)
+
+    def test_edge_quiesce_01_corrupt_unreadable_and_absent_files_degrade_cleanly(self) -> None:
+        """[EDGE-QUIESCE-01] Corrupt/unreadable/empty transcript.jsonl and absent files degrade cleanly to True."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            feature_dir = _setup_feature_workspace(
+                root,
+                "quiesce-edge",
+                [("01", "01-edge.md", "Edge", [], "src/edge.py#run", "resolved")],
+                with_git=False,
+            )
+            app_data = root / "antigravity"
+
+            # 1. Absent transcript + absent execution-state -> True
+            self.assertTrue(is_worker_quiescent(feature_dir, "01", "conv-absent", app_data_dir=app_data))
+
+            # 2. Corrupt JSON transcript -> degrades cleanly to True
+            t_corrupt = resolve_transcript_path("conv-corrupt", app_data_dir=app_data)
+            assert t_corrupt is not None
+            t_corrupt.parent.mkdir(parents=True, exist_ok=True)
+            t_corrupt.write_text("{corrupt-json-line\n", encoding="utf-8")
+            self.assertTrue(is_worker_quiescent(feature_dir, "01", "conv-corrupt", app_data_dir=app_data))
+
+            # 3. Empty transcript -> degrades cleanly to True
+            t_empty = resolve_transcript_path("conv-empty", app_data_dir=app_data)
+            assert t_empty is not None
+            t_empty.parent.mkdir(parents=True, exist_ok=True)
+            t_empty.write_text("\n   \n", encoding="utf-8")
+            self.assertTrue(is_worker_quiescent(feature_dir, "01", "conv-empty", app_data_dir=app_data))
+
+            # 4. Unreadable (chmod 000) transcript -> degrades cleanly to True
+            t_locked = resolve_transcript_path("conv-locked", app_data_dir=app_data)
+            assert t_locked is not None
+            t_locked.parent.mkdir(parents=True, exist_ok=True)
+            t_locked.write_text(
+                json.dumps({"source": "SYSTEM", "type": "GENERIC"}) + "\n",
+                encoding="utf-8",
+            )
+            os.chmod(t_locked, 0)
+            try:
+                self.assertTrue(is_worker_quiescent(feature_dir, "01", "conv-locked", app_data_dir=app_data))
+            finally:
+                os.chmod(t_locked, stat.S_IRUSR | stat.S_IWUSR)
+
+            # 5. Corrupt execution-state.json -> degrades cleanly to True
+            (feature_dir / "execution-state.json").write_text("{bad", encoding="utf-8")
+            self.assertTrue(is_worker_quiescent(feature_dir, "01", "conv-absent", app_data_dir=app_data))
 
 
 if __name__ == "__main__":

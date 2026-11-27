@@ -3537,12 +3537,20 @@ class TestTaskGraphRecoveryAndTermProtocol(unittest.TestCase):
             "> **Current Stage**: Stage II — Implementation Swarm",
             "",
             "## Stage I: Inception & Architecture (Command Center)",
-            "| Phase | Name | Status |",
-            "| :--- | :--- | :--- |",
-            "| 1 | Specification | ✅ completed |",
-            "| 2 | Ticketing | ✅ completed |",
+            "| # | Phase | Status | Command | Deliverable |",
+            "| :-: | :--- | :---: | :--- | :--- |",
+            "| 1 | Inception & Grilling | ✅ completed | `/grill-with-docs` | `GLOSSARY.md` |",
+            "| 2 | Living / Delta Spec | ✅ completed | `/to-spec` | `.scratch/test-feature/spec.md` |",
+            "| 3 | Ticket Decomposition | ✅ completed | `/to-tickets` | `.scratch/test-feature/issues/*.md` |",
             "",
             "## Stage II: Implementation Swarm",
+            "```mermaid",
+            "graph TD",
+            '  subgraph S_IN_PROGRESS["🟡 In Progress"]',
+            "  end",
+            "```",
+            "",
+            "### Status Progress Table",
             "| Ticket | Title | Blockers | Status | Commit |",
             "| :--- | :--- | :--- | :--- | :--- |",
         ]
@@ -3551,14 +3559,11 @@ class TestTaskGraphRecoveryAndTermProtocol(unittest.TestCase):
         lines.extend([
             "",
             "## Stage III: Verification & Delivery (Evaluation Pipeline)",
-            "| Phase | Name | Status |",
-            "| :--- | :--- | :--- |",
-            "| 5 | Code Review | ⏳ pending |",
-            "",
-            "## Stage IV: Retrospective",
-            "| Phase | Name | Status |",
-            "| :--- | :--- | :--- |",
-            "| 8 | Retrospective | ⏳ pending |",
+            "| # | Phase | Status | Command | Deliverable |",
+            "| :-: | :--- | :---: | :--- | :--- |",
+            "| 5 | Two-Axis Code Review | ⬜ pending | `/code-review` | `.scratch/test-feature/code-review.md` |",
+            "| 6 | Semantic Security Audit | ⬜ pending | `/security-audit` | `.scratch/test-feature/security-audit.md` |",
+            "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR |",
             "",
         ])
         tg.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -8252,6 +8257,240 @@ class TestTicket03SpawnOrchestrationIntegration(unittest.TestCase):
         self.assertEqual(w_code, 0, msg=w_msg)
         self.assertIn("DAG_COMPLETE", w_msg)
         self.assertIn("**Status:** resolved", (fdir / "issues" / "02-task.md").read_text(encoding="utf-8"))
+
+    def test_quiesce_02_watch_for_signals_defers_exit_until_worker_quiescent(self) -> None:
+        """[QUIESCE-02] watch_for_signals(multi_wave=False) defers TASK_GRAPH_UPDATED and SIGNAL_RECEIVED until quiescence."""
+        import io
+        from scripts.agy_matt.spawner import resolve_transcript_path
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        # Case A: TASK_GRAPH_UPDATED deferred while transcript has active tool_calls
+        root_a = self.temp_dir / "quiesce_tg"
+        root_a.mkdir()
+        self._init_git(root_a, branch="main")
+        fdir_a = self._seed_feature(
+            root_a,
+            "quiesce-tg-feat",
+            [("01", "Task 01", "in-progress", "None", "src/q1.py")],
+        )
+        app_data_a = self.temp_dir / "app_data_a"
+        t_path_a = resolve_transcript_path("conv-01", app_data_dir=app_data_a)
+        assert t_path_a is not None
+        t_path_a.parent.mkdir(parents=True, exist_ok=True)
+        t_path_a.write_text(
+            json.dumps({"source": "SYSTEM", "type": "GENERIC", "status": "DONE"}) + "\n",
+            encoding="utf-8",
+        )
+        # Mark ticket 01 resolved on disk on sleep 1 (before transcript finishes on sleep 3)
+        issue_a = fdir_a / "issues" / "01-task.md"
+        sleep_calls_a = 0
+
+        def fake_sleep_a(_sec: float) -> None:
+            nonlocal sleep_calls_a
+            sleep_calls_a += 1
+            if sleep_calls_a == 1:
+                issue_a.write_text(
+                    issue_a.read_text(encoding="utf-8").replace("**Status:** in-progress", "**Status:** resolved"),
+                    encoding="utf-8",
+                )
+            elif sleep_calls_a == 3:
+                with t_path_a.open("a", encoding="utf-8") as fh:
+                    fh.write(
+                        json.dumps(
+                            {
+                                "source": "MODEL",
+                                "type": "PLANNER_RESPONSE",
+                                "status": "DONE",
+                                "tool_calls": [],
+                            }
+                        )
+                        + "\n"
+                    )
+
+        with patch("time.sleep", side_effect=fake_sleep_a):
+            code_a, msg_a = watch_for_signals(
+                root_dir=root_a,
+                feature_dir=fdir_a,
+                timeout=30.0,
+                poll_interval=0.01,
+                stall_timeout=600.0,
+                stream=io.StringIO(),
+                multi_wave=False,
+                initial_spawned_conversations={"01": "conv-01"},
+                app_data_dir=app_data_a,
+            )
+        self.assertEqual(code_a, 0)
+        self.assertIn("TASK_GRAPH_UPDATED", msg_a)
+        self.assertGreaterEqual(sleep_calls_a, 3)
+
+        # Case B: SIGNAL_RECEIVED deferred while transcript has PLANNER_RESPONSE with tool_calls
+        root_b = self.temp_dir / "quiesce_sig"
+        root_b.mkdir()
+        self._init_git(root_b, branch="main")
+        fdir_b = self._seed_feature(
+            root_b,
+            "quiesce-sig-feat",
+            [
+                ("01", "Task 01", "in-progress", "None", "src/q1.py"),
+                ("02", "Task 02", "ready-for-agent", "01", "src/q2.py"),
+            ],
+        )
+        app_data_b = self.temp_dir / "app_data_b"
+        t_path_b = resolve_transcript_path("conv-sig-01", app_data_dir=app_data_b)
+        assert t_path_b is not None
+        t_path_b.parent.mkdir(parents=True, exist_ok=True)
+        t_path_b.write_text(
+            json.dumps(
+                {
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "tool_calls": [{"name": "agy-matt"}],
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        (fdir_b / ".pending_signal_01.json").write_text(
+            json.dumps({"ticketId": "01", "commitSha": "deadbeef"}),
+            encoding="utf-8",
+        )
+
+        sleep_calls_b = 0
+
+        def fake_sleep_b(_sec: float) -> None:
+            nonlocal sleep_calls_b
+            sleep_calls_b += 1
+            if sleep_calls_b == 2:
+                with t_path_b.open("a", encoding="utf-8") as fh:
+                    fh.write(
+                        json.dumps(
+                            {
+                                "source": "MODEL",
+                                "type": "PLANNER_RESPONSE",
+                                "status": "DONE",
+                            }
+                        )
+                        + "\n"
+                    )
+
+        with patch("time.sleep", side_effect=fake_sleep_b):
+            code_b, msg_b = watch_for_signals(
+                root_dir=root_b,
+                feature_dir=fdir_b,
+                timeout=30.0,
+                poll_interval=0.01,
+                stall_timeout=600.0,
+                stream=io.StringIO(),
+                multi_wave=False,
+                initial_spawned_conversations={"01": "conv-sig-01"},
+                app_data_dir=app_data_b,
+            )
+        self.assertEqual(code_b, 0)
+        self.assertIn("SIGNAL_RECEIVED", msg_b)
+        self.assertIn("Ticket 01 completed", msg_b)
+        self.assertGreaterEqual(sleep_calls_b, 2)
+
+        # Case C: stall_timeout triggers cleanly if resolved spawned worker never reaches quiescence
+        root_c = self.temp_dir / "quiesce_stall"
+        root_c.mkdir()
+        self._init_git(root_c, branch="main")
+        fdir_c = self._seed_feature(
+            root_c,
+            "quiesce-stall-feat",
+            [("01", "Task 01", "resolved", "None", "src/q1.py")],
+        )
+        app_data_c = self.temp_dir / "app_data_c"
+        t_path_c = resolve_transcript_path("conv-stall-01", app_data_dir=app_data_c)
+        assert t_path_c is not None
+        t_path_c.parent.mkdir(parents=True, exist_ok=True)
+        t_path_c.write_text(
+            json.dumps({"source": "SYSTEM", "type": "GENERIC", "status": "DONE"}) + "\n",
+            encoding="utf-8",
+        )
+        t0 = 1_700_000_000.0
+        for p in (t_path_c, fdir_c / "issues" / "01-task.md"):
+            os.utime(p, (t0, t0))
+        fake_times_c = [t0, t0, t0 + 150.0, t0 + 150.0]
+
+        def fake_time_c() -> float:
+            if fake_times_c:
+                return fake_times_c.pop(0)
+            return t0 + 200.0
+
+        with patch("time.time", side_effect=fake_time_c), patch("time.sleep", return_value=None):
+            code_c, msg_c = watch_for_signals(
+                root_dir=root_c,
+                feature_dir=fdir_c,
+                timeout=3600.0,
+                poll_interval=1.0,
+                stall_timeout=120.0,
+                stream=io.StringIO(),
+                multi_wave=False,
+                initial_spawned_conversations={"01": "conv-stall-01"},
+                app_data_dir=app_data_c,
+            )
+        self.assertEqual(code_c, 0)
+        self.assertIn("[STALL_DETECTED]", msg_c)
+        self.assertIn("01", msg_c)
+
+    def test_watch_for_signals_all_done_checks_norm_spawned_convs_keys(self) -> None:
+        """[TYPE-01] [QUIESCE-02] watch_for_signals handles norm_spawned_convs.keys() cleanly on all_done path."""
+        import io
+        from scripts.agy_matt.spawner import resolve_transcript_path
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        root_d = self.temp_dir / "quiesce_all_done"
+        root_d.mkdir()
+        self._init_git(root_d, branch="main")
+        fdir_d = self._seed_feature(
+            root_d,
+            "quiesce-all-done-feat",
+            [("01", "Task 01", "resolved", "None", "src/q1.py")],
+        )
+        app_data_d = self.temp_dir / "app_data_d"
+        t_path_d = resolve_transcript_path("conv-all-done-01", app_data_dir=app_data_d)
+        assert t_path_d is not None
+        t_path_d.parent.mkdir(parents=True, exist_ok=True)
+        # First poll: transcript shows active in-flight work; second poll: quiescent final model response
+        t_path_d.write_text(
+            json.dumps({"source": "SYSTEM", "type": "GENERIC", "status": "DONE"}) + "\n",
+            encoding="utf-8",
+        )
+        poll_count = 0
+
+        def fake_sleep(_secs: float) -> None:
+            nonlocal poll_count
+            poll_count += 1
+            if poll_count >= 1:
+                with t_path_d.open("a", encoding="utf-8") as fh:
+                    fh.write(
+                        json.dumps(
+                            {
+                                "source": "MODEL",
+                                "type": "PLANNER_RESPONSE",
+                                "status": "DONE",
+                                "tool_calls": [],
+                            }
+                        )
+                        + "\n"
+                    )
+
+        with patch("time.sleep", side_effect=fake_sleep):
+            code_d, msg_d = watch_for_signals(
+                root_dir=root_d,
+                feature_dir=fdir_d,
+                timeout=30.0,
+                poll_interval=0.01,
+                stall_timeout=600.0,
+                stream=io.StringIO(),
+                multi_wave=False,
+                initial_spawned_conversations={"1": "conv-all-done-01"},
+                app_data_dir=app_data_d,
+            )
+        self.assertEqual(code_d, 0)
+        self.assertIn("DAG_COMPLETED", msg_d)
+        self.assertGreaterEqual(poll_count, 1)
 
 
 if __name__ == "__main__":

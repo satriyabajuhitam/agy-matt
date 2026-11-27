@@ -1,7 +1,7 @@
 """
 scripts/agy_matt/renderer.py
 
-Pure, unidirectional, idempotent Four-Stage Task Graph Cockpit renderer.
+Pure, unidirectional, idempotent Three-Stage Task Graph Cockpit renderer.
 Projects exclusively from FeatureState (state.json) and on-disk ticket
 frontmatter (issues/*.md) without ever reading, regex-patching, or
 reverse-parsing any pre-existing task-graph.md.
@@ -467,9 +467,12 @@ def _render_from_state(
     resolved_count = sum(1 for t in tickets if _is_resolved_status(t.status))
     all_resolved = total_tickets > 0 and resolved_count == total_tickets
 
-    p8 = state.phases.get("8")
-    p8_status_lower = p8.status.lower() if p8 is not None else ""
-    active_phase_lower = state.activePhase.strip().lower()
+    p7 = state.phases.get("7")
+    p7_status_lower = p7.status.lower() if p7 is not None else ""
+    p7_verdict_upper = (p7.verdict or "").strip().upper() if p7 is not None else ""
+    p7_completed = p7 is not None and (
+        "completed" in p7_status_lower or "✅" in p7.status or p7_verdict_upper == "PASS"
+    )
 
     if total_tickets == 0:
         current_stage_text = "Stage I — Inception & Architecture"
@@ -477,14 +480,9 @@ def _render_from_state(
         current_stage_text = (
             f"Stage II — Implementation Swarm ({resolved_count}/{total_tickets} resolved)"
         )
-    elif (
-        active_phase_lower in ("retro", "retrospective", "8")
-        or "in-progress" in p8_status_lower
-        or "completed" in p8_status_lower
-        or (p8 is not None and "✅" in p8.status)
-    ):
+    elif p7_completed:
         current_stage_text = (
-            f"Stage IV — Retrospective ({resolved_count}/{total_tickets} resolved)"
+            f"Stage III — Completed & Shipped ({resolved_count}/{total_tickets} resolved)"
         )
     else:
         current_stage_text = (
@@ -574,7 +572,6 @@ def _render_from_state(
 
     p5 = state.phases.get("5")
     p6 = state.phases.get("6")
-    p7 = state.phases.get("7")
     remediation_subrow = "| | ↳ Remediation Fix | 🟡 in-progress | `/implement fix` | Target fix scope |"
 
     stage_3_lines = [
@@ -614,25 +611,11 @@ def _render_from_state(
         )
     )
 
-    stage_4_lines = [
-        "## Stage IV: Retrospective",
-        "| # | Phase | Status | Command | Deliverable |",
-        "| :-: | :--- | :---: | :--- | :--- |",
-        _render_phase_row(
-            "8",
-            "Retrospective",
-            "`/retro`",
-            "Automated Checks & Hooks",
-            p8,
-        ),
-    ]
-
     sections = [
         f"# 🧭 Task Graph: {title}\n\n> **Mission**: {mission}\n> **Current Stage**: {current_stage_text}",
         "\n".join(stage_1_lines),
         "\n".join(stage_2_lines),
         "\n".join(stage_3_lines),
-        "\n".join(stage_4_lines),
     ]
     artifact = "\n\n".join(sections) + "\n"
     if include_mermaid:

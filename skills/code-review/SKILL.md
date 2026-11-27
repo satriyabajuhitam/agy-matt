@@ -139,7 +139,7 @@ Upon synthesizing the on-disk review report and rendering verdicts across both a
      ✅ Code review complete: verdict PASS
      📁 Report: .scratch/<feature-slug>/code-review.md
      ```
-     The agent MUST emit the conspicuous STOP TURN banner, direct the operator to return to the Command Center to report the `PASS` result, and conclude immediately with Recommend-and-Stop. The agent MUST NOT evaluate subsequent attack surfaces or emit commands for `/security-audit`, `/pr`, or `/retro` from the review session.
+     The agent MUST emit the conspicuous STOP TURN banner, direct the operator to return to the Command Center to report the `PASS` result, and conclude immediately with Recommend-and-Stop. The agent MUST NOT evaluate subsequent attack surfaces or emit downstream Main Flow commands (`/security-audit`, `/pr`) or on-demand `/retro` from the review session.
 
 2. **Opt-In Active Remediation Mode (`--fix`) ([REMD-01], [REMD-02])**:
    - By default, `/code-review` is a pure read-only evaluation gate concluding with Recommend-and-Stop.
@@ -161,7 +161,7 @@ Upon synthesizing the on-disk review report and rendering verdicts across both a
         ```
         This updates `.scratch/<feature-slug>/session.json` recording `remediated: true`, `commitSha`, and appends the commit to `reviewedCommits`.
      4. **Recommend-and-Stop Protocol ([AIRGAP-01], [AIRGAP-02], [REMED-02])**:
-        The coordinator concludes the turn immediately with **Recommend-and-Stop** upon seeing the conspicuous STOP TURN banner without authoring pull request descriptions, creating `.scratch/pr-body.md`, or calling `gh pr create` ([AIRGAP-02]). The remediation window immediately seals; the agent outputs the concise 2-line confirmation displaying the verdict and report path, directs the operator to return to the Command Center, and MUST NOT evaluate subsequent attack surfaces or emit commands for `/security-audit`, `/pr`, or `/retro` ([REMED-02]).
+        The coordinator concludes the turn immediately with **Recommend-and-Stop** upon seeing the conspicuous STOP TURN banner without authoring pull request descriptions, creating `.scratch/pr-body.md`, or calling `gh pr create` ([AIRGAP-02]). The remediation window immediately seals; the agent outputs the concise 2-line confirmation displaying the verdict and report path, directs the operator to return to the Command Center, and MUST NOT evaluate subsequent attack surfaces or emit downstream Main Flow commands (`/security-audit`, `/pr`) or on-demand `/retro` ([REMED-02]).
 
 3. **Default Canonical Phase Reporting ([CASC-01], [CASC-02])**:
    When `--fix` is not passed, execute canonical `agy-matt report` (or `.agents/plugins/agy-matt/scripts/agy-matt report` in consumer workspaces) to update `.scratch/<feature-slug>/session.json` (`activePhase: "code-review"`) and output the conspicuous STOP TURN banner, providing prefix-approvable invocation across both plugin checkouts and consumer workspaces:

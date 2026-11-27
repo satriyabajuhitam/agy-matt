@@ -1,17 +1,19 @@
 {
   "$schema": "https://antigravity.google/schemas/hooks.json",
-  "description": "Proposal for Antigravity lifecycle quality gate synthesized by /retro",
-  "compiler-quality-gate": {
+  "description": "Proposal for workspace-native Antigravity lifecycle quality gate targeting .agents/hooks.json (synthesized by /retro)",
+  "target": ".agents/hooks.json",
+  "workspace-quality-gate": {
+    "enabled": true,
     "Stop": [
       {
         "type": "command",
-        "command": "./skills/implement/scripts/verify-build.sh",
-        "timeout": 30
+        "command": "npm run typecheck --if-present && npm test -- --bail 1",
+        "timeout": 60
       }
     ],
     "PostToolUse": [
       {
-        "matcher": "write_to_file|replace_file_content",
+        "matcher": "write_file|edit_file",
         "hooks": [
           {
             "type": "command",

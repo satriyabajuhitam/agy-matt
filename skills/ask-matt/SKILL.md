@@ -46,7 +46,6 @@ flowchart TD
         MF4 -->|Attack surfaces modified| MF5["/security-audit<br/>(Trigger H: 5 Vectors & Domain B)"]
         MF4 -->|Bypassed| MF6["/pr<br/>(Evidence-based PR description)"]
         MF5 --> MF6
-        MF6 --> MF7["/retro<br/>(Environment audit & hooks.json)"]
     end
 
     subgraph S_ENG["4. Engineering Operations"]
@@ -57,8 +56,8 @@ flowchart TD
         ROUTER -- "Wide AST symbol refactor" --> ENG5["/codemod<br/>(AST transforms, <2s rollback)"]
         ROUTER -- "Relational test fixtures & seeds" --> ENG6["/scenario<br/>(Type-safe factories, memory/db)"]
         ROUTER -- "Attack surface / security audit" --> ENG7["/security-audit<br/>(5 threat vectors, AST audit)"]
+        ROUTER -- "Repeat friction / env audit" --> ENG8["/retro<br/>(On-demand env audit & hooks)"]
         ENG1 --> MF1
-        ENG2 --> MF7
         ENG7 --> MF6
     end
 
@@ -141,8 +140,6 @@ The canonical highway for delivering verified features into production:
    - Pre-PR Living Spec Reconciliation: runs `./scripts/verify-spec.sh --reconcile .scratch/<slug>/spec.md` to merge delta specifications into living specifications (`docs/specs/<domain>/spec.md`) and stages them alongside code.
    - Autonomous Report Ingestion: harvests existing on-disk evaluation reports (`.scratch/<slug>/code-review.md` and `security-audit.md`) directly into `## Ship Decision` with zero subagent latency.
    - Synthesizes an evidence-driven PR body: injects the `## Specification Delta` audit section directly into the pull request description alongside visual summaries (pseudocode, call trees, diffs), empirical test verification, and merge danger assessments (Door & Blast Radius).
-8. **`/retro`**:
-   - Closes the development loop by auditing session friction across 7 categories and synthesizing deterministic Antigravity hooks (`hooks.json`).
 
 ---
 
@@ -162,6 +159,8 @@ The canonical highway for delivering verified features into production:
   - Generates TypeScript factory functions directly from ORM/schema domain models in either in-memory mode (`--memory`) for fast TDD or database mode (`--db`) with topological FK insertion.
 - **Attack Surface Audit & Semantic Defense-in-Depth $\to$ `/security-audit`**:
   - Evaluates staged changes against 5 full-stack threat vectors (IDOR/tenancy, unauthenticated server actions, boundary input validation, mass assignment prevention, client secret exposure) with severity scoring and remediation diffs.
+- **On-Demand Session Friction Audit & Hook Synthesis $\to$ `/retro`**:
+  - Invoked on demand when sessions encounter repeat friction (never triggered automatically on smooth Main Flow runs). Audits friction across 7 categories, proposes workspace-native automated checks or Antigravity hooks (`.agents/hooks.json` in consumer workspaces), and isolates upstream plugin defects without mutating vendored plugin bundles.
 
 ---
 
@@ -255,7 +254,7 @@ Guardrails: Transition to Pipeline Coordinator, dispatch spec-implementer (Stage
 | Ready to build multi-ticket spec in parallel | `engineering` | Run `/implement-spawn` (or opt-in native `/swarm`) |
 | Code written, need strict 2-axis quality audit | `main-flow` | Run `/code-review` |
 | Feature ready to ship, need visual PR body | `reference-skills` | Run `/pr` |
-| Session finished, want to prevent repeat friction | `main-flow` | Run `/retro` |
+| Repeat workflow friction, want automated checks or hooks | `engineering` | Run `/retro` |
 | Facing high uncertainty / greenfield fog | `shaping` | Run `/wayfinder` |
 | Need quick throwaway proof (logic HTML / 3 UI variants) | `shaping` | Run `/prototype` |
 | Need deep fact-finding on external docs or APIs | `shaping` | Run `/research` |

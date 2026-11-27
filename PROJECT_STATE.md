@@ -24,15 +24,14 @@ The 25 engineering skills are organized into 6 distinct, cohesive architectural 
 | **`setup-matt-pocock-skills`** | [`skills/setup-matt-pocock-skills/`](./skills/setup-matt-pocock-skills/) | `getting-started` | Repository scaffolding: issue tracker (`gh`, `glab`, `.scratch/`), triage labels, and domain doc layout. Includes executable `setup-gh-labels.sh`. |
 | **`ask-matt`** | [`skills/ask-matt/`](./skills/ask-matt/) | `getting-started` | Master Flow Router: "Recommend and Stop". Includes Mermaid flowchart visualizer and [PHASE-BOUNDARIES.md](./skills/ask-matt/references/PHASE-BOUNDARIES.md). |
 
-### 🔄 Main Flow (6 Skills)
+### 🔄 Main Flow (5 Skills)
 | Skill | Path | Category | Core Responsibility |
 | :--- | :--- | :--- | :--- |
 | **`grill-with-docs`** | [`skills/grill-with-docs/`](./skills/grill-with-docs/) | `main-flow` | Stateful orchestrator uniting `grilling` and `domain-modeling` inside a repository workspace. |
 | **`to-spec`** | [`skills/to-spec/`](./skills/to-spec/) | `main-flow` | Dual-mode specification synthesizer: Greenfield Living Specs (`docs/specs/<domain>/spec.md`) or Brownfield Delta Specs (`--delta`) with Given/When/Then scenarios and highest testing seams. |
-| **`to-tickets`** | [`skills/to-tickets/`](./skills/to-tickets/) | `main-flow` | Tracer-bullet DAG deconstructor: maps blocking edges, Ticket 01 `[PRUNE]` deletions, prune-to-target function parity invariant, expand-contract refactors, and Mermaid DAG task graphs. |
+| **`to-tickets`** | [`skills/to-tickets/`](./skills/to-tickets/) | `main-flow` | Tracer-bullet DAG deconstructor: maps blocking edges, Ticket 01 `[PRUNE]` deletions, prune-to-target function parity invariant, expand-contract refactors, and Three-Stage task graphs. |
 | **`implement`** | [`skills/implement/`](./skills/implement/) | `main-flow` | Single-ticket execution engine: operates as Pipeline Coordinator driving Hybrid Adaptive Pipelines (fast Two-Stage Micro-Swarm for lightweight tickets, Decomposed Red-Green Workers Stage 1A/1B with fresh context for complex tickets, Single-Notification Stream Invariant, `--direct` escape hatch, Double-Verification Gate, and completion artifacts). |
 | **`code-review`** | [`skills/code-review/`](./skills/code-review/) | `main-flow` | Strict two-axis review engine: audits Standards (13 Fowler smells baseline) and Spec conformance via parallel isolated subagents (`agents/code-reviewer.md`), persisting detailed reports directly and exclusively to `.scratch/<feature-slug>/code-review.md` on-disk with zero Brain UI Artifact mirroring. |
-| **`retro`** | [`skills/retro/`](./skills/retro/) | `main-flow` | Agent environment auditor: investigates session friction across 7 categories, synthesizes deterministic Antigravity Hooks (`hooks.json`), and reserves prose rules for the reviewer. |
 
 ### 🧭 Shaping (3 Skills)
 | Skill | Path | Category | Core Responsibility |
@@ -41,7 +40,7 @@ The 25 engineering skills are organized into 6 distinct, cohesive architectural 
 | **`prototype`** | [`skills/prototype/`](./skills/prototype/) | `shaping` | Throwaway spike engine settling design questions. Routes to Logic Prototypes (single-file HTML demo pushing state models) or UI Prototypes (3 radically different variants with floating switcher). |
 | **`research`** | [`skills/research/`](./skills/research/) | `shaping` | Delegated background fact-finding engine. Traces claims to high-trust primary sources (Tier 1/2), generates cited Markdown notes, and enforces bounded subagents to prevent recursive loops. |
 
-### ⚙️ Engineering (8 Skills)
+### ⚙️ Engineering (9 Skills)
 | Skill | Path | Category | Core Responsibility |
 | :--- | :--- | :--- | :--- |
 | **`improve-codebase-architecture`** | [`skills/improve-codebase-architecture/`](./skills/improve-codebase-architecture/) | `engineering` | Architectural survey engine proposing deepening opportunities (turning shallow modules into deep modules). Generates standalone visual HTML reports with side-by-side Before/After diagrams and runs grilling loops. |
@@ -52,6 +51,7 @@ The 25 engineering skills are organized into 6 distinct, cohesive architectural 
 | **`codemod`** | [`skills/codemod/`](./skills/codemod/) | `engineering` | Targeted TypeScript Abstract Syntax Tree (AST) transformer (<2s execution) protected by a deterministic 3-step auto-rollback gate. |
 | **`scenario`** | [`skills/scenario/`](./skills/scenario/) | `engineering` | Dual-mode, type-safe fixture and state generator synthesizing TypeScript factory functions from ORM domain models (in-memory mocks and relational DB seeders). |
 | **`security-audit`** | [`skills/security-audit/`](./skills/security-audit/) | `engineering` | Semantic defense-in-depth security auditor: evaluates diffs against 5 full-stack threat vectors via isolated subagents (`agents/security-auditor.md`), persisting reports directly and exclusively to `.scratch/<feature-slug>/security-audit.md` with zero Brain UI Artifact mirroring. |
+| **`retro`** | [`skills/retro/`](./skills/retro/) | `engineering` | On-demand agent environment auditor: investigates session friction across 7 categories, enforces Authoring vs. Consumer Mode boundary guards, synthesizes deterministic workspace hooks (`.agents/hooks.json`), and isolates upstream plugin friction. |
 
 ### 📚 Reference Skills (5 Skills)
 | Skill | Path | Category | Core Responsibility |

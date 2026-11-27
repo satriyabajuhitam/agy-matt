@@ -1,7 +1,7 @@
 """
 scripts/agy_matt/phase.py
 
-Evaluation Phase Reporting Engine (Phases 5-8) and JSON-First Strict Commit Reconciler.
+Evaluation Phase Reporting Engine (Phases 5-7) and JSON-First Strict Commit Reconciler.
 Operates exclusively against state.json v2, multiline-anchored issues/*.md frontmatter
 ([ANCHOR-RULE-01]), and Strict Commit Reconciliation on scoped Git HEAD without ever
 scraping or reverse-parsing task-graph.md.
@@ -27,6 +27,7 @@ from .state import (
     _sha_matches,
     _update_ticket_frontmatter,
     _utc_now_iso,
+    is_legacy_retro_phase,
     load_state,
     normalize_commit_sha,
     resolve_confined_path,
@@ -87,9 +88,6 @@ _EVAL_PHASE_ALIASES: dict[str, tuple[str, str]] = {
     "pr": ("7", "pr"),
     "pull-request": ("7", "pr"),
     "pull_request": ("7", "pr"),
-    "8": ("8", "retro"),
-    "retro": ("8", "retro"),
-    "retrospective": ("8", "retro"),
 }
 
 
@@ -145,12 +143,17 @@ def _resolve_base_feature_dir(feature_dir: Path | str) -> Path:
 def _normalize_eval_phase(phase: str) -> tuple[str, str]:
     if not isinstance(phase, str) or not phase.strip():
         raise StateValidationError("Evaluation phase must be a non-empty string")
-    cleaned = phase.lstrip("/").strip().lower()
+    if is_legacy_retro_phase(phase):
+        raise StateValidationError(
+            "/retro is an on-demand Engineering Operation outside task-graph.md. "
+            "Permitted phases: 'code-review', 'security-audit', 'pr'."
+        )
+    cleaned = phase.strip().lstrip("/").strip().lower()
     mapped = _EVAL_PHASE_ALIASES.get(cleaned)
     if mapped is None:
         raise StateValidationError(
             f"Invalid evaluation phase {phase!r}. Permitted phases: "
-            "'code-review', 'security-audit', 'pr', 'retro'."
+            "'code-review', 'security-audit', 'pr'."
         )
     return mapped
 
@@ -161,9 +164,7 @@ def _default_phase_deliverable(feature: str, phase_key: str) -> str:
         return f"`.scratch/{slug}/code-review.md`"
     if phase_key == "6":
         return f"`.scratch/{slug}/security-audit.md`"
-    if phase_key == "7":
-        return "Draft PR & Spec Reconciliation"
-    return "Automated Checks & Hooks"
+    return "Draft PR & Spec Reconciliation"
 
 
 def _strip_status_decorations(raw_status: str) -> str:
@@ -504,7 +505,7 @@ def format_stop_turn_banner(phase: str, verdict: str = "") -> str:
     return to the Command Center session with Recommend-and-Stop.
     """
     border = "=" * 80
-    clean_phase = phase.lstrip("/").strip().lower() or "evaluation"
+    clean_phase = phase.strip().lstrip("/").strip().lower() or "evaluation"
     clean_verdict = verdict.strip().upper() or "COMPLETE"
     return (
         f"{border}\n"
@@ -530,7 +531,7 @@ def format_phase_signal(
     commits: str = "",
 ) -> str:
     """Format standardized machine-readable evaluation result payload."""
-    clean_phase = phase.lstrip("/").strip().lower()
+    clean_phase = phase.strip().lstrip("/").strip().lower()
     clean_verdict = verdict.strip().upper()
     clean_commits = " ".join(commits.strip().split()) if commits else ""
 
@@ -567,14 +568,6 @@ def format_phase_signal(
         if clean_commits:
             lines.append(f"commits_reviewed: {clean_commits}")
         return "\n".join(lines)
-
-    if clean_phase == "retro":
-        f_text = (
-            findings.strip()
-            or summary.strip()
-            or ("none" if clean_verdict == "PASS" else "Retrospective incomplete")
-        )
-        return "\n".join(["RETRO_RESULT", f"verdict: {clean_verdict}", f"findings: {f_text}"])
 
     std_axis = axis_standards.strip().upper() or clean_verdict
     spec_axis = axis_spec.strip().upper() or clean_verdict
@@ -651,14 +644,6 @@ def _validate_start_prerequisites(
             )
         return
 
-    if phase_key == "8":
-        if not _is_phase_completed_or_passed(state, "7"):
-            raise StateConflictError(
-                "Upstream prerequisite not satisfied for 'retro': "
-                "'pr' must complete with PASS before starting retrospective."
-            )
-        return
-
 
 def _render_dashboard_if_available(base_dir: Path, state: FeatureState) -> Path | None:
     issues_dir = base_dir / "issues"
@@ -690,7 +675,7 @@ def start_phase(
     render: bool = True,
 ) -> PhaseTransitionResult:
     """
-    Atomically claim start of evaluation phase ('code-review', 'security-audit', 'pr', 'retro')
+    Atomically claim start of evaluation phase ('code-review', 'security-audit', 'pr')
     in state.json and unidirectionally re-render task-graph.md.
     """
     phase_key, phase_name = _normalize_eval_phase(phase)
@@ -835,10 +820,6 @@ def report_phase(
             if state.phases["7"].status.strip() in ("⬜ pending", "⏳ ready-for-audit", ""):
                 state.phases["7"].status = "⏳ ready-for-pr"
                 state.phases["7"].updatedAt = now
-        elif phase_key == "7":
-            if state.phases["8"].status.strip() in ("⬜ pending", ""):
-                state.phases["8"].status = "⏳ ready-for-retro"
-                state.phases["8"].updatedAt = now
 
     if active_phase and active_phase.strip():
         state.activePhase = active_phase.strip()

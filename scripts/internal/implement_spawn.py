@@ -9,7 +9,7 @@ Zero third-party dependencies; implements [FOUNDATION-01], [FOUNDATION-02], [ING
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 import json
 import os
@@ -98,6 +98,7 @@ from scripts.agy_matt.spawner import (
     DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
     DEFAULT_POLL_INTERVAL_SECONDS,
     DEFAULT_STALL_TIMEOUT_SECONDS,
+    is_worker_quiescent,
     probe_worker_activity,
     resolve_transcript_path,
     run_multi_wave_loop,
@@ -111,6 +112,12 @@ from scripts.agy_matt.state import (
     resolve_feature_dir as agy_resolve_feature_dir,
     save_state as agy_save_state,
 )
+
+_state_normalize_ticket_id: Callable[[str], str] | None
+try:
+    from scripts.agy_matt.state import normalize_ticket_id as _state_normalize_ticket_id
+except ImportError:
+    _state_normalize_ticket_id = None
 
 for _agy_name, _agy_mod in list(sys.modules.items()):
     if _agy_name == "scripts.agy_matt" or _agy_name.startswith("scripts.agy_matt."):
@@ -3822,6 +3829,46 @@ def watch_for_signals(
 
     known_snapshots: dict[str, dict[str, float]] = {}
 
+    def _canon_tid(raw_tid: str) -> str:
+        clean = raw_tid.strip().lstrip("#")
+        if not clean:
+            return clean
+        if _state_normalize_ticket_id is not None:
+            try:
+                return _state_normalize_ticket_id(clean)
+            except StateError:
+                return clean
+        if clean.isdigit():
+            return f"{int(clean):02d}"
+        return clean
+
+    norm_spawned_convs: dict[str, str] = {}
+    if initial_spawned_conversations:
+        for raw_k, raw_v in initial_spawned_conversations.items():
+            c_key = _canon_tid(str(raw_k))
+            c_val = str(raw_v).strip()
+            if c_key and c_val:
+                norm_spawned_convs[c_key] = c_val
+
+    deferred_signals: dict[str, str] = {}
+    pending_quiescence_tids: set[str] = set()
+
+    def _non_quiescent_spawned(candidate_tids: Iterable[str]) -> list[str]:
+        blocking: list[str] = []
+        for raw_t in candidate_tids:
+            c_t = _canon_tid(raw_t)
+            conv_id = norm_spawned_convs.get(c_t)
+            if conv_id is None:
+                continue
+            if not is_worker_quiescent(
+                resolved_feature,
+                c_t,
+                conv_id,
+                app_data_dir=app_data_dir,
+            ):
+                blocking.append(c_t)
+        return blocking
+
     out.write(f"Watcher started for feature '{resolved_feature.name}' (timeout: {timeout_disp}s)...\n")
     out.flush()
 
@@ -3860,9 +3907,14 @@ def watch_for_signals(
                 commit = str(data["commitSha"]).strip()
                 sf.unlink(missing_ok=True)
                 tid_norm = tid.lstrip("0") or "0" if tid.isdigit() else tid
-                if tid in initial_resolved or tid_norm in initial_resolved:
+                tid_canon = _canon_tid(tid)
+                if tid in initial_resolved or tid_norm in initial_resolved or tid_canon in initial_resolved:
                     continue
                 msg = f"SIGNAL_RECEIVED: Ticket {tid} completed (commit: {commit})."
+                if _non_quiescent_spawned([tid_canon]):
+                    deferred_signals[tid_canon] = msg
+                    pending_quiescence_tids.add(tid_canon)
+                    continue
                 out.write(f"{msg}\n")
                 out.flush()
                 return 0, msg
@@ -3886,24 +3938,40 @@ def watch_for_signals(
                     corrupt_tids.append(sm.group(1))
                 continue
 
+        for d_tid in sorted(list(deferred_signals.keys())):
+            if not _non_quiescent_spawned([d_tid]):
+                d_msg = deferred_signals.pop(d_tid)
+                pending_quiescence_tids.discard(d_tid)
+                out.write(f"{d_msg}\n")
+                out.flush()
+                return 0, d_msg
+
         current_resolved = _scan_resolved_ticket_ids(task_graph_file, issues_dir)
 
         new_resolved = current_resolved - initial_resolved
         if new_resolved:
-            msg = f"TASK_GRAPH_UPDATED: Newly resolved tickets: {sorted(new_resolved)}."
-            out.write(f"{msg}\n")
-            out.flush()
-            return 0, msg
+            blocking_new = _non_quiescent_spawned(new_resolved)
+            if not blocking_new:
+                msg = f"TASK_GRAPH_UPDATED: Newly resolved tickets: {sorted(new_resolved)}."
+                out.write(f"{msg}\n")
+                out.flush()
+                return 0, msg
+            pending_quiescence_tids.update(blocking_new)
 
         # [ERR-WATCH-CORRUPT-01] Fallback for corrupt signals if ticket was already resolved in task graph / frontmatter
         if corrupt_tids:
             for c_tid in corrupt_tids:
                 c_norm = c_tid.lstrip("0") or "0" if c_tid.isdigit() else c_tid
-                if c_norm in current_resolved or c_tid in current_resolved:
+                c_canon = _canon_tid(c_tid)
+                if c_norm in current_resolved or c_tid in current_resolved or c_canon in current_resolved:
                     msg = f"TASK_GRAPH_UPDATED: Ticket {c_tid} verified resolved via task graph / frontmatter inspection."
-                    out.write(f"{msg}\n")
-                    out.flush()
-                    return 0, msg
+                    blocking_c = _non_quiescent_spawned([c_canon])
+                    if not blocking_c:
+                        out.write(f"{msg}\n")
+                        out.flush()
+                        return 0, msg
+                    deferred_signals.setdefault(c_canon, msg)
+                    pending_quiescence_tids.update(blocking_c)
 
         # Check 3: Check if all tickets in issues/ are resolved
         if issues_dir.is_dir():
@@ -3924,14 +3992,21 @@ def watch_for_signals(
                         all_done = False
                         break
                 if all_done:
-                    msg = "DAG_COMPLETED: All tickets in task graph are resolved."
-                    out.write(f"{msg}\n")
-                    out.flush()
-                    return 0, msg
+                    blocking_all = _non_quiescent_spawned(norm_spawned_convs.keys())
+                    if not blocking_all:
+                        msg = "DAG_COMPLETED: All tickets in task graph are resolved."
+                        out.write(f"{msg}\n")
+                        out.flush()
+                        return 0, msg
+                    pending_quiescence_tids.update(blocking_all)
 
         # Check 4: Stateful Worker Stall Detection per [STALL-01] and [STALL-02]
+        for pq_tid in list(pending_quiescence_tids):
+            if not _non_quiescent_spawned([pq_tid]):
+                pending_quiescence_tids.discard(pq_tid)
+
         in_progress_tickets = _scan_in_progress_tickets(task_graph_file, issues_dir)
-        active_tids = set(in_progress_tickets.keys())
+        active_tids = set(in_progress_tickets.keys()) | pending_quiescence_tids
 
         for tracked_tid in list(known_snapshots.keys()):
             if tracked_tid not in active_tids:
@@ -3985,7 +4060,9 @@ def watch_for_signals(
                 git_mtime = 0.0
 
             transcript_mtime: float = 0.0
-            conv_id = initial_spawned_conversations.get(tid) if initial_spawned_conversations else None
+            conv_id = norm_spawned_convs.get(tid) or (
+                initial_spawned_conversations.get(tid) if initial_spawned_conversations else None
+            )
             probe = probe_worker_activity(
                 resolved_feature,
                 tid,

@@ -16,7 +16,7 @@ Usage: ./scripts/report-phase.sh <phase> <verdict> [OPTIONS]
 Dedicated Phase Reporting CLI Helper (delegates to scripts/agy-matt report).
 
 Arguments:
-  <phase>                     Evaluation phase ('code-review', 'security-audit', 'pr', 'retro')
+  <phase>                     Evaluation phase ('code-review', 'security-audit', 'pr')
   <verdict>                   Evaluation verdict ('PASS', 'FAIL')
 
 Options:

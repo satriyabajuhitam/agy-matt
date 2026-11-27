@@ -91,7 +91,6 @@ def _make_phases(
     p5_status: str = "⏳ ready-for-review",
     p6_status: str = "⬜ pending",
     p7_status: str = "⬜ pending",
-    p8_status: str = "⬜ pending",
 ) -> dict[str, PhaseState]:
     return {
         "1": PhaseState(status="✅ completed", deliverable="`GLOSSARY.md`, `docs/adr/`"),
@@ -113,12 +112,6 @@ def _make_phases(
         "7": PhaseState(
             status=p7_status,
             deliverable="Draft PR & Spec Reconciliation",
-            verdict=None,
-            fixLoopCount=0,
-        ),
-        "8": PhaseState(
-            status=p8_status,
-            deliverable="Automated Checks & Hooks",
             verdict=None,
             fixLoopCount=0,
         ),
@@ -277,11 +270,15 @@ class TestEvaluationPhaseEngine(unittest.TestCase):
             st = load_state(feat_dir)
             self.assertEqual(st.phases["7"].status, "✅ completed")
             self.assertEqual(st.phases["7"].verdict, "PASS")
-            self.assertEqual(st.phases["8"].status, "⏳ ready-for-retro")
+            self.assertEqual(tuple(st.phases.keys()), ("1", "2", "3", "4", "5", "6", "7"))
+            self.assertNotIn("8", st.phases)
             self.assertEqual(st.activePhase, "pr")
 
             # Verify every markdown table row has exact 5 columns and Phase 7 has clean Status/Deliverable
             tg_text = (feat_dir / "task-graph.md").read_text(encoding="utf-8")
+            self.assertIn("> **Current Stage**: Stage III — Completed & Shipped (2/2 resolved)", tg_text)
+            self.assertNotIn("## Stage IV", tg_text)
+            self.assertNotIn("ready-for-retro", tg_text)
             table_rows = [ln for ln in tg_text.splitlines() if ln.strip().startswith("|")]
             self.assertTrue(table_rows)
             for row in table_rows:
@@ -299,8 +296,8 @@ class TestEvaluationPhaseEngine(unittest.TestCase):
             self.assertIn("Command Center", banner)
             self.assertIn("Recommend-and-Stop", banner)
 
-    def test_circuit_breaker_escalated_to_human_and_security_audit_and_retro(self) -> None:
-        """Circuit breaker triggers ⚠️ escalated-to-human at fixLoopCount >= 2; Phase 6 & 8 transitions work."""
+    def test_circuit_breaker_escalated_to_human_and_security_audit_and_pr(self) -> None:
+        """Circuit breaker triggers ⚠️ escalated-to-human at fixLoopCount >= 2; Phase 6 & 7 transitions work cleanly."""
         with tempfile.TemporaryDirectory() as tmpdir:
             repo = Path(tmpdir)
             _init_git_repo(repo, branch="main")
@@ -330,7 +327,7 @@ class TestEvaluationPhaseEngine(unittest.TestCase):
             self.assertEqual(st.activePhase, "escalation")
             self.assertIn("🛑 STOP TURN", r2.banner)
 
-            # Recover via PASS -> security-audit -> pr -> retro
+            # Recover via PASS -> security-audit -> pr
             report_phase(feat_dir, "code-review", "PASS")
             start_phase(feat_dir, "security-audit")
             report_phase(feat_dir, "security-audit", "PASS", critical_findings=0, high_findings=0)
@@ -340,15 +337,13 @@ class TestEvaluationPhaseEngine(unittest.TestCase):
 
             start_phase(feat_dir, "pr")
             report_phase(feat_dir, "pr", "PASS")
-            start_phase(feat_dir, "retro")
             st = load_state(feat_dir)
-            self.assertEqual(st.phases["8"].status, "🟡 in-progress")
+            self.assertEqual(st.phases["7"].status, "✅ completed")
+            self.assertEqual(st.activePhase, "pr")
+            self.assertEqual(tuple(st.phases.keys()), ("1", "2", "3", "4", "5", "6", "7"))
             tg = (feat_dir / "task-graph.md").read_text(encoding="utf-8")
-            self.assertIn("Stage IV — Retrospective", tg)
-
-            report_phase(feat_dir, "retro", "PASS")
-            st = load_state(feat_dir)
-            self.assertEqual(st.phases["8"].status, "✅ completed")
+            self.assertIn("Stage III — Completed & Shipped", tg)
+            self.assertNotIn("Stage IV", tg)
 
     def test_start_phase_prerequisites_and_git_lock_and_invalid_inputs(self) -> None:
         """Prerequisite gates, .git/index.lock guard, and invalid phase/verdict rejection fail fast."""
@@ -395,7 +390,7 @@ class TestEvaluationPhaseEngine(unittest.TestCase):
                 start_phase(feat_dir, "security-audit")
             with self.assertRaises(StateConflictError):
                 start_phase(feat_dir, "pr")
-            with self.assertRaises(StateConflictError):
+            with self.assertRaises(StateValidationError):
                 start_phase(feat_dir, "retro")
 
             # Git lock blocks start_phase and report_phase without mutating state.json
@@ -408,6 +403,111 @@ class TestEvaluationPhaseEngine(unittest.TestCase):
                 report_phase(feat_dir, "code-review", "PASS")
             self.assertEqual((feat_dir / "state.json").read_bytes(), before_bytes)
             lock_file.unlink()
+
+    def test_cli_06_and_edge_cli_03_pr_pass_terminates_cleanly_and_is_idempotent(self) -> None:
+        """[CLI-06] & [EDGE-CLI-03] report_phase('pr', 'PASS') terminates cleanly at Stage III Completed & Shipped and stays idempotent."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            _init_git_repo(repo, branch="main")
+            sha1 = _commit_file(repo, "src/a.py", "a = 1\n", "feat(01): implement a")
+            feat_dir = _setup_feature(
+                repo,
+                branch="main",
+                phases=_make_phases(
+                    "demo-feat",
+                    p4_status="✅ completed (1/1 resolved)",
+                    p5_status="✅ completed",
+                    p6_status="⏭️ bypassed (0 attack surface files)",
+                    p7_status="🟡 in-progress",
+                ),
+                tickets={
+                    "01": TicketState(
+                        file="01-a.md",
+                        title="Implement A",
+                        blockers=[],
+                        seam="src/a.py#a",
+                        status="resolved",
+                        commitSha=sha1,
+                    )
+                },
+            )
+            _write_ticket_md(feat_dir / "issues", "01-a.md", "01", "Implement A", "resolved", verified_commit=sha1[:7])
+
+            r1 = report_phase(feat_dir, "pr", "PASS", summary="PR opened")
+            tg1 = (feat_dir / "task-graph.md").read_text(encoding="utf-8")
+            self.assertIn("🛑 STOP TURN", r1.banner)
+            self.assertIn("> **Current Stage**: Stage III — Completed & Shipped (1/1 resolved)", tg1)
+            self.assertNotIn("## Stage IV", tg1)
+            self.assertNotIn("ready-for-retro", tg1)
+
+            st1 = load_state(feat_dir)
+            self.assertEqual(tuple(st1.phases.keys()), ("1", "2", "3", "4", "5", "6", "7"))
+            self.assertEqual(st1.phases["7"].status, "✅ completed")
+            self.assertEqual(st1.phases["7"].verdict, "PASS")
+            self.assertEqual(st1.activePhase, "pr")
+
+            r2 = report_phase(feat_dir, "pr", "PASS", summary="PR opened")
+            tg2 = (feat_dir / "task-graph.md").read_text(encoding="utf-8")
+            self.assertIn("🛑 STOP TURN", r2.banner)
+            self.assertEqual(tg1, tg2)
+
+            st2 = load_state(feat_dir)
+            self.assertEqual(tuple(st2.phases.keys()), ("1", "2", "3", "4", "5", "6", "7"))
+            self.assertEqual(st2.phases["7"].status, "✅ completed")
+            self.assertEqual(st2.phases["7"].verdict, "PASS")
+            self.assertEqual(st2.activePhase, "pr")
+
+    def test_err_cli_03_retro_rejected_in_phase_engine(self) -> None:
+        """[ERR-CLI-03] start_phase and report_phase reject retro/retrospective/8 with on-demand Engineering Operation diagnostic."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            _init_git_repo(repo, branch="main")
+            sha1 = _commit_file(repo, "src/a.py", "a = 1\n", "feat(01): implement a")
+            feat_dir = _setup_feature(
+                repo,
+                branch="main",
+                phases=_make_phases(
+                    "demo-feat",
+                    p4_status="✅ completed (1/1 resolved)",
+                    p5_status="✅ completed",
+                    p6_status="✅ completed",
+                    p7_status="✅ completed",
+                ),
+                tickets={
+                    "01": TicketState(
+                        file="01-a.md",
+                        title="Implement A",
+                        blockers=[],
+                        seam="src/a.py#a",
+                        status="resolved",
+                        commitSha=sha1,
+                    )
+                },
+            )
+            _write_ticket_md(feat_dir / "issues", "01-a.md", "01", "Implement A", "resolved", verified_commit=sha1[:7])
+            state_before = (feat_dir / "state.json").read_bytes()
+
+            for bad_phase in ("retro", "retrospective", "8", "/retro", " /retro ", "phase-8"):
+                with self.subTest(bad_phase=bad_phase):
+                    with self.assertRaises(StateValidationError) as ctx_start:
+                        start_phase(feat_dir, bad_phase)
+                    msg_start = str(ctx_start.exception)
+                    self.assertIn("/retro", msg_start)
+                    self.assertIn("Engineering Operation", msg_start)
+                    self.assertIn("task-graph.md", msg_start)
+                    self.assertIn("code-review", msg_start)
+                    self.assertIn("security-audit", msg_start)
+                    self.assertIn("pr", msg_start)
+
+                    with self.assertRaises(StateValidationError) as ctx_report:
+                        report_phase(feat_dir, bad_phase, "PASS")
+                    msg_report = str(ctx_report.exception)
+                    self.assertIn("/retro", msg_report)
+                    self.assertIn("Engineering Operation", msg_report)
+                    self.assertIn("task-graph.md", msg_report)
+
+            self.assertEqual((feat_dir / "state.json").read_bytes(), state_before)
+            self.assertFalse((feat_dir / "task-graph.md").exists())
 
 
 class TestJsonFirstStrictReconciler(unittest.TestCase):

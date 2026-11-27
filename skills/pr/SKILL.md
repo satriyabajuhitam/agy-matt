@@ -299,7 +299,7 @@ Accompany the blast radius with 1–2 sentences outlining potential ramification
    - Archive or remove temporary `.scratch/pr-body.md`.
    - Output the published PR URL and branch name for the developer.
    - **Command Center Report Directive**: Instruct the operator to return to the Command Center session to report PR publication or proceed with workflow archival.
-   - **Strict Prohibition of Autonomous Phase 8 (`/retro`) Prompts**: Under Command Center Prompt Exclusivity, the delivery session is strictly forbidden from autonomously evaluating, synthesizing, or recommending Phase 8 (`/retro`) starter prompts or downstream commands in the PR tab.
+   - **Strict Prohibition of Autonomous `/retro` Prompts**: Main Flow terminates cleanly at Phase 7 (`/pr`). Under Command Center Prompt Exclusivity, the delivery session is strictly forbidden from autonomously evaluating, synthesizing, or recommending on-demand `/retro` starter prompts or downstream commands in the PR tab.
    - Conclude turn immediately under **Recommend-and-Stop**.
 
 ---

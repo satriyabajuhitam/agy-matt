@@ -53,7 +53,6 @@ def _default_phases() -> dict[str, PhaseState]:
         "5": PhaseState(status="⬜ pending", deliverable="`.scratch/demo/code-review.md`", verdict=None, fixLoopCount=0),
         "6": PhaseState(status="⬜ pending", deliverable="`.scratch/demo/security-audit.md`", verdict=None, fixLoopCount=0),
         "7": PhaseState(status="⬜ pending", deliverable="Draft PR & Spec Reconciliation"),
-        "8": PhaseState(status="⬜ pending", deliverable="Automated Checks & Hooks"),
     }
 
 
@@ -75,7 +74,6 @@ def _valid_state_payload() -> dict[str, object]:
             "5": {"status": "⬜ pending", "deliverable": "`.scratch/demo-feature/code-review.md`", "verdict": None, "fixLoopCount": 0, "updatedAt": None},
             "6": {"status": "⬜ pending", "deliverable": "`.scratch/demo-feature/security-audit.md`", "verdict": None, "fixLoopCount": 0, "updatedAt": None},
             "7": {"status": "⬜ pending", "deliverable": "Draft PR & Spec Reconciliation", "verdict": None, "fixLoopCount": 0, "updatedAt": None},
-            "8": {"status": "⬜ pending", "deliverable": "Automated Checks & Hooks", "verdict": None, "fixLoopCount": 0, "updatedAt": None},
         },
         "tickets": {
             "01": {
@@ -165,7 +163,7 @@ class TestFeatureStateStore(unittest.TestCase):
             ):
                 self.assertIn(key, raw)
 
-            self.assertEqual(set(raw["phases"].keys()), {"1", "2", "3", "4", "5", "6", "7", "8"})
+            self.assertEqual(set(raw["phases"].keys()), {"1", "2", "3", "4", "5", "6", "7"})
             self.assertEqual(set(raw["tickets"].keys()), {"01", "02"})
             self.assertIsInstance(raw["tickets"]["02"]["blockers"], list)
             self.assertEqual(raw["tickets"]["02"]["blockers"], ["01"])
@@ -297,18 +295,18 @@ class TestFeatureStateStore(unittest.TestCase):
         payload_bad_tickets["tickets"] = ["01"]
         cases.append(("non_mapping_tickets", json.dumps(payload_bad_tickets), "tickets"))
 
-        # 4. Phase key outside "1".."8" and missing phase key
+        # 4. Phase key outside "1".."7" and missing phase key
         payload_extra_phase = _valid_state_payload()
         phases_extra = _as_object_dict(payload_extra_phase["phases"])
         phases_extra["9"] = {"status": "⬜ pending", "deliverable": "extra", "verdict": None, "fixLoopCount": 0, "updatedAt": None}
         payload_extra_phase["phases"] = phases_extra
-        cases.append(("phase_key_outside_1_8", json.dumps(payload_extra_phase), "phases"))
+        cases.append(("phase_key_outside_1_7", json.dumps(payload_extra_phase), "phases"))
 
         payload_missing_phase = _valid_state_payload()
         phases_missing = _as_object_dict(payload_missing_phase["phases"])
-        del phases_missing["8"]
+        del phases_missing["7"]
         payload_missing_phase["phases"] = phases_missing
-        cases.append(("missing_phase_8", json.dumps(payload_missing_phase), "phases"))
+        cases.append(("missing_phase_7", json.dumps(payload_missing_phase), "phases"))
 
         # 5. Negative fixLoopCount and bool fixLoopCount
         for bad_loop_name, bad_loop_val in (("negative", -1), ("bool", True)):
@@ -543,6 +541,185 @@ class TestFeatureStateStore(unittest.TestCase):
             self.assertEqual(remigrated.activePhase, "code-review")
             self.assertEqual(state_path.read_bytes(), state_bytes)
             self.assertEqual(session_path.read_bytes(), session_bytes)
+
+    def test_state_04_silent_strip_legacy_phase_8_and_normalize_active_phase(self) -> None:
+        """[STATE-04] load_state silently strips legacy phases['8'] and normalizes activePhase retro/retrospective/8 to pr."""
+        for legacy_active in ("retro", "retrospective", "8", "/retro", "phase-8"):
+            with self.subTest(legacy_active=legacy_active):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    feat_dir = Path(tmpdir) / ".scratch" / "legacy-phase8"
+                    (feat_dir / "issues").mkdir(parents=True)
+                    payload = _valid_state_payload()
+                    payload["activePhase"] = legacy_active
+                    phases = _as_object_dict(payload["phases"])
+                    phases["7"] = {
+                        "status": "✅ completed",
+                        "deliverable": "Draft PR & Spec Reconciliation",
+                        "verdict": "PASS",
+                        "fixLoopCount": 0,
+                        "updatedAt": "2026-11-26T12:10:00Z",
+                    }
+                    phases["8"] = {
+                        "status": "⏳ ready-for-retro",
+                        "deliverable": "Automated Checks & Hooks",
+                        "verdict": None,
+                        "fixLoopCount": 0,
+                        "updatedAt": "2026-11-26T12:10:00Z",
+                    }
+                    payload["phases"] = phases
+
+                    state_path = feat_dir / "state.json"
+                    state_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+                    loaded = load_state(feat_dir)
+                    self.assertEqual(tuple(loaded.phases.keys()), ("1", "2", "3", "4", "5", "6", "7"))
+                    self.assertNotIn("8", loaded.phases)
+                    self.assertEqual(loaded.activePhase, "pr")
+                    self.assertEqual(loaded.phases["7"].status, "✅ completed")
+
+                    save_state(feat_dir, loaded)
+                    persisted = json.loads(state_path.read_text(encoding="utf-8"))
+                    self.assertEqual(tuple(persisted["phases"].keys()), ("1", "2", "3", "4", "5", "6", "7"))
+                    self.assertNotIn("8", persisted["phases"])
+                    self.assertEqual(persisted["activePhase"], "pr")
+
+    def test_err_state_03_rejects_phase_8_on_save_and_extra_keys_on_load(self) -> None:
+        """[ERR-STATE-03] save_state rejects phase key '8' and load_state rejects unrecognized extra keys without mutating disk."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = Path(tmpdir) / ".scratch" / "err-state-03"
+            (feat_dir / "issues").mkdir(parents=True)
+
+            valid_phases = _default_phases()
+            bad_phases = dict(valid_phases)
+            bad_phases["8"] = PhaseState(status="⬜ pending", deliverable="Automated Checks & Hooks")
+            bad_state = FeatureState(
+                schemaVersion=2,
+                feature="err-state-03",
+                title="Err State 03",
+                mission="Verify Phase 8 rejection on write.",
+                branch="feat/err-state-03",
+                createdAt="2026-11-26T12:00:00Z",
+                updatedAt="2026-11-26T12:05:00Z",
+                activePhase="pr",
+                phases=bad_phases,
+                tickets={},
+                reviewedCommits=[],
+            )
+
+            good_state = FeatureState(
+                schemaVersion=2,
+                feature="err-state-03",
+                title="Err State 03",
+                mission="Verify Phase 8 rejection on write.",
+                branch="feat/err-state-03",
+                createdAt="2026-11-26T12:00:00Z",
+                updatedAt="2026-11-26T12:05:00Z",
+                activePhase="pr",
+                phases=valid_phases,
+                tickets={},
+                reviewedCommits=[],
+            )
+            state_path = save_state(feat_dir, good_state)
+            before_bytes = state_path.read_bytes()
+
+            with self.assertRaises(StateValidationError) as ctx_save:
+                save_state(feat_dir, bad_state)
+            self.assertIn("8", str(ctx_save.exception))
+            self.assertEqual(state_path.read_bytes(), before_bytes)
+
+            for bad_key in ("0", "9", "retro", "foo"):
+                with self.subTest(bad_key=bad_key):
+                    payload = _valid_state_payload()
+                    phases_obj = _as_object_dict(payload["phases"])
+                    phases_obj[bad_key] = {
+                        "status": "⬜ pending",
+                        "deliverable": "extra",
+                        "verdict": None,
+                        "fixLoopCount": 0,
+                        "updatedAt": None,
+                    }
+                    payload["phases"] = phases_obj
+                    raw_bytes = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+                    state_path.write_bytes(raw_bytes)
+                    with self.assertRaises(StateValidationError) as ctx_load:
+                        load_state(feat_dir)
+                    self.assertIn(bad_key, str(ctx_load.exception))
+                    self.assertEqual(state_path.read_bytes(), raw_bytes)
+
+    def test_edge_state_04_migrate_legacy_session_strips_phase_8_and_retro_overrides(self) -> None:
+        """[EDGE-STATE-04] migrate_legacy_session strips 8/retro/retrospective phaseOverrides and normalizes activePhase to pr."""
+        for legacy_active in ("retro", "retrospective", "8", "/retro", "phase-8"):
+            with self.subTest(legacy_active=legacy_active):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    feat_dir = Path(tmpdir) / ".scratch" / "legacy-mig"
+                    (feat_dir / "issues").mkdir(parents=True)
+                    session_path = feat_dir / "session.json"
+                    legacy_session: dict[str, object] = {
+                        "feature": "legacy-mig",
+                        "createdAt": "2026-11-26T10:00:00Z",
+                        "activePhase": legacy_active,
+                        "fixLoopCount": 0,
+                        "reviewedCommits": [],
+                        "phaseOverrides": {
+                            "7": "✅ completed",
+                            "8": "⏳ ready-for-retro",
+                            "retro": "⬜ pending",
+                            "/retro": "⬜ pending",
+                            "retrospective": "🟡 in-progress",
+                            "phase-8": "⬜ pending",
+                        },
+                    }
+                    orig_bytes = (json.dumps(legacy_session, indent=2) + "\n").encode("utf-8")
+                    session_path.write_bytes(orig_bytes)
+
+                    migrated = migrate_legacy_session(feat_dir)
+                    self.assertEqual(migrated.activePhase, "pr")
+                    self.assertEqual(tuple(migrated.phases.keys()), ("1", "2", "3", "4", "5", "6", "7"))
+                    self.assertEqual(migrated.phases["7"].status, "✅ completed")
+                    self.assertNotIn("8", migrated.phases)
+                    self.assertEqual(session_path.read_bytes(), orig_bytes)
+
+                    persisted = json.loads((feat_dir / "state.json").read_text(encoding="utf-8"))
+                    self.assertEqual(tuple(persisted["phases"].keys()), ("1", "2", "3", "4", "5", "6", "7"))
+                    self.assertEqual(persisted["activePhase"], "pr")
+
+    def test_edge_state_05_read_only_and_post_save_load_state_idempotency(self) -> None:
+        """[EDGE-STATE-05] Repeated load_state calls do not mutate disk and post-save reloads remain idempotent."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = Path(tmpdir) / ".scratch" / "idempotent-strip"
+            (feat_dir / "issues").mkdir(parents=True)
+            payload = _valid_state_payload()
+            payload["activePhase"] = "retro"
+            phases = _as_object_dict(payload["phases"])
+            phases["8"] = {
+                "status": "⏳ ready-for-retro",
+                "deliverable": "Automated Checks & Hooks",
+                "verdict": None,
+                "fixLoopCount": 0,
+                "updatedAt": None,
+            }
+            payload["phases"] = phases
+
+            state_path = feat_dir / "state.json"
+            orig_bytes = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+            state_path.write_bytes(orig_bytes)
+
+            first = load_state(feat_dir)
+            second = load_state(feat_dir)
+            self.assertEqual(state_path.read_bytes(), orig_bytes)
+            self.assertEqual(first, second)
+            self.assertEqual(first.activePhase, "pr")
+            self.assertEqual(tuple(first.phases.keys()), ("1", "2", "3", "4", "5", "6", "7"))
+
+            save_state(feat_dir, first)
+            cleaned_bytes = state_path.read_bytes()
+            self.assertNotEqual(cleaned_bytes, orig_bytes)
+            third = load_state(feat_dir)
+            fourth = load_state(feat_dir)
+            self.assertEqual(third, first)
+            self.assertEqual(fourth, first)
+            self.assertEqual(state_path.read_bytes(), cleaned_bytes)
+            self.assertNotIn('"8"', cleaned_bytes.decode("utf-8"))
 
     def test_state_02_edge_corrupt_session_and_fenced_ticket_metadata(self) -> None:
         """[STATE-02] Corrupt session.json raises StateValidationError and fenced ticket examples do not overwrite frontmatter."""
@@ -1195,6 +1372,23 @@ class TestFeatureStateStore(unittest.TestCase):
                         resolve_feature_dir(repo, feature="alpha")
                 finally:
                     os.chmod(scratch_dir, 0o755)
+
+    def test_is_legacy_retro_phase_and_normalize_ticket_id_helpers(self) -> None:
+        """Shared state helpers classify legacy Phase 8 / retro variants and normalize ticket IDs consistently."""
+        from scripts.agy_matt.state import is_legacy_retro_phase, normalize_ticket_id
+
+        for legacy in ("retro", "retrospective", "8", "/retro", " /RETRO ", "phase-8", "phase_8", "phase 8"):
+            with self.subTest(legacy=legacy):
+                self.assertTrue(is_legacy_retro_phase(legacy))
+
+        for non_legacy in ("1", "7", "pr", "code-review", "security-audit", "", "80"):
+            with self.subTest(non_legacy=non_legacy):
+                self.assertFalse(is_legacy_retro_phase(non_legacy))
+
+        self.assertEqual(normalize_ticket_id("#1"), "01")
+        self.assertEqual(normalize_ticket_id("01"), "01")
+        self.assertEqual(normalize_ticket_id("ticket-2"), "02")
+        self.assertEqual(normalize_ticket_id("03-core.md"), "03")
 
 
 if __name__ == "__main__":
