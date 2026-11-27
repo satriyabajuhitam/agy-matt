@@ -169,8 +169,8 @@ A cross-examination procedure during architectural design exploration where comp
 _Avoid_: Design review, peer check
 
 **Workspace-Level Plugin Invariant**:
-The architectural recommendation designating workspace-scoped installation (`.agents/plugins/agy-matt`) as the preferred deployment pattern for per-project context isolation, while ensuring global GitHub-based installation (`~/.gemini/config/plugins/agy-matt`) operates safely without false-positive gate blocks or broken integrity checks.
-_Avoid_: Hardcoded global path assumption, unguarded global stop hook
+The mandatory architectural rule enforcing strictly workspace-scoped plugin installation (`.agents/plugins/agy-matt/`) from GitHub with zero global installation (`~/.gemini/config/plugins/agy-matt`) and zero global PATH binaries (`~/.local/bin/agy-matt`), guaranteeing per-project context isolation while retaining defense-in-depth lifecycle guards against manual global placement.
+_Avoid_: Dual-scope global installation, hardcoded global path assumption, unguarded global stop hook
 
 **No-Project Gate Bypass**:
 The lifecycle guard in the Adaptive Quality Gate (`scripts/internal/adaptive_gate.py`) that immediately disarms (`{}`) when a hook stdin payload lacks a valid active `workspacePaths` entry (such as no-project CLI sessions) or resolves onto the plugin's own installation directory without an explicit CLI `--root` override.
@@ -819,8 +819,8 @@ The default model routing invariant requiring all bundled subagents (`agents/*.m
 _Avoid_: Hardcoded legacy tier pinning, silent model downgrading, forced `--model=flash` default
 
 **Unified Plugin CLI**:
-The single canonical plugin-root-aware command-line entrypoint (`scripts/agy-matt <subcommand>`, symlinkable to `~/.local/bin/agy-matt`) exposing `spawn`, `claim`, `resolve`, `report`, `render`, `reconcile`, `spec`, and `status` backed by `scripts/agy_matt/`, replacing fragile shell fallback chains and hardcoded workspace `./scripts/...` assumptions while keeping legacy `.sh` files as thin delegating shims.
-_Avoid_: Shell `&& ... || ...` fallback chains, workspace-hardcoded `./scripts/` paths, fragmented script entrypoints
+The single canonical, workspace-scoped plugin-root-aware command-line entrypoint (`.agents/plugins/agy-matt/scripts/agy-matt <subcommand>`) exposing `spawn`, `claim`, `resolve`, `report`, `render`, `reconcile`, `spec`, `status`, and `update` backed by `scripts/agy_matt/`, eliminating global PATH symlinks (`~/.local/bin/agy-matt`), fragile shell fallback chains, and hardcoded workspace `./scripts/...` assumptions while keeping legacy `.sh` files as thin delegating shims.
+_Avoid_: Global CLI symlink (`~/.local/bin/agy-matt`), shell `&& ... || ...` fallback chains, workspace-hardcoded `./scripts/` paths, fragmented script entrypoints
 
 **Inactivity-Based Stall Detection**:
 The worker health monitoring heuristic that measures real inactivity by combining `state.json` / `execution-state.json` timestamps with worker `transcript.jsonl` modification times, distinguishing healthy long-running workers from genuinely hung sessions rather than tripping false alarms on wall-clock duration.
@@ -849,6 +849,26 @@ _Avoid_: Silently patching vendor bundle, mixing upstream plugin bugs with consu
 **Three-Stage Main Flow Lifecycle**:
 The canonical 3-stage, 7-phase delivery pipeline tracked by `state.json` (`PHASE_KEYS = ("1".."7")`) and `task-graph.md` (`Stage I: Inception & Architecture` Phases 1–3, `Stage II: Implementation Swarm` Phase 4, and `Stage III: Verification & Delivery` Phases 5–7 terminating cleanly at `/pr`), positioning `/retro` strictly as an on-demand Engineering Operation.
 _Avoid_: Mandatory Stage IV retrospective gate, lingering Phase 8 `ready-for-retro` status
+
+**Global Install Prohibition**:
+The distribution policy strictly forbidding global machine-level installation (`~/.gemini/config/plugins/agy-matt`) and global CLI symlinks (`~/.local/bin/agy-matt`), enforcing hard non-zero rejection of `--global` flags across all installers while providing an explicit `--purge-global` cleanup mechanism for legacy installations.
+_Avoid_: Dual-scope global support, silent global fallback, machine-wide plugin symlinks
+
+**Isolated Physical Self-Hosting**:
+The dogfooding deployment model inside the `agy-matt` authoring repository where the active workspace plugin (`.agents/plugins/agy-matt/`) is installed as a gitignored, standalone physical runtime bundle fetched from GitHub rather than a `../..` symlink, eliminating self-bricking during feature-branch edits to `skills/`, `rules/`, or `scripts/`.
+_Avoid_: Live self-symlink (`../..`), in-place source-as-runtime coupling, committed self-copy
+
+**Atomic Plugin Self-Update**:
+The built-in per-project update mechanism (`.agents/plugins/agy-matt/scripts/agy-matt update`) that downloads and validates the canonical 11-asset runtime bundle from GitHub in a temporary staging directory before atomically replacing `.agents/plugins/agy-matt/` with rollback on failure, enabling independent project updates without external wrapper scripts or Git submodules.
+_Avoid_: Manual copy-paste updates, committed project updater wrappers, in-place partial overwrites
+
+**Authoring-Only Root Manifesto**:
+The strict separation of concerns in the `agy-matt` repository where root `AGENTS.md` carries solely lightweight authoring-repo invariants (language policy, pure plugin layout, startup pointers, and GitHub-first workspace release rules), delegating all engineering standards and workflow rules exclusively to `.agents/plugins/agy-matt/rules/AGENTS.md` to eliminate dual-context duplication.
+_Avoid_: Root skill catalog duplication, bloated root `AGENTS.md`, stale rule mirror
+
+**Safe Self-Bootstrapping Migration**:
+The Expand-Contract sequencing invariant for modifying `agy-matt`'s own distribution and runtime infrastructure without interrupting active dogfooding workflows: isolating `.agents/plugins/agy-matt/` to a physical GitHub snapshot first, expanding replacement tooling before contracting legacy flags, updating validators and tests in atomic lockstep per slice, and purging global installations only after post-merge verification.
+_Avoid_: Big-bang global deletion mid-flight, live symlink self-mutation, unsynchronized parity removals
 
 
 
