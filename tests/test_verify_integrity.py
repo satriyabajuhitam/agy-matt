@@ -341,7 +341,7 @@ class TestFrontmatterValidator(unittest.TestCase):
             agent_dir.mkdir(parents=True)
             agent_file = agent_dir / "sample-agent.md"
             agent_file.write_text(
-                "---\nname: sample-agent\ndescription: Valid agent\ntools:\n  - view_file\n---\n# Prompt\n",
+                "---\nname: sample-agent\ndescription: Valid agent\nmodel: inherit\ntools:\n  - view_file\n---\n# Prompt\n",
                 encoding="utf-8",
             )
             errors = self.validator.validate_agent(agent_file)
@@ -353,7 +353,7 @@ class TestFrontmatterValidator(unittest.TestCase):
             agent_dir.mkdir(parents=True)
             agent_file = agent_dir / "sample-agent.md"
             agent_file.write_text(
-                "---\nname: wrong-agent-name\ndescription: Valid agent\ntools:\n  - view_file\n---\n# Prompt\n",
+                "---\nname: wrong-agent-name\ndescription: Valid agent\nmodel: inherit\ntools:\n  - view_file\n---\n# Prompt\n",
                 encoding="utf-8",
             )
             errors = self.validator.validate_agent(agent_file)
@@ -365,11 +365,69 @@ class TestFrontmatterValidator(unittest.TestCase):
             agent_dir.mkdir(parents=True)
             agent_file = agent_dir / "sample-agent.md"
             agent_file.write_text(
-                "---\nname: sample-agent\ndescription: Valid agent\n---\n# Prompt\n",
+                "---\nname: sample-agent\ndescription: Valid agent\nmodel: inherit\n---\n# Prompt\n",
                 encoding="utf-8",
             )
             errors = self.validator.validate_agent(agent_file)
             self.assertTrue(any("tools" in err.message for err in errors))
+
+    def test_model_inh_01_live_agents_declare_inherit_and_drop_flash_default(self) -> None:
+        """[MODEL-INH-01] All 8 agents/*.md declare model: inherit and implement-spawn omits --model=flash default."""
+        agents_dir = REPO_ROOT / "agents"
+        agent_files = sorted(agents_dir.glob("*.md"))
+        self.assertEqual(len(agent_files), 8, f"Expected 8 bundled agents, got {len(agent_files)}")
+        for agent_file in agent_files:
+            with self.subTest(agent=agent_file.name):
+                data = parse_frontmatter(agent_file.read_text(encoding="utf-8"))
+                self.assertEqual(data.get("model"), "inherit", f"{agent_file.name} must declare model: inherit")
+                errors = self.validator.validate_agent(agent_file)
+                self.assertEqual(errors, [], f"Expected 0 errors for {agent_file.name}, got: {errors}")
+
+        implement_spawn_skill = (REPO_ROOT / "skills" / "implement-spawn" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("--model=flash", implement_spawn_skill)
+        self.assertNotRegex(implement_spawn_skill, r"(?i)default:\s*`?flash`?")
+
+    def test_err_model_inh_01_rejects_pinned_or_missing_agent_model(self) -> None:
+        """[ERR-MODEL-INH-01] Rejects model: pro, model: flash, empty model, or missing model with AGENT_MODEL_POLICY_VIOLATION and exit 1."""
+        import subprocess
+
+        bad_cases = [
+            ("code-reviewer.md", "model: pro\n"),
+            ("primary-researcher.md", "model: flash\n"),
+            ("sample-agent.md", ""),
+            ("sample-agent.md", 'model: ""\n'),
+        ]
+        for filename, model_line in bad_cases:
+            stem = filename[:-3]
+            with self.subTest(filename=filename, model_line=model_line.strip()):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    agent_dir = Path(tmpdir) / "agents"
+                    agent_dir.mkdir(parents=True)
+                    agent_file = agent_dir / filename
+                    agent_file.write_text(
+                        f"---\nname: {stem}\ndescription: Test agent\n{model_line}tools:\n  - view_file\n---\n# Prompt\n",
+                        encoding="utf-8",
+                    )
+                    errors = self.validator.validate_agent(agent_file)
+                    policy_errors = [e for e in errors if e.category == "AGENT_MODEL_POLICY_VIOLATION"]
+                    self.assertEqual(len(policy_errors), 1, f"Expected AGENT_MODEL_POLICY_VIOLATION, got: {errors}")
+
+        # Full CLI exit code 1 check on a copied workspace with regressed code-reviewer.md
+        verify_py = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / "agents").mkdir(parents=True)
+            real_cr = (REPO_ROOT / "agents" / "code-reviewer.md").read_text(encoding="utf-8")
+            regressed_cr = re.sub(r"(?m)^model:\s*\S+.*$", "model: pro", real_cr)
+            (tmp_root / "agents" / "code-reviewer.md").write_text(regressed_cr, encoding="utf-8")
+            proc = subprocess.run(
+                [sys.executable, str(verify_py), "--root", str(tmp_root)],
+                capture_output=True,
+                text=True,
+                timeout=15.0,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("AGENT_MODEL_POLICY_VIOLATION", proc.stdout + proc.stderr)
 
     def test_skills_harmonized_slicing_content(self):
         to_tickets = REPO_ROOT / "skills" / "to-tickets" / "SKILL.md"
@@ -2545,7 +2603,7 @@ class TestAdaptivePipelineIntegrityValidator(unittest.TestCase):
 
 
 class TestUpstreamTicketStandardsIntegrityValidator(unittest.TestCase):
-    """Verifies Upstream Ticket Standards & Tracer-Bullet Slicing Ceiling invariants ([UP-01], [UP-02])."""
+    """Verifies Upstream Ticket Standards, Cohesive Slice Sizing, Risk-Gated Micro-Swarm, and Ultra-Lean Brief invariants."""
 
     def setUp(self):
         self.validator = ManifestValidator()
@@ -2554,6 +2612,37 @@ class TestUpstreamTicketStandardsIntegrityValidator(unittest.TestCase):
         scanned, errors = self.validator.validate_upstream_ticket_standards(REPO_ROOT)
         self.assertEqual(scanned, 3)
         self.assertEqual(len(errors), 0, f"Expected 0 errors, got: {[e.message for e in errors]}")
+
+    def test_cohesive_slice_sizing_and_canonical_resolve_contracts(self) -> None:
+        """[SLICE-COH-01] [DAG-PARSE-03] Enforces 4-6 cohesive scenarios and canonical agy-matt resolve across templates and skill."""
+        to_tickets_text = (REPO_ROOT / "skills" / "to-tickets" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("Cohesive Slice Sizing", to_tickets_text)
+        self.assertTrue("4–6" in to_tickets_text or "4-6" in to_tickets_text)
+        self.assertIn("agy-matt resolve", to_tickets_text)
+        self.assertNotIn("maximum of 2", to_tickets_text.lower())
+        self.assertNotIn('[ -f "./scripts/resolve-ticket.sh" ] &&', to_tickets_text)
+
+        for tmpl_name in ("ticket-template-local.md", "ticket-template-github.md"):
+            tmpl_text = (REPO_ROOT / "skills" / "to-tickets" / "resources" / tmpl_name).read_text(encoding="utf-8")
+            self.assertTrue("4–6" in tmpl_text or "4-6" in tmpl_text, f"{tmpl_name} must specify 4-6 scenarios")
+            self.assertIn("agy-matt resolve", tmpl_text, f"{tmpl_name} must specify canonical agy-matt resolve")
+            self.assertNotIn('[ -f "./scripts/resolve-ticket.sh" ] &&', tmpl_text, f"{tmpl_name} must retire resolve-ticket.sh fallback chain")
+            self.assertNotIn("max 2 scenarios", tmpl_text.lower(), f"{tmpl_name} must retire Max 2 scenarios")
+            self.assertNotIn("<= 2 scenarios", tmpl_text.lower(), f"{tmpl_name} must retire <= 2 scenarios")
+
+    def test_risk_gated_micro_swarm_and_ultra_lean_brief_live(self) -> None:
+        """[MICRO-RISK-01] [LEAN-BRIEF-01] Verifies calibrated thresholds, <= 250 lines, and Ultra-Lean Step 5 handoffs."""
+        imp_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        imp_lines = imp_path.read_text(encoding="utf-8").splitlines()
+        self.assertLessEqual(len(imp_lines), 250, f"skills/implement/SKILL.md has {len(imp_lines)} lines; must be <= 250")
+
+        scanned_s, errors_s = self.validator.validate_single_hop_builder_invariants(REPO_ROOT)
+        self.assertEqual(scanned_s, 7)
+        self.assertEqual(errors_s, [], f"Expected 0 single-hop builder errors, got: {[e.message for e in errors_s]}")
+
+        scanned_a, errors_a = self.validator.validate_session_anchor_state_invariants(REPO_ROOT)
+        self.assertGreaterEqual(scanned_a, 2)
+        self.assertEqual(errors_a, [], f"Expected 0 session anchor state errors, got: {[e.message for e in errors_a]}")
 
 
 class TestInstallerAssetParityGate(unittest.TestCase):
@@ -3573,13 +3662,13 @@ class TestSandboxGuardrailIntegrityValidator(unittest.TestCase):
         self.validator = ManifestValidator()
 
     def test_sandbox_01_live_repo_invariants_pass(self) -> None:
-        """[SANDBOX-01] Validates that live repository satisfies orchestration sandbox and atomic command invariants."""
+        """[SANDBOX-01], [RULES-CAL-01] Validates that live repository satisfies orchestration sandbox, atomic command, and model-agnostic guardrail invariants."""
         scanned, errors = self.validator.validate_orchestration_invariants(REPO_ROOT)
-        self.assertEqual(scanned, 3, f"Expected 3 orchestration files scanned, got {scanned}")
+        self.assertEqual(scanned, 4, f"Expected 4 orchestration files scanned, got {scanned}")
         self.assertEqual(errors, [], f"Expected 0 errors on live repo, got: {[e.format(REPO_ROOT) for e in errors]}")
 
     def test_sandbox_err_01_flags_missing_first_attempt_bypass_sandbox(self) -> None:
-        """[ERR-SANDBOX-01] ManifestValidator flags omission of First-Attempt BypassSandbox: true directive."""
+        """[ERR-SANDBOX-01] ManifestValidator flags omission of Session-Scoped Sandbox Fallback BypassSandbox: true directive."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_root = Path(tmpdir)
             (tmp_root / "skills" / "implement").mkdir(parents=True, exist_ok=True)
@@ -3592,11 +3681,16 @@ class TestSandboxGuardrailIntegrityValidator(unittest.TestCase):
                 REPO_ROOT / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md",
                 tmp_root / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md",
             )
+            shutil.copy2(
+                REPO_ROOT / "rules" / "gemini-behavior-guardrails.md",
+                tmp_root / "rules" / "gemini-behavior-guardrails.md",
+            )
 
             target_rel_paths = [
                 Path("skills/implement/SKILL.md"),
                 Path("skills/to-spec/SKILL.md"),
                 Path("rules/orchestration/trigger-a-spec-and-implementation.md"),
+                Path("rules/gemini-behavior-guardrails.md"),
             ]
 
             for rel_path in target_rel_paths:
@@ -3607,7 +3701,7 @@ class TestSandboxGuardrailIntegrityValidator(unittest.TestCase):
                 file_path.write_text(corrupted, encoding="utf-8")
 
                 scanned, errors = self.validator.validate_orchestration_invariants(tmp_root)
-                self.assertEqual(scanned, 3)
+                self.assertEqual(scanned, 4)
                 self.assertTrue(
                     any(e.file_path == file_path and "BypassSandbox: true" in e.message for e in errors),
                     f"Expected validation error on {rel_path} for missing BypassSandbox: true, got: {[e.message for e in errors]}",
@@ -3629,18 +3723,23 @@ class TestSandboxGuardrailIntegrityValidator(unittest.TestCase):
                 REPO_ROOT / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md",
                 tmp_root / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md",
             )
+            shutil.copy2(
+                REPO_ROOT / "rules" / "gemini-behavior-guardrails.md",
+                tmp_root / "rules" / "gemini-behavior-guardrails.md",
+            )
 
             target_rel_paths = [
                 Path("skills/implement/SKILL.md"),
                 Path("skills/to-spec/SKILL.md"),
                 Path("rules/orchestration/trigger-a-spec-and-implementation.md"),
+                Path("rules/gemini-behavior-guardrails.md"),
             ]
 
             for rel_path in target_rel_paths:
                 file_path = tmp_root / rel_path
                 orig_text = file_path.read_text(encoding="utf-8")
                 corrupted = re.sub(r"\[EDGE-SANDBOX-01\]", "", orig_text)
-                corrupted = re.sub(r"atomic\s+commands?", "arbitrary commands", corrupted, flags=re.IGNORECASE)
+                corrupted = re.sub(r"atomic\s+(?:unsandboxed\s+)?commands?", "arbitrary commands", corrupted, flags=re.IGNORECASE)
                 corrupted = re.sub(r"without\s+wrapping.*?(?:env|sudo|eval)", "", corrupted, flags=re.IGNORECASE)
                 file_path.write_text(corrupted, encoding="utf-8")
 
@@ -3678,6 +3777,191 @@ class TestSandboxGuardrailIntegrityValidator(unittest.TestCase):
             self.assertTrue(
                 any(expected_trigger.lower() in r.lower() for r in reasons),
                 f"Expected '{expected_trigger}' in reasons for '{cmd}', got: {reasons}",
+            )
+
+
+class TestModelAgnosticGuardrailsAndSandboxCalibration(unittest.TestCase):
+    """
+    Test suite for Ticket 07: Model-Agnostic Agent Behavior Guardrails, Session-Scoped Sandbox Fallback,
+    and Full Gate Alignment. Verifies scenarios [RULES-CAL-01] and [ERR-RULES-CAL-01].
+    """
+
+    def setUp(self) -> None:
+        self.validator = ManifestValidator()
+
+    def _copy_orchestration_fixtures(self, tmp_root: Path) -> None:
+        (tmp_root / "skills" / "implement").mkdir(parents=True, exist_ok=True)
+        (tmp_root / "skills" / "to-spec").mkdir(parents=True, exist_ok=True)
+        (tmp_root / "skills" / "code-review").mkdir(parents=True, exist_ok=True)
+        (tmp_root / "skills" / "security-audit").mkdir(parents=True, exist_ok=True)
+        (tmp_root / "rules" / "orchestration").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / "skills" / "implement" / "SKILL.md", tmp_root / "skills" / "implement" / "SKILL.md")
+        shutil.copy2(REPO_ROOT / "skills" / "to-spec" / "SKILL.md", tmp_root / "skills" / "to-spec" / "SKILL.md")
+        shutil.copy2(REPO_ROOT / "skills" / "code-review" / "SKILL.md", tmp_root / "skills" / "code-review" / "SKILL.md")
+        shutil.copy2(REPO_ROOT / "skills" / "security-audit" / "SKILL.md", tmp_root / "skills" / "security-audit" / "SKILL.md")
+        shutil.copy2(
+            REPO_ROOT / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md",
+            tmp_root / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md",
+        )
+        shutil.copy2(
+            REPO_ROOT / "rules" / "gemini-behavior-guardrails.md",
+            tmp_root / "rules" / "gemini-behavior-guardrails.md",
+        )
+        shutil.copy2(REPO_ROOT / "rules" / "subagent-orchestration.md", tmp_root / "rules" / "subagent-orchestration.md")
+        shutil.copy2(REPO_ROOT / "rules" / "operational-invariants.md", tmp_root / "rules" / "operational-invariants.md")
+        shutil.copy2(REPO_ROOT / "rules" / "AGENTS.md", tmp_root / "rules" / "AGENTS.md")
+
+    def test_rules_cal_01_model_agnostic_guardrails_and_20kb_ceiling(self) -> None:
+        """
+        [RULES-CAL-01] rules/gemini-behavior-guardrails.md retains filename & Sections 1-10,
+        uses '# Agent Behavior Guardrails' with zero 'Gemini & Argon', specifies Session-Scoped
+        Sandbox Fallback + [EDGE-SANDBOX-01], and expanded rules/AGENTS.md <= 20,000 UTF-8 bytes.
+        """
+        guardrails_path = REPO_ROOT / "rules" / "gemini-behavior-guardrails.md"
+        self.assertTrue(guardrails_path.is_file())
+        content = guardrails_path.read_text(encoding="utf-8")
+
+        self.assertRegex(content, r"(?m)^#\s+Agent Behavior Guardrails\b")
+        self.assertNotRegex(content, r"(?i)gemini\s*&\s*argon")
+        for sec_num in range(1, 11):
+            self.assertRegex(content, rf"(?m)^##\s+{sec_num}\.\s+")
+
+        self.assertIn("Session-Scoped Sandbox Fallback", content)
+        self.assertIn("[EDGE-SANDBOX-01]", content)
+
+        rules_count, rule_errors = self.validator.validate_rules(REPO_ROOT / "rules")
+        self.assertGreater(rules_count, 0)
+        self.assertEqual(rule_errors, [], f"validate_rules failed: {rule_errors}")
+
+        expanded_bytes, size_errors = self.validator.validate_rule_size_limit(REPO_ROOT / "rules")
+        self.assertLessEqual(expanded_bytes, 20000, f"Expanded rules/AGENTS.md must be <= 20,000 bytes, got {expanded_bytes}")
+        self.assertEqual(size_errors, [], f"validate_rule_size_limit failed: {size_errors}")
+
+        scanned, orch_errors = self.validator.validate_orchestration_invariants(REPO_ROOT)
+        self.assertEqual(scanned, 4)
+        self.assertEqual(orch_errors, [], f"validate_orchestration_invariants failed: {orch_errors}")
+
+    def test_err_rules_cal_01a_rejects_legacy_branding_and_unconditional_sandbox_bypass(self) -> None:
+        """
+        [ERR-RULES-CAL-01] (a) ManifestValidator rejects 'Gemini & Argon' branding, missing
+        '# Agent Behavior Guardrails' title, or unconditional 'without attempting BypassSandbox: false first'
+        / 'pre-emptive BypassSandbox: true' regressions across guardrails, rules, and Main Flow skills.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            self._copy_orchestration_fixtures(tmp_root)
+            guardrails = tmp_root / "rules" / "gemini-behavior-guardrails.md"
+            orig = guardrails.read_text(encoding="utf-8")
+
+            # Case 1: Reintroduce legacy 'Gemini & Argon' branding and lose '# Agent Behavior Guardrails'
+            guardrails.write_text(
+                orig.replace("# Agent Behavior Guardrails", "# Gemini & Argon Model Behavior Guardrails"),
+                encoding="utf-8",
+            )
+            _, errs_brand = self.validator.validate_orchestration_invariants(tmp_root)
+            self.assertTrue(
+                any(e.category == "ORCHESTRATION_INVARIANT_VIOLATION" and "Gemini & Argon" in e.message for e in errs_brand),
+                f"Expected ORCHESTRATION_INVARIANT_VIOLATION for Gemini & Argon, got: {errs_brand}",
+            )
+            self.assertTrue(
+                any(e.category == "ORCHESTRATION_INVARIANT_VIOLATION" and "# Agent Behavior Guardrails" in e.message for e in errs_brand),
+                f"Expected ORCHESTRATION_INVARIANT_VIOLATION for missing title, got: {errs_brand}",
+            )
+
+            # Case 2: Reintroduce unconditional pre-emptive bypass ('pre-emptive BypassSandbox: true on all hosts')
+            guardrails.write_text(
+                orig + "\n- **Pre-Emptive BypassSandbox: true on all hosts** without attempting BypassSandbox: false first.\n",
+                encoding="utf-8",
+            )
+            _, errs_bypass = self.validator.validate_orchestration_invariants(tmp_root)
+            self.assertTrue(
+                any(e.category == "ORCHESTRATION_INVARIANT_VIOLATION" and "BypassSandbox: false" in e.message for e in errs_bypass),
+                f"Expected ORCHESTRATION_INVARIANT_VIOLATION for unconditional bypass, got: {errs_bypass}",
+            )
+
+            # Case 3: Reintroduce 'pre-emptive BypassSandbox: true' without 'without attempting BypassSandbox: false first'
+            guardrails.write_text(
+                orig + "\n- Always use pre-emptive BypassSandbox: true on all hosts.\n",
+                encoding="utf-8",
+            )
+            _, errs_preemptive = self.validator.validate_orchestration_invariants(tmp_root)
+            self.assertTrue(
+                any(e.category == "ORCHESTRATION_INVARIANT_VIOLATION" and "BypassSandbox: false" in e.message for e in errs_preemptive),
+                f"Expected ORCHESTRATION_INVARIANT_VIOLATION for pre-emptive BypassSandbox: true, got: {errs_preemptive}",
+            )
+            guardrails.write_text(orig, encoding="utf-8")
+
+            # Case 4: Sibling rules/skills regressions (code-review, security-audit, subagent-orchestration, operational-invariants)
+            for rel_path in (
+                Path("skills/code-review/SKILL.md"),
+                Path("skills/security-audit/SKILL.md"),
+                Path("rules/subagent-orchestration.md"),
+            ):
+                p = tmp_root / rel_path
+                p_orig = p.read_text(encoding="utf-8")
+                p.write_text(
+                    p_orig.replace("readonly /etc/*: globs not supported", "sandbox failure"),
+                    encoding="utf-8",
+                )
+                _, errs_sib = self.validator.validate_orchestration_invariants(tmp_root)
+                self.assertTrue(
+                    any(e.file_path == p and e.category == "ORCHESTRATION_INVARIANT_VIOLATION" for e in errs_sib),
+                    f"Expected ORCHESTRATION_INVARIANT_VIOLATION on {rel_path} when glob trigger removed, got: {errs_sib}",
+                )
+                p.write_text(p_orig, encoding="utf-8")
+
+            op_inv = tmp_root / "rules" / "operational-invariants.md"
+            op_orig = op_inv.read_text(encoding="utf-8")
+            op_inv.write_text(op_orig + "\n- Legacy Gemini & Argon note.\n", encoding="utf-8")
+            _, errs_op = self.validator.validate_orchestration_invariants(tmp_root)
+            self.assertTrue(
+                any(e.file_path == op_inv and "Gemini & Argon" in e.message for e in errs_op),
+                f"Expected ORCHESTRATION_INVARIANT_VIOLATION on operational-invariants.md, got: {errs_op}",
+            )
+
+    def test_err_rules_cal_01b_rejects_multiline_code_review_result_regression(self) -> None:
+        """
+        [ERR-RULES-CAL-01] (b) ManifestValidator.validate_session_anchor_state_invariants rejects
+        multi-line CODE_REVIEW_RESULT chat handoff template or 'strictly prohibits emitting a bare 1-line command'.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / "templates").mkdir(parents=True, exist_ok=True)
+            (tmp_root / "skills" / "to-tickets").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO_ROOT / "templates" / "session-anchor.json", tmp_root / "templates" / "session-anchor.json")
+            orig_skill = (REPO_ROOT / "skills" / "to-tickets" / "SKILL.md").read_text(encoding="utf-8")
+            skill_path = tmp_root / "skills" / "to-tickets" / "SKILL.md"
+
+            skill_path.write_text(orig_skill + "\nCODE_REVIEW_RESULT:\n- verdict: PASS\n", encoding="utf-8")
+            _, errs_dump = self.validator.validate_session_anchor_state_invariants(tmp_root)
+            self.assertTrue(
+                any(e.category == "SESSION_ANCHOR_STATE_VIOLATION" and "CODE_REVIEW_RESULT" in e.message for e in errs_dump),
+                f"Expected SESSION_ANCHOR_STATE_VIOLATION for CODE_REVIEW_RESULT, got: {errs_dump}",
+            )
+
+            skill_path.write_text(orig_skill + "\nstrictly prohibits emitting a bare 1-line command.\n", encoding="utf-8")
+            _, errs_prohibit = self.validator.validate_session_anchor_state_invariants(tmp_root)
+            self.assertTrue(
+                any(e.category == "SESSION_ANCHOR_STATE_VIOLATION" and "1-line" in e.message for e in errs_prohibit),
+                f"Expected SESSION_ANCHOR_STATE_VIOLATION for bare 1-line prohibition, got: {errs_prohibit}",
+            )
+
+    def test_err_rules_cal_01c_rejects_rule_size_above_20000_bytes(self) -> None:
+        """
+        [ERR-RULES-CAL-01] (c) ManifestValidator.validate_rule_size_limit emits RULE_SIZE_LIMIT_EXCEEDED
+        when expanded rules/AGENTS.md exceeds 20,000 UTF-8 bytes.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_rules = Path(tmpdir) / "rules"
+            shutil.copytree(REPO_ROOT / "rules", tmp_rules)
+            guardrails = tmp_rules / "gemini-behavior-guardrails.md"
+            guardrails.write_text(guardrails.read_text(encoding="utf-8") + ("\n" + "x" * 2500), encoding="utf-8")
+
+            expanded_bytes, errs = self.validator.validate_rule_size_limit(tmp_rules)
+            self.assertGreater(expanded_bytes, 20000)
+            self.assertTrue(
+                any(e.category == "RULE_SIZE_LIMIT_EXCEEDED" for e in errs),
+                f"Expected RULE_SIZE_LIMIT_EXCEEDED, got: {errs}",
             )
 
 
@@ -3926,21 +4210,27 @@ class TestNativeSwarmCompositionIntegrityValidator(unittest.TestCase):
     def setUp(self) -> None:
         self.validator = ManifestValidator()
 
+    def _seed_swarm_skills(self, tmp_root: Path) -> None:
+        for rel in (
+            Path("skills/implement-spawn/SKILL.md"),
+            Path("skills/to-tickets/SKILL.md"),
+            Path("skills/ask-matt/SKILL.md"),
+        ):
+            dest = tmp_root / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO_ROOT / rel, dest)
+
     def test_lazy_verifier_activation_live_repo_invariants_pass(self) -> None:
-        """[ERR-SWARM-COMP-01] Validates that live repository satisfies native swarm lazy verifier and workspace: 'share' invariants."""
+        """[ERR-SWARM-COMP-01] [DUAL-ENG-01] Validates that live repository satisfies native swarm lazy verifier, workspace: 'share', and Dual-Engine routing invariants."""
         scanned, errors = self.validator.validate_swarm_composition_invariants(REPO_ROOT)
-        self.assertEqual(scanned, 2, f"Expected 2 runbook files scanned, got {scanned}")
+        self.assertEqual(scanned, 3, f"Expected 3 runbook files scanned, got {scanned}")
         self.assertEqual(errors, [], f"Expected 0 errors on live repo, got: {[e.format(REPO_ROOT) for e in errors]}")
 
     def test_lazy_verifier_activation_err_swarm_comp_01_flags_missing_lazy_verifier(self) -> None:
         """[ERR-SWARM-COMP-01] Flags missing Lazy Verifier Activation or premature Turn 1 verifier spawning prohibition."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_root = Path(tmpdir)
-            (tmp_root / "skills" / "implement-spawn").mkdir(parents=True, exist_ok=True)
-            (tmp_root / "skills" / "ask-matt").mkdir(parents=True, exist_ok=True)
-
-            shutil.copy2(REPO_ROOT / "skills" / "implement-spawn" / "SKILL.md", tmp_root / "skills" / "implement-spawn" / "SKILL.md")
-            shutil.copy2(REPO_ROOT / "skills" / "ask-matt" / "SKILL.md", tmp_root / "skills" / "ask-matt" / "SKILL.md")
+            self._seed_swarm_skills(tmp_root)
 
             target_rel_paths = [
                 Path("skills/implement-spawn/SKILL.md"),
@@ -3955,7 +4245,7 @@ class TestNativeSwarmCompositionIntegrityValidator(unittest.TestCase):
                 file_path.write_text(corrupted, encoding="utf-8")
 
                 scanned, errors = self.validator.validate_swarm_composition_invariants(tmp_root)
-                self.assertEqual(scanned, 2)
+                self.assertEqual(scanned, 3)
                 self.assertTrue(
                     any(e.file_path == file_path and ("Lazy Verifier Activation" in e.message or "swarm{action: \"add\"}" in e.message) for e in errors),
                     f"Expected validation error on {rel_path} for missing Lazy Verifier Activation or swarm action add, got: {[e.message for e in errors]}",
@@ -3964,17 +4254,14 @@ class TestNativeSwarmCompositionIntegrityValidator(unittest.TestCase):
                 file_path.write_text(orig_text, encoding="utf-8")
 
     def test_lazy_verifier_activation_err_swarm_comp_01_flags_missing_workspace_share(self) -> None:
-        """[ERR-SWARM-COMP-01] Flags missing workspace: 'share' worktree rule."""
+        """[ERR-SWARM-COMP-01] Flags missing workspace: 'share' worktree rule across all 3 orchestration skills."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_root = Path(tmpdir)
-            (tmp_root / "skills" / "implement-spawn").mkdir(parents=True, exist_ok=True)
-            (tmp_root / "skills" / "ask-matt").mkdir(parents=True, exist_ok=True)
-
-            shutil.copy2(REPO_ROOT / "skills" / "implement-spawn" / "SKILL.md", tmp_root / "skills" / "implement-spawn" / "SKILL.md")
-            shutil.copy2(REPO_ROOT / "skills" / "ask-matt" / "SKILL.md", tmp_root / "skills" / "ask-matt" / "SKILL.md")
+            self._seed_swarm_skills(tmp_root)
 
             target_rel_paths = [
                 Path("skills/implement-spawn/SKILL.md"),
+                Path("skills/to-tickets/SKILL.md"),
                 Path("skills/ask-matt/SKILL.md"),
             ]
 
@@ -3996,11 +4283,7 @@ class TestNativeSwarmCompositionIntegrityValidator(unittest.TestCase):
         """[EDGE-SWARM-COMP-01] Flags missing 1 @verifier per 2–4 @author workers scaling ratio and single-ticket routing."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_root = Path(tmpdir)
-            (tmp_root / "skills" / "implement-spawn").mkdir(parents=True, exist_ok=True)
-            (tmp_root / "skills" / "ask-matt").mkdir(parents=True, exist_ok=True)
-
-            shutil.copy2(REPO_ROOT / "skills" / "implement-spawn" / "SKILL.md", tmp_root / "skills" / "implement-spawn" / "SKILL.md")
-            shutil.copy2(REPO_ROOT / "skills" / "ask-matt" / "SKILL.md", tmp_root / "skills" / "ask-matt" / "SKILL.md")
+            self._seed_swarm_skills(tmp_root)
 
             target_rel_paths = [
                 Path("skills/implement-spawn/SKILL.md"),
@@ -4010,7 +4293,6 @@ class TestNativeSwarmCompositionIntegrityValidator(unittest.TestCase):
             for rel_path in target_rel_paths:
                 file_path = tmp_root / rel_path
                 orig_text = file_path.read_text(encoding="utf-8")
-                # Corrupt scaling ratio
                 corrupted = re.sub(r"1\s*`?@verifier`?\s*per\s*2[–\-]4\s*`?@author", "1 verifier per author", orig_text)
                 file_path.write_text(corrupted, encoding="utf-8")
 
@@ -4021,6 +4303,98 @@ class TestNativeSwarmCompositionIntegrityValidator(unittest.TestCase):
                 )
 
                 file_path.write_text(orig_text, encoding="utf-8")
+
+    def test_dual_eng_01_02_and_edge_01_live_repo_routing_matrix_and_constraints(self) -> None:
+        """[DUAL-ENG-01] [DUAL-ENG-02] [EDGE-DUAL-ENG-01] Verifies Dual-Engine matrix, run_workflow constraints, and Lazy Verifier across all 3 skills."""
+        skill_paths = [
+            REPO_ROOT / "skills" / "implement-spawn" / "SKILL.md",
+            REPO_ROOT / "skills" / "to-tickets" / "SKILL.md",
+            REPO_ROOT / "skills" / "ask-matt" / "SKILL.md",
+        ]
+        for skill_path in skill_paths:
+            text = skill_path.read_text(encoding="utf-8")
+            with self.subTest(skill=skill_path.parent.name):
+                self.assertRegex(text, r"(?i)native\s+`?/swarm`?")
+                self.assertRegex(text, r'workspace:\s*"share"')
+                self.assertRegex(text, r"(?i)agy-matt\s+spawn")
+                self.assertRegex(text, r"(?i)concurrency\s*[=:]?\s*1")
+                self.assertIn("--allow-shared-tree", text)
+                self.assertIn("--frontier", text)
+                self.assertIn("--single-wave", text)
+                self.assertRegex(text, r"(?i)\[PROGRESS\]")
+                self.assertIn("600s", text)
+                self.assertIn("run_workflow", text)
+                self.assertRegex(text, r"(?i)read-only")
+                self.assertRegex(text, r"(?i)ungranted\s+approvals")
+                self.assertRegex(text, r"parallel\(\)")
+                self.assertRegex(text, r"(?i)cancel")
+
+    def test_err_dual_eng_01_rejects_omitted_matrix_or_run_workflow_constraints(self) -> None:
+        """[ERR-DUAL-ENG-01] Rejects missing Dual-Engine matrix, run_workflow constraints, or primary skill >250 lines with exit 1."""
+        import subprocess
+
+        target_rel_paths = [
+            Path("skills/implement-spawn/SKILL.md"),
+            Path("skills/to-tickets/SKILL.md"),
+            Path("skills/ask-matt/SKILL.md"),
+        ]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            self._seed_swarm_skills(tmp_root)
+
+            for rel_path in target_rel_paths:
+                file_path = tmp_root / rel_path
+                orig_text = file_path.read_text(encoding="utf-8")
+
+                # Case A: Omit run_workflow approval & parallel() cancellation constraints
+                corrupted_rw = re.sub(r"run_workflow", "parallel_eval", orig_text)
+                corrupted_rw = re.sub(r"parallel\(\)", "batch()", corrupted_rw)
+                corrupted_rw = re.sub(r"(?i)ungranted\s+approvals", "interactive prompts", corrupted_rw)
+                file_path.write_text(corrupted_rw, encoding="utf-8")
+
+                _, errors_rw = self.validator.validate_swarm_composition_invariants(tmp_root)
+                self.assertTrue(
+                    any(
+                        e.file_path == file_path and e.category == "SWARM_COMPOSITION_INVARIANT_VIOLATION"
+                        for e in errors_rw
+                    ),
+                    f"Expected SWARM_COMPOSITION_INVARIANT_VIOLATION on {rel_path} for missing run_workflow constraints, got: {errors_rw}",
+                )
+
+                # Case B: Omit Dual-Engine standalone sidebar options (concurrency=1 / --allow-shared-tree / --single-wave / 600s)
+                corrupted_de = re.sub(r"agy-matt\s+spawn", "manual-spawn", orig_text, flags=re.IGNORECASE)
+                corrupted_de = re.sub(r"--allow-shared-tree", "--unsafe", corrupted_de)
+                corrupted_de = re.sub(r"600s", "0s", corrupted_de)
+                file_path.write_text(corrupted_de, encoding="utf-8")
+
+                _, errors_de = self.validator.validate_swarm_composition_invariants(tmp_root)
+                self.assertTrue(
+                    any(
+                        e.file_path == file_path and e.category == "SWARM_COMPOSITION_INVARIANT_VIOLATION"
+                        for e in errors_de
+                    ),
+                    f"Expected SWARM_COMPOSITION_INVARIANT_VIOLATION on {rel_path} for missing Dual-Engine spawn matrix, got: {errors_de}",
+                )
+
+                file_path.write_text(orig_text, encoding="utf-8")
+
+        # Case C: Verify primary skill >250 lines still triggers SKILL_LINE_COUNT_EXCEEDED via CLI exit 1
+        verify_py = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / "skills" / "implement").mkdir(parents=True, exist_ok=True)
+            impl_text = (REPO_ROOT / "skills" / "implement" / "SKILL.md").read_text(encoding="utf-8")
+            (tmp_root / "skills" / "implement" / "SKILL.md").write_text(
+                impl_text + ("\n# extra padding line\n" * 60), encoding="utf-8"
+            )
+            proc = subprocess.run(
+                [sys.executable, str(verify_py), "--root", str(tmp_root)],
+                capture_output=True,
+                text=True,
+                timeout=15.0,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("SKILL_LINE_COUNT_EXCEEDED", proc.stdout + proc.stderr)
 
 
 class TestWorkspaceIsolationValidator(unittest.TestCase):
@@ -4585,6 +4959,162 @@ class TestModularRuntimeIntegrityDecoupling(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 1)
             self.assertIn("agy_matt", proc.stdout + proc.stderr)
+
+    def test_cli_05_main_flow_skills_canonical_agy_matt_paths(self) -> None:
+        """[CLI-05] All 7 Main Flow skills standardize on canonical agy-matt <subcommand> with zero shell fallback chains."""
+        main_flow_skills = (
+            "to-spec",
+            "to-tickets",
+            "implement",
+            "implement-spawn",
+            "code-review",
+            "security-audit",
+            "pr",
+        )
+        expected_subcommands = {
+            "to-spec": ["agy-matt spec"],
+            "to-tickets": ["agy-matt render", "agy-matt resolve", "agy-matt report", "agy-matt spawn"],
+            "implement": ["agy-matt resolve", "agy-matt claim"],
+            "implement-spawn": ["agy-matt spawn", "agy-matt reconcile", "agy-matt claim", "agy-matt resolve"],
+            "code-review": ["agy-matt report"],
+            "security-audit": ["agy-matt resolve", "agy-matt report"],
+            "pr": ["agy-matt resolve", "agy-matt spec --reconcile"],
+        }
+        legacy_chain_re = re.compile(r'\[\s+-f\s+["\']\./scripts/[^"\']+["\']\s+\]\s+&&')
+        for skill_name in main_flow_skills:
+            skill_path = REPO_ROOT / "skills" / skill_name / "SKILL.md"
+            text = skill_path.read_text(encoding="utf-8")
+            self.assertIsNone(
+                legacy_chain_re.search(text),
+                f"{skill_path} must not contain legacy '[ -f \"./scripts/...\" ] &&' fallback chains",
+            )
+            for cmd in expected_subcommands[skill_name]:
+                self.assertIn(cmd, text, f"{skill_path} must use canonical '{cmd}'")
+
+        # implement/SKILL.md references must also have zero legacy fallback chains
+        for ref_file in (REPO_ROOT / "skills" / "implement" / "references").glob("*.md"):
+            ref_text = ref_file.read_text(encoding="utf-8")
+            self.assertIsNone(
+                legacy_chain_re.search(ref_text),
+                f"{ref_file} must not contain legacy '[ -f \"./scripts/...\" ] &&' fallback chains",
+            )
+
+        # implement/SKILL.md line count <= 250
+        impl_lines = (REPO_ROOT / "skills" / "implement" / "SKILL.md").read_text(encoding="utf-8").splitlines()
+        self.assertLessEqual(len(impl_lines), 250, f"skills/implement/SKILL.md must be <= 250 lines, got {len(impl_lines)}")
+
+        _, t32_errs = self.validator.validate_track_32_invariants(REPO_ROOT)
+        self.assertEqual(t32_errs, [], f"validate_track_32_invariants failed: {t32_errs}")
+        _, ex_errs = self.validator.validate_execution_state_invariants(REPO_ROOT)
+        self.assertEqual(ex_errs, [], f"validate_execution_state_invariants failed: {ex_errs}")
+        _, t12_errs = self.validator.validate_track_12_invariants(REPO_ROOT)
+        self.assertEqual(t12_errs, [], f"validate_track_12_invariants failed: {t12_errs}")
+
+    def test_err_cli_02_rejects_legacy_fallback_chains_and_missing_canonical_subcommands(self) -> None:
+        """[ERR-CLI-02] Coupled ManifestValidator checks fail on legacy fallback chains or missing canonical agy-matt subcommands."""
+        import shutil
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            for d in ("skills", "rules", "scripts", "docs", "schemas", "templates"):
+                shutil.copytree(REPO_ROOT / d, root / d)
+
+            # 1. code-review reintroducing [ -f "./scripts/report-phase.sh" ] &&
+            cr_path = root / "skills" / "code-review" / "SKILL.md"
+            orig_cr = cr_path.read_text(encoding="utf-8")
+            cr_path.write_text(
+                orig_cr + '\n[ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh code-review PASS || .agents/plugins/agy-matt/scripts/report-phase.sh code-review PASS\n',
+                encoding="utf-8",
+            )
+            _, errs = self.validator.validate_track_32_invariants(root)
+            self.assertTrue(any(e.category == "TRACK32_CASCADE_VIOLATION" for e in errs), f"Expected TRACK32_CASCADE_VIOLATION, got {errs}")
+            cr_path.write_text(orig_cr, encoding="utf-8")
+
+            # 2. security-audit omitting agy-matt report
+            sa_path = root / "skills" / "security-audit" / "SKILL.md"
+            orig_sa = sa_path.read_text(encoding="utf-8")
+            sa_path.write_text(orig_sa.replace("agy-matt report", "legacy-tool"), encoding="utf-8")
+            _, errs_sa = self.validator.validate_execution_state_invariants(root)
+            self.assertTrue(any(e.category == "STRICT_PR_AIRGAP_VIOLATION" for e in errs_sa), f"Expected STRICT_PR_AIRGAP_VIOLATION, got {errs_sa}")
+            sa_path.write_text(orig_sa, encoding="utf-8")
+
+            # 3. implement reintroducing [ -f "./scripts/resolve-ticket.sh" ] &&
+            imp_path = root / "skills" / "implement" / "SKILL.md"
+            orig_imp = imp_path.read_text(encoding="utf-8")
+            imp_path.write_text(
+                orig_imp + '\n[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh 01 abc || .agents/plugins/agy-matt/scripts/resolve-ticket.sh 01 abc\n',
+                encoding="utf-8",
+            )
+            _, errs_imp = self.validator.validate_execution_state_invariants(root)
+            self.assertTrue(any(e.category == "STRICT_PR_AIRGAP_VIOLATION" for e in errs_imp), f"Expected STRICT_PR_AIRGAP_VIOLATION, got {errs_imp}")
+            imp_path.write_text(orig_imp, encoding="utf-8")
+
+            # 4. to-spec omitting agy-matt spec
+            ts_path = root / "skills" / "to-spec" / "SKILL.md"
+            orig_ts = ts_path.read_text(encoding="utf-8")
+            ts_path.write_text(orig_ts.replace("agy-matt spec", "legacy-spec-check"), encoding="utf-8")
+            _, errs_ts = self.validator.validate_track_12_invariants(root)
+            self.assertTrue(any(e.category == "TRACK12_TIER3_RULES_VIOLATION" for e in errs_ts), f"Expected TRACK12_TIER3_RULES_VIOLATION, got {errs_ts}")
+            ts_path.write_text(orig_ts, encoding="utf-8")
+
+            # 5. pr omitting agy-matt spec --reconcile
+            pr_path = root / "skills" / "pr" / "SKILL.md"
+            orig_pr = pr_path.read_text(encoding="utf-8")
+            pr_path.write_text(orig_pr.replace("agy-matt spec --reconcile", "legacy-reconcile"), encoding="utf-8")
+            _, errs_pr = self.validator.validate_track_12_invariants(root)
+            self.assertTrue(any(e.category == "TRACK12_ANTI_SCENARIO_LOSS_VIOLATION" for e in errs_pr), f"Expected TRACK12_ANTI_SCENARIO_LOSS_VIOLATION, got {errs_pr}")
+            pr_path.write_text(orig_pr, encoding="utf-8")
+
+            # 6. to-tickets reintroducing [ -f "./scripts/resolve-ticket.sh" ] &&
+            tt_path = root / "skills" / "to-tickets" / "SKILL.md"
+            orig_tt = tt_path.read_text(encoding="utf-8")
+            tt_path.write_text(
+                orig_tt + '\n[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh 01 abc || true\n',
+                encoding="utf-8",
+            )
+            _, errs_tt = self.validator.validate_upstream_ticket_standards(root)
+            self.assertTrue(any(e.category == "UPSTREAM_TICKET_STANDARDS_VIOLATION" for e in errs_tt), f"Expected UPSTREAM_TICKET_STANDARDS_VIOLATION, got {errs_tt}")
+            tt_path.write_text(orig_tt, encoding="utf-8")
+
+            # 7. implement/references reintroducing [ -f "./scripts/claim-ticket.sh" ] && and implement-spawn reintroducing [ -f "./scripts/implement-spawn.sh" ] &&
+            imp_ref = root / "skills" / "implement" / "references" / "error-handling-and-recovery.md"
+            orig_ref = imp_ref.read_text(encoding="utf-8")
+            imp_ref.write_text(orig_ref + '\n[ -f "./scripts/claim-ticket.sh" ] && ./scripts/claim-ticket.sh 01 || true\n', encoding="utf-8")
+            _, errs_ref = self.validator.validate_execution_state_invariants(root)
+            self.assertTrue(any(e.category == "STRICT_PR_AIRGAP_VIOLATION" for e in errs_ref), f"Expected STRICT_PR_AIRGAP_VIOLATION, got {errs_ref}")
+            imp_ref.write_text(orig_ref, encoding="utf-8")
+
+            isp_path = root / "skills" / "implement-spawn" / "SKILL.md"
+            orig_isp = isp_path.read_text(encoding="utf-8")
+            isp_path.write_text(orig_isp + '\n[ -f "./scripts/implement-spawn.sh" ] && ./scripts/implement-spawn.sh --frontier || true\n', encoding="utf-8")
+            _, errs_isp = self.validator.validate_execution_state_invariants(root)
+            self.assertTrue(any(e.category == "STRICT_PR_AIRGAP_VIOLATION" for e in errs_isp), f"Expected STRICT_PR_AIRGAP_VIOLATION, got {errs_isp}")
+
+    def test_edge_cli_02_canonical_agy_matt_atomic_and_thin_shims_delegate(self) -> None:
+        """[EDGE-CLI-02] Canonical agy-matt invocations pass validate_atomic_command_discipline() and thin shims delegate cleanly."""
+        import subprocess
+
+        canonical_commands = (
+            "agy-matt resolve 01 abcdef1 --feature demo",
+            ".agents/plugins/agy-matt/scripts/agy-matt report code-review PASS --feature demo",
+            "agy-matt spec --validate .scratch/demo/spec.md --strict",
+            "agy-matt spec --reconcile .scratch/demo/spec.md",
+            "agy-matt claim 01 --feature demo",
+            "agy-matt render --feature demo",
+            "agy-matt reconcile --feature demo",
+            "agy-matt spawn --feature demo --frontier --auto",
+            "agy-matt status --json --feature demo",
+        )
+        for cmd in canonical_commands:
+            ok, reasons = self.validator.validate_atomic_command_discipline(cmd)
+            self.assertTrue(ok, f"Canonical command '{cmd}' failed atomic discipline: {reasons}")
+
+        # Legacy thin shims preserve delegation and identical exit codes for --help
+        for shim_name in ("report-phase.sh", "resolve-ticket.sh", "claim-ticket.sh", "implement-spawn.sh", "verify-spec.sh"):
+            shim_path = REPO_ROOT / "scripts" / shim_name
+            self.assertTrue(shim_path.is_file(), f"Missing legacy shim {shim_path}")
+            proc = subprocess.run([str(shim_path), "--help"], capture_output=True, text=True, timeout=10.0)
+            self.assertEqual(proc.returncode, 0, f"Shim {shim_name} --help failed: {proc.stderr}")
 
 
 if __name__ == "__main__":

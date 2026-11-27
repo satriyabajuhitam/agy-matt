@@ -137,12 +137,12 @@ When invoking `/security-audit`, developers and agents can invoke without argume
 
 ### Step 1: Scoping, Phase Start Claim & Attack Surface Identification ([PHASE-START-01], [REPT-01])
 1. **Phase Boundary Precondition Validation ([ERR-EXCL-02])**:
-   - When `/security-audit` is invoked in a fresh session tab without prior phase completion recorded in the task graph, the evaluation skill MUST inspect on-disk state (`task-graph.md` and prerequisite phase artifacts) via `./scripts/resolve-ticket.sh --validate-phase-prerequisites security-audit`.
+   - When `/security-audit` is invoked in a fresh session tab without prior phase completion recorded in the task graph, the evaluation skill MUST inspect on-disk state (`task-graph.md` and prerequisite phase artifacts) via `agy-matt resolve --validate-phase-prerequisites security-audit --feature <feature-slug>` (or `.agents/plugins/agy-matt/scripts/agy-matt resolve --validate-phase-prerequisites security-audit --feature <feature-slug>`).
    - If prerequisite phase clearance (prior completion of Implementation Swarm Phase 4 and Two-Axis Code Review Phase 5) is absent, the skill MUST halt execution immediately with an actionable diagnostic notice directing the operator to return to the Command Center to obtain a contextual evaluation brief.
 2. **Phase Start Claim Protocol ([PHASE-START-01], [REPT-01])**:
-   - Claim active execution of the security audit phase to transition the phase status from `⏳ ready-for-audit` to `🟡 in-progress` in `.scratch/<feature-slug>/task-graph.md` on disk:
+   - Claim active execution of the security audit phase to transition the phase status from `⏳ ready-for-audit` to `🟡 in-progress` in `.scratch/<feature-slug>/task-graph.md` on disk (using `.agents/plugins/agy-matt/scripts/agy-matt` in consumer workspaces without `PATH` symlink):
    ```bash
-   [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh security-audit --start || .agents/plugins/agy-matt/scripts/report-phase.sh security-audit --start
+   agy-matt report security-audit --start --feature <feature-slug>
    ```
    - *Note*: This validates that Phase 5 (`code-review`) has cleared with `PASS`, atomically updates `.scratch/<feature-slug>/task-graph.md` from `⏳ ready-for-audit` to `🟡 in-progress`, and sets `activePhase: "security-audit"` in `session.json` without network IPC.
 3. **Determine Target Scope ([AUTO-02], [DUDO-01])**:
@@ -185,7 +185,7 @@ Prompts dispatched to `security-auditor` MUST enforce the standardized Three-Tag
 - `<original_task>`: Encloses target diff boundaries (e.g. `<scope>` or `git diff <fixed-point>...HEAD`).
 - `<context_pointers>`: Encloses threat vector definitions (`agents/security-auditor.md`, 5 full-stack threat vectors for Domain A, and Domain B vectors for CLI scripts/subprocess/sqlite/tempfile).
 - `<instructions>`: Encloses audit and reporting directives targeting detected attack surfaces (Domain A: API routes, server actions, DB mutations; Domain B: subprocess invocations, SQLite parameter bindings, temporary file operations, command injections). Dispatches the `security-auditor` subagent with targeted Domain B threat vectors without skipping audits due to absence of web routes.
-- `<strict_guardrails>`: Encloses mandatory execution constraints: First-Attempt Unsandboxed Execution ([SANDBOX-01]) explicitly mandating `BypassSandbox: true` on the very first `run_command` call on Linux hosts without attempting `BypassSandbox: false` first, eliminating "readonly /etc/*: globs not supported" sandbox retry turns.
+- `<strict_guardrails>`: Encloses mandatory execution constraints: Session-Scoped Sandbox Fallback ([SANDBOX-01]) attempting `BypassSandbox: false` first once per session on healthy hosts, and ONLY upon observing "readonly /etc/*: globs not supported", immediately retrying with `BypassSandbox: true` (preserving identical `toolSummary`) and switching to direct `BypassSandbox: true` with atomic commands ([EDGE-SANDBOX-01], without wrapping in `env`, `sudo`, `eval` or multi-stage pipelines) for the remainder of that session.
 
 ```json
 {
@@ -195,7 +195,7 @@ Prompts dispatched to `security-auditor` MUST enforce the standardized Three-Tag
       "Role": "Semantic Security Auditor",
       "Model": "inherit",
       "Workspace": "inherit",
-      "Prompt": "<original_task>\nPerform a semantic security audit on target diff <scope> (git diff <fixed-point>...HEAD).\n</original_task>\n<context_pointers>\nThreat vectors defined in agents/security-auditor.md and SKILL.md: 5 full-stack threat vectors for Domain A (IDOR/tenancy, unauthenticated server actions, boundary schema parsing, mass assignment, client secret exposure) and Domain B vectors (subprocess injection, shell command interpolation, SQLite parameter bindings, insecure temporary file operations).\n</context_pointers>\n<instructions>\nEvaluate detected attack surfaces (Domain A routes/server actions/mutations, Domain B CLI scripts/subprocess/SQLite/tempfiles). Report findings using the standard threat matrix and generate remediation diffs for Critical/High findings.\n</instructions>\n<strict_guardrails>\nFirst-Attempt Unsandboxed Execution [SANDBOX-01]: on Linux hosts, pass BypassSandbox: true on the very first run_command call without attempting BypassSandbox: false first, preventing 'readonly /etc/*: globs not supported' sandbox retry turns.\n</strict_guardrails>"
+      "Prompt": "<original_task>\nPerform a semantic security audit on target diff <scope> (git diff <fixed-point>...HEAD).\n</original_task>\n<context_pointers>\nThreat vectors defined in agents/security-auditor.md and SKILL.md: 5 full-stack threat vectors for Domain A (IDOR/tenancy, unauthenticated server actions, boundary schema parsing, mass assignment, client secret exposure) and Domain B vectors (subprocess injection, shell command interpolation, SQLite parameter bindings, insecure temporary file operations).\n</context_pointers>\n<instructions>\nEvaluate detected attack surfaces (Domain A routes/server actions/mutations, Domain B CLI scripts/subprocess/SQLite/tempfiles). Report findings using the standard threat matrix and generate remediation diffs for Critical/High findings.\n</instructions>\n<strict_guardrails>\nSession-Scoped Sandbox Fallback [SANDBOX-01]: attempt BypassSandbox: false first once per session on healthy hosts; ONLY upon encountering 'readonly /etc/*: globs not supported', immediately retry with BypassSandbox: true (preserving identical toolSummary) and switch to direct BypassSandbox: true with atomic commands ([EDGE-SANDBOX-01], without wrapping in env, sudo, eval) for the remainder of that session.\n</strict_guardrails>"
     }
   ]
 }
@@ -260,10 +260,10 @@ After presenting the audit report and remediation diffs:
         ```bash
         git commit -m "fix(security): remediate critical and high security vulnerabilities"
         ```
-     3. **Resilient Phase Reporting & Session Anchor Sync ([REMD-02])**:
-        The coordinator executes the resilient phase reporting cascade with `--remediated` and `--commit-sha`:
+     3. **Canonical Phase Reporting & Session Anchor Sync ([REMD-02])**:
+        The coordinator executes canonical `agy-matt report` with `--remediated` and `--commit-sha` (or `.agents/plugins/agy-matt/scripts/agy-matt report` in consumer workspaces without `PATH` symlink):
         ```bash
-        [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh security-audit PASS --summary "Remediated security vulnerabilities" --remediated --commit-sha "$(git rev-parse --short HEAD)" || .agents/plugins/agy-matt/scripts/report-phase.sh security-audit PASS --summary "Remediated security vulnerabilities" --remediated --commit-sha "$(git rev-parse --short HEAD)"
+        agy-matt report security-audit PASS --summary "Remediated security vulnerabilities" --remediated --commit-sha "$(git rev-parse --short HEAD)" --feature <feature-slug>
         ```
         This updates `.scratch/<feature-slug>/session.json` recording `remediated: true`, `commitSha`, and appends the commit to `reviewedCommits`.
      4. **Remediation Circuit Breaker Activation on Persistent Findings ([ERR-EVAL-01])**:
@@ -271,14 +271,14 @@ After presenting the audit report and remediation diffs:
      5. **Recommend-and-Stop Protocol ([AIRGAP-01], [AIRGAP-02])**:
         The coordinator concludes the turn immediately with **Recommend-and-Stop** upon seeing the conspicuous STOP TURN banner without authoring pull request descriptions, creating `.scratch/pr-body.md`, or calling `gh pr create` ([AIRGAP-02]).
 
-2. **Default Resilient Phase Reporting Cascade ([REPT-01], [CASC-01])**:
-   When `--fix` is not passed, execute the two-stage resilient CLI cascade to dispatch the standardized Key-Value signal (`SECURITY_AUDIT_RESULT`) to the Command Center and update `activePhase` in `.scratch/<feature-slug>/session.json`, eliminating `Exit 127` failures across both repository checkouts and workspace-scoped consumer plugins:
+2. **Default Canonical Phase Reporting ([REPT-01], [CASC-01])**:
+   When `--fix` is not passed, execute canonical `agy-matt report` (or `.agents/plugins/agy-matt/scripts/agy-matt report` in consumer workspaces) to dispatch the standardized Key-Value signal (`SECURITY_AUDIT_RESULT`) to the Command Center and update `activePhase` in `.scratch/<feature-slug>/session.json`:
    ```bash
    # If PASSED (clean or advisory only):
-   [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh security-audit PASS --summary "0 Critical, 0 High findings" || .agents/plugins/agy-matt/scripts/report-phase.sh security-audit PASS --summary "0 Critical, 0 High findings"
+   agy-matt report security-audit PASS --summary "0 Critical, 0 High findings" --feature <feature-slug>
 
    # If BLOCKED (one or more Critical or High findings):
-   [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh security-audit FAIL --summary "<count> Critical/High findings detected" || .agents/plugins/agy-matt/scripts/report-phase.sh security-audit FAIL --summary "<count> Critical/High findings detected"
+   agy-matt report security-audit FAIL --summary "<count> Critical/High findings detected" --feature <feature-slug>
    ```
 
 3. **Strict PR Airgap Invariant & Prompt Emission Rejection ([AIRGAP-01], [AIRGAP-02], [ERR-EVAL-02])**:

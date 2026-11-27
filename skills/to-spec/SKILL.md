@@ -46,7 +46,7 @@ flowchart TD
 
     Auditor -->|Enriched Spec on Disk & Audit Report| Coord
 
-    Coord --> Gate["Double-Verification Gate<br/>- verify-spec.sh --validate <spec> --strict<br/>- Seam File Existence Check<br/>- Bounded Output (<= 15 lines in chat)"]
+    Coord --> Gate["Double-Verification Gate<br/>- agy-matt spec --validate <spec> --strict<br/>- Seam File Existence Check<br/>- Bounded Output (<= 15 lines in chat)"]
 
     Gate --> Sync["Task Graph Cockpit Sync<br/>- If task-graph.md exists, mark Phase 2 completed<br/>- Recommend /to-tickets & Stop"]
 ```
@@ -84,21 +84,7 @@ Before subagent dispatch, file creation, or branch creation, the engine MUST mec
 # Pre-Flight Feature Branch Gate
 FEATURE_SLUG="${1:-}"
 
-# 1. Working Tree Cleanliness Gate ([ERR-BRANCH-DIRTY])
-if [[ -n $(git status --porcelain) ]]; then
-  DIRTY_NON_DOCS=$(git status --porcelain | awk '{print $2}' | grep -v -E '^(GLOSSARY\.md|docs/adr/.*)$' || true)
-  if [[ -z "$DIRTY_NON_DOCS" ]]; then
-    git add GLOSSARY.md docs/adr/ 2>/dev/null || true
-    git commit -m "docs(inception): record settled decisions from /grill-with-docs"
-  else
-    echo "🛑 [ERR-BRANCH-DIRTY] Uncommitted modifications detected in working tree." >&2
-    echo "Please commit or stash changes before invoking /to-spec:" >&2
-    echo "  git stash push -m 'wip: pre-/to-spec stash'" >&2
-    exit 1
-  fi
-fi
-
-# 2. Feature Slug Validation Gate ([ERR-BRANCH-SLUG])
+# 1. Feature Slug Validation Gate ([ERR-BRANCH-SLUG])
 SLUG_REGEX='^[a-z0-9]+(-[a-z0-9]+)*$'
 if [[ -z "$FEATURE_SLUG" || ! "$FEATURE_SLUG" =~ $SLUG_REGEX ]]; then
   echo "🛑 [ERR-BRANCH-SLUG] Malformed or empty feature slug: '${FEATURE_SLUG}'." >&2
@@ -106,7 +92,7 @@ if [[ -z "$FEATURE_SLUG" || ! "$FEATURE_SLUG" =~ $SLUG_REGEX ]]; then
   exit 1
 fi
 
-# 3. Base Branch Alignment Gate ([ERR-BRANCH-NESTED])
+# 2. Base Branch Alignment Gate ([ERR-BRANCH-NESTED])
 CURRENT_BRANCH=$(git branch --show-current)
 TARGET_BRANCH="feat/${FEATURE_SLUG}"
 
@@ -114,6 +100,70 @@ if [[ "$CURRENT_BRANCH" != "main" && "$CURRENT_BRANCH" != "master" && "$CURRENT_
   echo "🛑 [ERR-BRANCH-NESTED] Active git branch '${CURRENT_BRANCH}' is an unrelated non-base branch." >&2
   echo "To prevent nested feature branching and base branch pollution, switch to 'main' or 'master' before invoking /to-spec:" >&2
   echo "  git checkout main && git pull origin main" >&2
+  exit 1
+fi
+
+# 3. Working Tree Cleanliness & Domain-Doc Whitelist Gate ([ERR-BRANCH-DIRTY])
+CUSTOM_DOMAIN_PATHS=()
+if [[ -f "docs/agents/domain.md" ]]; then
+  while IFS= read -r doc_path; do
+    [[ -n "$doc_path" ]] && CUSTOM_DOMAIN_PATHS+=("$doc_path")
+  done < <(tr ' \t`"'"'"'()[]' '\n' < docs/agents/domain.md | sed 's|^\./||; s/[.,;:]*$//' | grep -vE '[<>]|^https?://|^docs/specs/' | grep -E '^([A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.md/?$|^docs/([A-Za-z0-9_.-]+/)+$' | sort -u || true)
+fi
+
+is_inception_doc() {
+  local p="$1"
+  case "$p" in
+    GLOSSARY.md|GLOSSARY-MAP.md|CONTEXT.md|docs/adr/*)
+      return 0
+      ;;
+  esac
+  local custom
+  for custom in "${CUSTOM_DOMAIN_PATHS[@]+"${CUSTOM_DOMAIN_PATHS[@]}"}"; do
+    if [[ "$custom" == */ ]]; then
+      [[ "$p" == "${custom}"* ]] && return 0
+    else
+      [[ "$p" == "$custom" ]] && return 0
+    fi
+  done
+  return 1
+}
+
+HAS_INCEPTION_CHANGES=0
+UNSTAGED_INCEPTION_DOCS=()
+DIRTY_NON_DOCS=()
+while IFS= read -r status_line; do
+  [[ -z "$status_line" ]] && continue
+  xy="${status_line:0:2}"
+  raw_path="${status_line:3}"
+  if [[ "$xy" == *R* || "$xy" == *C* ]] && [[ "$raw_path" == *" -> "* ]]; then
+    old_path="${raw_path%% -> *}"
+    new_path="${raw_path#* -> }"
+    old_path="${old_path#\"}" ; old_path="${old_path%\"}"
+    new_path="${new_path#\"}" ; new_path="${new_path%\"}"
+    if is_inception_doc "$old_path" && is_inception_doc "$new_path"; then
+      HAS_INCEPTION_CHANGES=1
+      [[ "${xy:1:1}" != " " ]] && UNSTAGED_INCEPTION_DOCS+=("$new_path")
+    else
+      DIRTY_NON_DOCS+=("$raw_path")
+    fi
+  else
+    clean_path="${raw_path#\"}" ; clean_path="${clean_path%\"}"
+    if is_inception_doc "$clean_path"; then
+      HAS_INCEPTION_CHANGES=1
+      if [[ "$xy" == "??" || "${xy:1:1}" != " " ]]; then
+        UNSTAGED_INCEPTION_DOCS+=("$clean_path")
+      fi
+    else
+      DIRTY_NON_DOCS+=("$clean_path")
+    fi
+  fi
+done < <(git status --porcelain -uall)
+
+if [[ ${#DIRTY_NON_DOCS[@]} -gt 0 ]]; then
+  echo "🛑 [ERR-BRANCH-DIRTY] Uncommitted non-inception modifications detected in working tree." >&2
+  echo "Please commit or stash changes before invoking /to-spec:" >&2
+  echo "  git stash push -m 'wip: pre-/to-spec stash'" >&2
   exit 1
 fi
 
@@ -137,6 +187,7 @@ if [[ "$CURRENT_BRANCH" != "$TARGET_BRANCH" ]]; then
       echo "  chmod -R u+w \"${GIT_DIR}\"" >&2
       exit 1
     fi
+    echo "ℹ️ [EDGE-BRANCH-EXISTS] Checked out existing feature branch '${TARGET_BRANCH}'."
   elif REMOTE_REF=$(git for-each-ref --format='%(refname:short)' "refs/remotes/origin/${TARGET_BRANCH}" "refs/remotes/*/${TARGET_BRANCH}" 2>/dev/null | head -n 1) && [[ -n "$REMOTE_REF" ]]; then
     if ! GIT_OUTPUT=$(git checkout "$TARGET_BRANCH" 2>&1) && ! GIT_OUTPUT=$(git checkout --track "$REMOTE_REF" 2>&1); then
       echo "🛑 [ERR-BRANCH-LOCK] Failed to checkout remote branch '${TARGET_BRANCH}' tracking '${REMOTE_REF}': ${GIT_OUTPUT}" >&2
@@ -146,6 +197,7 @@ if [[ "$CURRENT_BRANCH" != "$TARGET_BRANCH" ]]; then
       echo "  chmod -R u+w \"${GIT_DIR}\"" >&2
       exit 1
     fi
+    echo "ℹ️ [EDGE-BRANCH-EXISTS] Checked out existing remote feature branch '${TARGET_BRANCH}'."
   else
     if ! GIT_OUTPUT=$(git checkout -b "$TARGET_BRANCH" 2>&1); then
       echo "🛑 [ERR-BRANCH-LOCK] Failed to create branch '${TARGET_BRANCH}': ${GIT_OUTPUT}" >&2
@@ -157,18 +209,39 @@ if [[ "$CURRENT_BRANCH" != "$TARGET_BRANCH" ]]; then
     fi
   fi
 fi
+
+# 5. Branch-First Inception Commit (strictly on feat/<feature-slug>; never on main/master)
+CONFIRMED_BRANCH=$(git branch --show-current)
+if [[ "$CONFIRMED_BRANCH" != "$TARGET_BRANCH" ]]; then
+  echo "🛑 [ERR-BRANCH-NESTED] Refusing inception commit on '${CONFIRMED_BRANCH}'; expected '${TARGET_BRANCH}'." >&2
+  exit 1
+fi
+if [[ "$HAS_INCEPTION_CHANGES" -eq 1 ]]; then
+  if [[ ${#UNSTAGED_INCEPTION_DOCS[@]} -gt 0 ]]; then
+    if ! GIT_OUTPUT=$(git add -- "${UNSTAGED_INCEPTION_DOCS[@]}" 2>&1); then
+      echo "🛑 [ERR-BRANCH-LOCK] Failed to stage inception docs: ${GIT_OUTPUT}" >&2
+      exit 1
+    fi
+  fi
+  if ! git diff --cached --quiet; then
+    if ! GIT_OUTPUT=$(git commit -m "docs(inception): record settled decisions from /grill-with-docs" 2>&1); then
+      echo "🛑 [ERR-BRANCH-LOCK] Failed to commit inception docs: ${GIT_OUTPUT}" >&2
+      exit 1
+    fi
+  fi
+fi
 ```
 
-- **Deterministic Branch Inception ([BRANCH-01])**: When invoked on a clean working tree on `main` (or `master`), the engine executes `git checkout -b feat/<feature-slug>` and switches to the new feature branch. Subsequent subagent stages (Spec Drafter and Spec Auditor) execute within this branch.
-- **Working Tree Cleanliness ([ERR-BRANCH-DIRTY])**: The engine checks `git status --porcelain`. If uncommitted modifications exist in the workspace, the engine halts execution with exit code 1 and outputs an actionable diagnostic directing the operator to commit or stash changes before proceeding.
+- **Deterministic Branch Inception ([BRANCH-01])**: When invoked on `main` (or `master`), the engine validates slug, base branch, working tree cleanliness (whitelisting `GLOSSARY.md`, `GLOSSARY-MAP.md`, `CONTEXT.md`, `docs/adr/*`, and custom paths declared in `docs/agents/domain.md`), executes `git checkout -b feat/<feature-slug>` FIRST, and ONLY AFTER confirming `git branch --show-current == feat/<feature-slug>` stages and commits any pending inception domain documents onto `feat/<feature-slug>` so `main`/`master` NEVER receives inception commits.
+- **Working Tree Cleanliness ([ERR-BRANCH-DIRTY])**: The engine checks `git status --porcelain` (with `-uall`) before switching branches or committing. If any non-inception uncommitted modifications exist (including mixed dirty trees containing both `CONTEXT.md` and code edits), the engine halts execution with exit code 1 and outputs an actionable diagnostic directing the operator to commit or stash changes before proceeding.
 - **Feature Slug Validation ([ERR-BRANCH-SLUG])**: The engine validates the target feature slug against the lowercase kebab-case format matching `^[a-z0-9]+(-[a-z0-9]+)*$`. If the slug is empty, whitespace, or contains illegal characters, the engine halts execution with exit code 1 and outputs an actionable diagnostic requiring a lowercase kebab-case slug.
 - **Base Branch Alignment ([ERR-BRANCH-NESTED])**: The engine checks `git branch --show-current` against authoritative base branches (`main` or `master`) or the intended target feature branch (`feat/<feature-slug>`). If the active git branch is an unrelated non-base branch, the engine halts execution with exit code 1 and outputs an actionable diagnostic preventing nested feature branching.
 - **Git Lock Contention & Branch Inception ([ERR-BRANCH-LOCK])**: Before and during executing `git checkout -b feat/<feature-slug>` or `git checkout feat/<feature-slug>`, the engine checks for Git index lock contention (`.git/index.lock`, `.git/HEAD.lock`) or filesystem write permission errors. If lock contention or an IO error is detected, the engine catches the failure, halts execution with exit code 1, and emits an actionable diagnostic directing the operator to resolve lock contention or filesystem permissions.
-- **Idempotent Feature Branch Checkout ([EDGE-BRANCH-EXISTS])**: If the target branch `feat/<feature-slug>` already exists locally or remotely, the engine safely executes `git checkout feat/<feature-slug>` without creating duplicate branch references or crashing, allowing subsequent subagent stages to resume execution within the existing feature branch.
+- **Idempotent Feature Branch Checkout ([EDGE-BRANCH-EXISTS])**: If the target branch `feat/<feature-slug>` already exists locally or remotely, the engine safely executes `git checkout feat/<feature-slug>` without creating duplicate branch references or crashing, and commits any pending inception domain docs strictly onto `feat/<feature-slug>`.
 
 #### 2. Context Verification & Dual-Mode Detection
 1. Verify that issue tracker conventions exist in [`docs/agents/issue-tracker.md`](../../docs/agents/issue-tracker.md). If missing, advise running `/setup-matt-pocock-skills`.
-2. Inspect existing domain vocabulary (`GLOSSARY.md`) and relevant ADRs (`docs/adr/`). Strictly use canonical domain terms and respect architectural constraints.
+2. Inspect existing domain vocabulary (`GLOSSARY.md`, `GLOSSARY-MAP.md`), session context (`CONTEXT.md`), custom domain docs declared in `docs/agents/domain.md`, and relevant ADRs (`docs/adr/`). Strictly use canonical domain terms and respect architectural constraints.
 3. **Execute Dual-Mode Detection**:
    - Check if `docs/specs/<domain>/spec.md` exists for the target domain.
    - If missing $\to$ Proceed in **Greenfield Mode** using [Living System Spec Template](./resources/living-spec-template.md).
@@ -209,7 +282,7 @@ When invoked without flags, the primary orchestrator transitions to the **Pipeli
    - **Role**: `"Spec Drafter"`
    - **Model**: `"inherit"` (`"Model": "inherit"`, inheriting coordinator's active model)
    - **Workspace**: `"inherit"` (executing directly on checked-out `feat/<feature-slug>` branch)
-   - **Prompt**: Enclose the design decisions, target domain, active glossary, ADR constraints, canonical template (Greenfield vs Brownfield Delta), and `<strict_guardrails>` explicitly mandating First-Attempt Unsandboxed Execution ([SANDBOX-01]) (`BypassSandbox: true` on the very first `run_command` call on Linux hosts without attempting `BypassSandbox: false` first, eliminating "readonly /etc/*: globs not supported" sandbox retry turns) and Atomic Unsandboxed Command Discipline ([EDGE-SANDBOX-01]) (invoking focused atomic commands without wrapping in shell wrappers `env`, `sudo`, `eval`, or pipelines).
+   - **Prompt**: Enclose the design decisions, target domain, active glossary, ADR constraints, canonical template (Greenfield vs Brownfield Delta), and `<strict_guardrails>` explicitly mandating Session-Scoped Sandbox Fallback ([SANDBOX-01]) (attempt `BypassSandbox: false` first once per session on healthy hosts; ONLY upon observing "readonly /etc/*: globs not supported", immediately retry with `BypassSandbox: true` preserving identical `toolSummary` and switch to direct `BypassSandbox: true` for the remainder of that session) and Atomic Unsandboxed Command Discipline ([EDGE-SANDBOX-01]) (invoking focused atomic commands without wrapping in shell wrappers `env`, `sudo`, `eval`, or pipelines).
 2. The worker synthesizes the initial specification draft directly to disk at `.scratch/<feature-slug>/spec.md`.
 3. The worker reports stage completion via `send_message` with a concise summary (feature slug, mode, requirement count, proposed seams, scenario count).
 4. Emits milestone notification:
@@ -229,8 +302,8 @@ When invoked without flags, the primary orchestrator transitions to the **Pipeli
        1. Physically inspect referenced source files and test suites using `read_file`, confirming public functions, API routes, or CLI flags exist in the physical codebase; if a draft references non-existent files or unexported symbols, refactor the testing seam in-place in `.scratch/<feature-slug>/spec.md` to target the actual public module boundary ([SEAM-01]).
        2. For greenfield modules without existing source files, verify parent package boundaries and declare the seam as a new public interface contract requiring vertical slice scaffolding in Ticket 01; reject private internal helper seams or mocking internal implementation details and rewrite the scenario in-place to exercise the highest public boundary ([SEAM-02]).
        3. Enforce Adversarial Scenario Quota ([QUOTA-01], [QUOTA-02]): verify every requirement contains at least one negative (`[ERR-xx]`) or boundary (`[EDGE-xx]`) scenario, probe across the 3 mandatory failure categories (Boundary & Schema Validation Failure, External Dependency & IO/Network Failure, State Conflicts & Concurrency/Idempotency), and if any category is missing or a requirement contains only happy-path scenarios, actively synthesize missing scenarios and inject the Given/When/Then steps directly into `.scratch/<feature-slug>/spec.md` in-place.
-        4. Enforce Mechanical Baseline Diff Check ([DIFF-01], [DIFF-02]): for brownfield delta specifications (`--delta`), execute the mechanical baseline diff check against `docs/specs/<domain>/spec.md` (`./scripts/verify-spec.sh --diff-check .scratch/<feature-slug>/spec.md`). Verify that all baseline scenarios not declared in `## REMOVED Requirements` remain intact, preserving Additive Scenario Discipline ([DIFF-01]). If the delta specification draft silently omits or alters an unmentioned baseline scenario, restore the omitted baseline scenario in-place into the delta specification (`.scratch/<feature-slug>/spec.md`) and append an advisory notice in the audit report confirming mechanical restoration ([DIFF-02]).
-     - `<strict_guardrails>`: First-Attempt Unsandboxed Execution ([SANDBOX-01]): on Linux hosts, pass `BypassSandbox: true` on the very first `run_command` call without attempting `BypassSandbox: false` first, preventing "readonly /etc/*: globs not supported" sandbox configuration failures. Atomic Unsandboxed Command Discipline ([EDGE-SANDBOX-01]): invoke focused atomic commands without wrapping in shell wrappers (`env`, `sudo`, `eval`) or multi-stage pipelines.
+        4. Enforce Mechanical Baseline Diff Check ([DIFF-01], [DIFF-02]): for brownfield delta specifications (`--delta`), execute the mechanical baseline diff check against `docs/specs/<domain>/spec.md` (`agy-matt spec --diff-check .scratch/<feature-slug>/spec.md` or `.agents/plugins/agy-matt/scripts/agy-matt spec --diff-check .scratch/<feature-slug>/spec.md`). Verify that all baseline scenarios not declared in `## REMOVED Requirements` remain intact, preserving Additive Scenario Discipline ([DIFF-01]). If the delta specification draft silently omits or alters an unmentioned baseline scenario, restore the omitted baseline scenario in-place into the delta specification (`.scratch/<feature-slug>/spec.md`) and append an advisory notice in the audit report confirming mechanical restoration ([DIFF-02]).
+     - `<strict_guardrails>`: Session-Scoped Sandbox Fallback ([SANDBOX-01]): attempt `BypassSandbox: false` first once per session on healthy hosts; ONLY upon observing "readonly /etc/*: globs not supported", immediately retry with `BypassSandbox: true` (preserving identical `toolSummary`) and switch to direct `BypassSandbox: true` for the remainder of that session. Atomic Unsandboxed Command Discipline ([EDGE-SANDBOX-01]): invoke focused atomic commands without wrapping in shell wrappers (`env`, `sudo`, `eval`) or multi-stage pipelines.
 2. The auditor refines and enriches `.scratch/<feature-slug>/spec.md` directly on disk and reports audit completion via `send_message`.
 3. Emits milestone notification:
    `> 🔍 **Stage 2 (Adversarial Auditor)**: Stress-testing physical seams and injecting negative scenarios...`
@@ -295,7 +368,7 @@ Follow [Delta Spec Template](./resources/delta-spec-template.md):
   - `## MODIFIED Requirements`: Requirements whose guarantees or scenarios are changing. Under **Additive Scenario Merging**, unmentioned baseline scenarios are automatically preserved.
   - `## REMOVED Requirements`: Requirements deprecated or removed by this feature. Provides deprecation rationale and triggers downstream Ticket 01 `[PRUNE]`.
 - **Prohibition on Omission**: Never silently delete existing scenarios. Deletions must occur explicitly via `## REMOVED Requirements`.
-- **Mechanical Baseline Diff Check & In-Place Restoration ([DIFF-01], [DIFF-02])**: The Stage 2 Adversarial Spec Auditor mechanically compares delta drafts against `docs/specs/<domain>/spec.md` (`./scripts/verify-spec.sh --diff-check`). All baseline scenarios not declared in `## REMOVED Requirements` must remain intact under Additive Scenario Discipline ([DIFF-01]). Silently omitted baseline scenarios are restored in-place with an advisory notice ([DIFF-02]).
+- **Mechanical Baseline Diff Check & In-Place Restoration ([DIFF-01], [DIFF-02])**: The Stage 2 Adversarial Spec Auditor mechanically compares delta drafts against `docs/specs/<domain>/spec.md` (`agy-matt spec --diff-check`). All baseline scenarios not declared in `## REMOVED Requirements` must remain intact under Additive Scenario Discipline ([DIFF-01]). Silently omitted baseline scenarios are restored in-place with an advisory notice ([DIFF-02]).
 
 ### Step 4: Double-Verification Gate & Specification Grammar Validation ([GATE-01])
 Once the Stage 2 Adversarial Spec Auditor reports completion (or directly under `--direct`), the Pipeline Coordinator executes the physical **Double-Verification Gate** in the primary terminal:
@@ -305,9 +378,9 @@ Once the Stage 2 Adversarial Spec Auditor reports completion (or directly under 
    - For greenfield modules, verifies that a public interface contract is declared and routed for vertical slice scaffolding in Ticket 01.
 
 2. **Mechanical Strict Grammar Validation via Spec Engine ([GATE-01])**:
-   - Validates the finalized specification mechanically using the zero-dependency spec engine before publishing, asserting exit code 0:
+   - Validates the finalized specification mechanically using the zero-dependency spec engine before publishing, asserting exit code 0 (using `.agents/plugins/agy-matt/scripts/agy-matt` in consumer workspaces if `agy-matt` is not on `PATH`):
      ```bash
-     ./scripts/verify-spec.sh --validate .scratch/<feature-slug>/spec.md --strict
+     agy-matt spec --validate .scratch/<feature-slug>/spec.md --strict
      ```
    - The validator strictly confirms:
      1. Valid title and metadata headers (`Domain` or `Target Domain`).

@@ -2752,11 +2752,74 @@ class TestSessionAnchorStateAndReviewBriefGeneration(unittest.TestCase):
         self.assertTrue(any("seam" in e.lower() for e in errors))
 
     def test_brief_04_validate_session_anchor_state_invariants(self):
-        """[STATE-01][BRIEF-01] validate_session_anchor_state_invariants checks skills, rules, and template synchronization."""
+        """[STATE-01][BRIEF-01][LEAN-BRIEF-01] validate_session_anchor_state_invariants checks skills, rules, and template synchronization."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)
             _, errors = self.validator.validate_session_anchor_state_invariants(root)
             self.assertTrue(len(errors) > 0)
+
+        scanned, live_errors = self.validator.validate_session_anchor_state_invariants(REPO_ROOT)
+        self.assertGreaterEqual(scanned, 2)
+        self.assertEqual(live_errors, [], f"Expected 0 errors on live repo, got: {[e.message for e in live_errors]}")
+
+    def test_lean_brief_01_ultra_lean_command_center_handoffs(self) -> None:
+        """[LEAN-BRIEF-01] skills/to-tickets/SKILL.md Step 5 emits Ultra-Lean 1-line bash blocks and rejects CODE_REVIEW_RESULT dumps."""
+        to_tickets_path = REPO_ROOT / "skills" / "to-tickets" / "SKILL.md"
+        content = to_tickets_path.read_text(encoding="utf-8")
+        step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
+        self.assertIsNotNone(step5_match, "skills/to-tickets/SKILL.md must contain Step 5")
+        assert step5_match is not None
+        s5 = step5_match.group(0)
+
+        self.assertNotIn("CODE_REVIEW_RESULT", s5, "Step 5 must excise multi-line CODE_REVIEW_RESULT schema dumps")
+        self.assertNotIn(
+            "strictly prohibits emitting a bare 1-line command",
+            s5.lower(),
+            "Step 5 must remove contradictory bare-command prohibition",
+        )
+        for cmd in ("/code-review --fix", "/security-audit --fix", "/pr", "/implement fix"):
+            self.assertIn(cmd, s5, f"Step 5 must emit Ultra-Lean 1-line command '{cmd}'")
+        self.assertRegex(
+            s5,
+            r"````bash\s*\n\s*/code-review --fix\s*\n\s*````",
+            "Step 5 must enclose /code-review --fix in a 4-backtick bash block",
+        )
+
+        # Negative regression checks on validate_session_anchor_state_invariants()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            (root / "templates").mkdir(parents=True)
+            (root / "skills" / "to-tickets").mkdir(parents=True)
+            shutil.copy(REPO_ROOT / "templates" / "session-anchor.json", root / "templates" / "session-anchor.json")
+
+            # Regression 1: Reintroducing CODE_REVIEW_RESULT schema dump in Step 5
+            regressed_dump = content + "\n"
+            regressed_dump = re.sub(
+                r"(### Step 5:.*)",
+                r"\1\n```\nCODE_REVIEW_RESULT\nverdict: PASS | FAIL\n```\n",
+                content,
+                count=1,
+                flags=re.DOTALL,
+            )
+            (root / "skills" / "to-tickets" / "SKILL.md").write_text(regressed_dump, encoding="utf-8")
+            _, errs_dump = self.validator.validate_session_anchor_state_invariants(root)
+            self.assertTrue(
+                any(e.category == "SESSION_ANCHOR_STATE_VIOLATION" and "CODE_REVIEW_RESULT" in e.message for e in errs_dump),
+                f"Expected SESSION_ANCHOR_STATE_VIOLATION for CODE_REVIEW_RESULT dump, got: {errs_dump}",
+            )
+
+            # Regression 2: Reintroducing "strictly prohibits emitting a bare 1-line command"
+            regressed_prohibit = content.replace(
+                "### Step 5:",
+                "### Step 5:\n- Strictly prohibits emitting a bare 1-line command without context pointers.\n",
+                1,
+            )
+            (root / "skills" / "to-tickets" / "SKILL.md").write_text(regressed_prohibit, encoding="utf-8")
+            _, errs_prohibit = self.validator.validate_session_anchor_state_invariants(root)
+            self.assertTrue(
+                any(e.category == "SESSION_ANCHOR_STATE_VIOLATION" for e in errs_prohibit),
+                f"Expected SESSION_ANCHOR_STATE_VIOLATION for bare command prohibition, got: {errs_prohibit}",
+            )
 
     def test_state_02_session_anchor_input_validation_and_rejections(self):
         """[STATE-01] Persist and update methods strictly reject invalid active_phase, fix_loop_count, or reviewed_commits."""
@@ -4699,7 +4762,7 @@ class TestAutonomousAdaptiveReviewGate(unittest.TestCase):
         self.orch_content = self.orch_path.read_text(encoding="utf-8")
 
     def test_adaptive_review_01_adapt_01_fast_path_bypass(self):
-        """[ADAPT-01] Fast path bypasses Stage 2 review for clean leaf tickets (<2 retries, 100% deep verification, no attack surfaces)."""
+        """[ADAPT-01][MICRO-RISK-01] Fast path bypasses Stage 2 review for clean leaf slices (<= 1 retry, 100% deep verification, zero attack surfaces or schema changes)."""
         # 1. Scenario tag [ADAPT-01] present in skills/implement/SKILL.md and rules/subagent-orchestration.md
         self.assertIn("[ADAPT-01]", self.imp_content, "skills/implement/SKILL.md must reference scenario [ADAPT-01]")
         self.assertIn("[ADAPT-01]", self.orch_content, "rules/subagent-orchestration.md must reference scenario [ADAPT-01]")
@@ -4713,8 +4776,8 @@ class TestAutonomousAdaptiveReviewGate(unittest.TestCase):
         )
         self.assertRegex(
             self.imp_content,
-            r"(?i)(?:at most 2|<= 2|\b2\b)\s+(?:test iterations|retry cycles|iterations)",
-            "skills/implement/SKILL.md must require at most 2 test iterations / retry cycles for Fast Path",
+            r"(?i)(?:at most 1|<= 1|\b1\b)\s+`?(?:test iterations?|retry cycles?|iterations?)`?",
+            "skills/implement/SKILL.md must require <= 1 retry cycle for Fast Path",
         )
         self.assertRegex(
             self.imp_content,
@@ -4722,7 +4785,7 @@ class TestAutonomousAdaptiveReviewGate(unittest.TestCase):
             "skills/implement/SKILL.md must specify diff touches no public attack surfaces for Fast Path",
         )
 
-        # 3. Fast Path coordinator actions
+        # 3. Fast Path coordinator actions & <= 250 lines ceiling
         self.assertRegex(
             self.imp_content,
             r"(?i)skips?\s+(?:Stage\s+2|review)",
@@ -4733,14 +4796,23 @@ class TestAutonomousAdaptiveReviewGate(unittest.TestCase):
             r"(?i)(?:2\s*–\s*3|2\s*to\s*3|2-3)\s+minute",
             "skills/implement/SKILL.md must state 2 to 3 minute turnaround for Fast Path",
         )
+        raw_imp_lines = len(_orig_read_text(self.skill_path, encoding="utf-8").splitlines())
+        self.assertLessEqual(raw_imp_lines, 250, f"skills/implement/SKILL.md must remain <= 250 lines (got {raw_imp_lines})")
+
+        # 4. Calibrated --direct authorization for small self-contained cohesive slices (<= 2 files)
+        self.assertRegex(
+            self.imp_content,
+            r"(?i)--direct.*?(?:<=|at most)\s*`?2`?\s*files",
+            "skills/implement/SKILL.md must authorize --direct for small self-contained cohesive slices (<= 2 files)",
+        )
 
     def test_adaptive_review_02_adapt_02_escalation_path_dispatch(self):
-        """[ADAPT-02] Autonomous review escalation dispatches code-reviewer on attack surfaces, unverified edge cases, or high retry count."""
+        """[ADAPT-02][MICRO-RISK-01] Autonomous review escalation dispatches Active Improvement Worker on attack surfaces, schema changes, unverified edge cases, or >= 2 retries."""
         # 1. Scenario tag [ADAPT-02] present in skills/implement/SKILL.md and rules/subagent-orchestration.md
         self.assertIn("[ADAPT-02]", self.imp_content, "skills/implement/SKILL.md must reference scenario [ADAPT-02]")
         self.assertIn("[ADAPT-02]", self.orch_content, "rules/subagent-orchestration.md must reference scenario [ADAPT-02]")
 
-        # 2. Escalation Path criteria: attack surfaces, unverified warnings, >= 3 retries
+        # 2. Escalation Path criteria: attack surfaces, unverified warnings, >= 2 retries
         self.assertIn("Escalation Path", self.imp_content, "skills/implement/SKILL.md must document Escalation Path")
         self.assertIn("**/api/**", self.imp_content, "skills/implement/SKILL.md must specify **/api/** attack surface")
         self.assertIn("**/routes/**", self.imp_content, "skills/implement/SKILL.md must specify **/routes/** attack surface")
@@ -4758,8 +4830,8 @@ class TestAutonomousAdaptiveReviewGate(unittest.TestCase):
         )
         self.assertRegex(
             self.imp_content,
-            r"(?i)(?:3 or more|>= 3)\s+retry cycles",
-            "skills/implement/SKILL.md must specify 3 or more retry cycles as risk signal",
+            r"(?i)(?:2 or more|>= 2)\s+`?retry cycles?`?",
+            "skills/implement/SKILL.md must specify >= 2 retry cycles as risk signal",
         )
 
         # 3. Escalation action: dispatches Stage 2 code-reviewer with Workspace: "inherit"
@@ -4780,8 +4852,8 @@ class TestAutonomousAdaptiveReviewGate(unittest.TestCase):
         )
 
     def test_adaptive_review_03_orchestration_rules_decision_table(self):
-        """[ADAPT-01, ADAPT-02] rules/subagent-orchestration.md codifies empirical evaluation criteria and decision table."""
-        # 1. Decision criteria in rules/subagent-orchestration.md
+        """[ADAPT-01, ADAPT-02][MICRO-RISK-01] rules/subagent-orchestration.md codifies calibrated evaluation criteria and <= 2 files --direct."""
+        # 1. Decision criteria in rules/subagent-orchestration.md (via trigger-a-spec-and-implementation.md)
         self.assertIn("Adaptive Review Gate", self.orch_content, "rules/subagent-orchestration.md must document Adaptive Review Gate")
         self.assertIn("Fast Path", self.orch_content, "rules/subagent-orchestration.md must document Fast Path")
         self.assertIn("Escalation Path", self.orch_content, "rules/subagent-orchestration.md must document Escalation Path")
@@ -4801,8 +4873,18 @@ class TestAutonomousAdaptiveReviewGate(unittest.TestCase):
         )
         self.assertRegex(
             self.orch_content,
-            r"(?i)(?:3 or more|>= 3)\s+retry cycles",
-            "rules/subagent-orchestration.md must specify 3 or more retry cycles for Escalation Path",
+            r"(?i)(?:at most 1|<= 1)\s+`?retry cycles?`?",
+            "rules/subagent-orchestration.md must specify <= 1 retry cycle for Fast Path",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)(?:2 or more|>= 2)\s+`?retry cycles?`?",
+            "rules/subagent-orchestration.md must specify >= 2 retry cycles for Escalation Path",
+        )
+        self.assertRegex(
+            self.orch_content,
+            r"(?i)(?:<=|at most)\s*`?2`?\s*files.*?--direct|--direct.*?(?:<=|at most)\s*`?2`?\s*files",
+            "rules/subagent-orchestration.md must authorize --direct for small self-contained cohesive slices (<= 2 files)",
         )
 
     def test_adaptive_review_04_dual_mode_reviewer_dispatch_invariant(self):
@@ -5007,6 +5089,31 @@ class TestSingleHopBuilderAndAdaptiveReviewGateIntegrity(unittest.TestCase):
             _, errs = self.validator.validate_single_hop_builder_invariants(temp_root)
             self.assertTrue(any(e.category == "LIVING_SPEC_RECONCILIATION_VIOLATION" for e in errs))
 
+            # 11. [MICRO-RISK-01] Corrupt Fast Path retry threshold (<= 1 -> at most 2) in implement/SKILL.md
+            spec_file.write_text(orig_spec, encoding="utf-8")
+            imp_file.write_text(
+                re.sub(r"(?i)(?:<= 1|at most 1)\s+`?retry cycles?`?", "at most 2 retry cycles", orig_imp),
+                encoding="utf-8",
+            )
+            _, errs = self.validator.validate_single_hop_builder_invariants(temp_root)
+            self.assertTrue(any(e.category == "ADAPTIVE_REVIEW_FAST_PATH_VIOLATION" for e in errs))
+
+            # 12. [MICRO-RISK-01] Corrupt Escalation retry threshold (>= 2 -> 3 or more) in implement/SKILL.md
+            imp_file.write_text(
+                re.sub(r"(?i)(?:>= 2|2 or more)\s+`?retry cycles?`?", "3 or more retry cycles", orig_imp),
+                encoding="utf-8",
+            )
+            _, errs = self.validator.validate_single_hop_builder_invariants(temp_root)
+            self.assertTrue(any(e.category == "ADAPTIVE_REVIEW_ESCALATION_VIOLATION" for e in errs))
+
+            # 13. [MICRO-RISK-01] Remove <= 2 files authorization from --direct in implement/SKILL.md
+            imp_file.write_text(
+                re.sub(r"`?<= 2`?\s*files", "1-line hotfixes", orig_imp),
+                encoding="utf-8",
+            )
+            _, errs = self.validator.validate_single_hop_builder_invariants(temp_root)
+            self.assertTrue(any(e.category == "SINGLE_HOP_BUILDER_VIOLATION" for e in errs))
+
     def test_eval_03_integrity_runner_includes_single_hop_builder_invariants(self):
         """[EVAL-01] scripts/internal/verify_integrity.py runner calls validate_single_hop_builder_invariants."""
         verify_path = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
@@ -5184,11 +5291,11 @@ class TestSubagentGuardrailsAndCoordinatorExclusivity(unittest.TestCase):
         self.assertTrue(self.ops_path.is_file(), "rules/operational-invariants.md must exist")
         self.ops_content = self.ops_path.read_text(encoding="utf-8")
 
-    def test_gate_01_skills_implement_builder_brief_guardrails(self):
+    def test_gate_01_skills_implement_builder_brief_guardrails(self) -> None:
         """[GATE-01] skills/implement/SKILL.md Step 2 brief template <strict_guardrails> forbids ticket mutation and mandates stage-only reporting."""
         self.assertRegex(
             self.imp_content,
-            r"(?is)Ticket Mutation Prohibition.*?NEVER edit ticket files in \.scratch/.*?Status: resolved.*?Only the Pipeline Coordinator executes resolve-ticket\.sh",
+            r"(?is)Ticket Mutation Prohibition.*?NEVER edit ticket files in \.scratch/.*?Status: resolved.*?Only the Pipeline Coordinator executes (?:agy-matt resolve|resolve-ticket\.sh)",
             "skills/implement/SKILL.md Step 2 <strict_guardrails> must forbid editing ticket files or setting Status: resolved",
         )
         self.assertIn(
@@ -5397,7 +5504,7 @@ class TestDualDomainSecurityGateIntegrity(unittest.TestCase):
         self.validator = ManifestValidator()
         self.living_spec_path = REPO_ROOT / "docs" / "specs" / "implement" / "spec.md"
 
-    def test_recon_01_living_spec_reconciliation_dual_domain_gate(self):
+    def test_recon_01_living_spec_reconciliation_dual_domain_gate(self) -> None:
         """[RECON-01] docs/specs/implement/spec.md contains reconciled Dual-Domain Attack Surface Matrix, Single-line Audit Trail, Manual Override, and preserved baselines."""
         living_spec_path = self.living_spec_path
         self.assertTrue(living_spec_path.is_file(), "docs/specs/implement/spec.md must exist")
@@ -5405,7 +5512,7 @@ class TestDualDomainSecurityGateIntegrity(unittest.TestCase):
 
         # 1. Reconciled MODIFIED Scenario: [BRIEF-02] with Dual-Domain Trigger H match
         self.assertIn("[BRIEF-02]", content)
-        self.assertIn("Terminal-bounded security-audit session brief generation", content)
+        self.assertIn("Ultra-lean security-audit starter command generation", content)
 
         # 2. Reconciled ADDED Requirement: Security Decision Audit Trail and Transparency ([ROUTE-03])
         self.assertIn("### Requirement: Security Decision Audit Trail and Transparency", content)
@@ -6237,13 +6344,13 @@ class TestPhaseReportingCLI(unittest.TestCase):
             self.assertEqual(state_data["phases"]["6"]["verdict"], "FAIL")
 
 
-    def test_airgap_01_security_audit_skill_bans_pr_drafting(self):
+    def test_airgap_01_security_audit_skill_bans_pr_drafting(self) -> None:
         """[AIRGAP-01] skills/security-audit/SKILL.md Step 5 strictly bans drafting PR bodies or executing gh pr create."""
         self.assertTrue(self.security_audit_skill.is_file(), "skills/security-audit/SKILL.md must exist")
         content = self.security_audit_skill.read_text(encoding="utf-8")
 
         self.assertIn("[AIRGAP-01]", content, "skills/security-audit/SKILL.md must reference [AIRGAP-01]")
-        self.assertIn("scripts/report-phase.sh", content, "skills/security-audit/SKILL.md must direct to run scripts/report-phase.sh")
+        self.assertIn("agy-matt report", content, "skills/security-audit/SKILL.md must direct to run agy-matt report")
         self.assertRegex(
             content,
             r"(?i)(?:ban(?:ned|s)?.*?pr|strictly (?:bar(?:red)?|prohibit(?:ed)?).*?(?:pr|pull request|gh pr create|\.scratch/pr-body\.md))",
@@ -7835,7 +7942,7 @@ class TestTrack32Integrity(unittest.TestCase):
         self.assertEqual(len(errors), 0, f"Expected 0 errors on clean repo, got: {errors}")
         self.assertEqual(scanned, 6, f"Expected 6 invariants scanned, got {scanned}")
 
-    def test_track32_mechanical_validator_catches_mutations(self):
+    def test_track32_mechanical_validator_catches_mutations(self) -> None:
         """ManifestValidator.validate_track_32_invariants detects corrupted Track 32 invariants."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
@@ -7852,10 +7959,10 @@ class TestTrack32Integrity(unittest.TestCase):
             self.assertEqual(len(errs), 0, f"Expected 0 errors on clean temp root, got: {errs}")
             self.assertEqual(count, 6)
 
-            # 1. Corrupt resilient reporting cascade in code-review
+            # 1. Corrupt canonical phase reporting in code-review
             cr_file = tmp_root / "skills" / "code-review" / "SKILL.md"
             orig_cr = cr_file.read_text(encoding="utf-8")
-            cr_file.write_text(orig_cr.replace("./scripts/report-phase.sh", "./scripts/other-script.sh"), encoding="utf-8")
+            cr_file.write_text(orig_cr.replace("agy-matt report", "other-cli report"), encoding="utf-8")
             _, errs = self.validator.validate_track_32_invariants(tmp_root)
             self.assertTrue(any("TRACK32_CASCADE_VIOLATION" in e.category for e in errs))
 
@@ -7933,7 +8040,7 @@ class TestBifurcatedRecommendAndStop(unittest.TestCase):
         self.assertIn("[BIFUR-02]", agents_content, "rules/AGENTS.md must cite [BIFUR-02]")
         self.assertIn("Session-Scoped Recommend-and-Stop Bifurcation", agents_content)
 
-    def test_bifurcated_recommend_and_stop_edge_cases(self):
+    def test_bifurcated_recommend_and_stop_edge_cases(self) -> None:
         """[BIFUR-01] [BIFUR-02] Verifies mutation failure detection when bifurcated invariants are absent or corrupted."""
         guard_content = (REPO_ROOT / "rules" / "gemini-behavior-guardrails.md").read_text(encoding="utf-8")
 
@@ -7943,7 +8050,7 @@ class TestBifurcatedRecommendAndStop(unittest.TestCase):
         mutated_worker = guard_content.replace("[BIFUR-02]", "[MUTATED]")
         self.assertNotIn("[BIFUR-02]", mutated_worker)
 
-        self.assertIn("worker starter briefs", guard_content)
+        self.assertIn("worker starter commands", guard_content)
         self.assertIn("unblocked frontier tickets", guard_content)
         self.assertIn("2-3 line completion summary", guard_content)
         self.assertIn("Command Center", guard_content)

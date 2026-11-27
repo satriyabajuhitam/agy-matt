@@ -9,6 +9,7 @@ Zero third-party dependencies; implements [FOUNDATION-01], [FOUNDATION-02], [ING
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from datetime import datetime, timezone
 import json
 import os
@@ -53,14 +54,17 @@ def _pin_plugin_scripts_namespace() -> None:
 
     existing_scripts = sys.modules.get("scripts")
     existing_internal = sys.modules.get("scripts.internal")
+    existing_scripts_agy = sys.modules.get("scripts.agy_matt")
     scripts_paths = [str(Path(p).resolve()) for p in getattr(existing_scripts, "__path__", [])] if existing_scripts is not None else []
     internal_paths = [str(Path(p).resolve()) for p in getattr(existing_internal, "__path__", [])] if existing_internal is not None else []
+    scripts_agy_paths = [str(Path(p).resolve()) for p in getattr(existing_scripts_agy, "__path__", [])] if existing_scripts_agy is not None else []
     if (
         (existing_scripts is not None and (not scripts_paths or scripts_paths[0] != expected_scripts))
         or (existing_internal is not None and (not internal_paths or internal_paths[0] != expected_internal))
+        or (existing_scripts_agy is not None and (not scripts_agy_paths or scripts_agy_paths[0] != expected_agy))
     ):
         for mod_name in list(sys.modules):
-            if mod_name == "scripts" or mod_name.startswith("scripts.internal"):
+            if mod_name == "scripts" or mod_name.startswith("scripts.internal") or mod_name.startswith("scripts.agy_matt"):
                 sys.modules.pop(mod_name, None)
 
     if "scripts" not in sys.modules:
@@ -78,17 +82,41 @@ def _pin_plugin_scripts_namespace() -> None:
             internal_pkg.__file__ = str(internal_init)
         sys.modules["scripts.internal"] = internal_pkg
 
+    valid_agy = sys.modules.get("agy_matt")
+    if valid_agy is not None and "scripts.agy_matt" not in sys.modules:
+        sys.modules["scripts.agy_matt"] = valid_agy
+        for mod_name, mod_obj in list(sys.modules.items()):
+            if mod_name.startswith("agy_matt."):
+                sys.modules[f"scripts.{mod_name}"] = mod_obj
+
 
 _pin_plugin_scripts_namespace()
 
-from agy_matt.phase import scan_resolved_ticket_ids as agy_scan_resolved_ticket_ids
-from agy_matt.renderer import ScaffoldEmptyError, write_task_graph as agy_write_task_graph
-from agy_matt.state import (
+from scripts.agy_matt.phase import scan_resolved_ticket_ids as agy_scan_resolved_ticket_ids
+from scripts.agy_matt.renderer import ScaffoldEmptyError, write_task_graph as agy_write_task_graph
+from scripts.agy_matt.spawner import (
+    DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
+    DEFAULT_POLL_INTERVAL_SECONDS,
+    DEFAULT_STALL_TIMEOUT_SECONDS,
+    probe_worker_activity,
+    resolve_transcript_path,
+    run_multi_wave_loop,
+)
+from scripts.agy_matt.state import (
+    PathConfinementError,
     StateError,
+    StatePersistenceError,
     load_state as agy_load_state,
     normalize_commit_sha as agy_normalize_commit_sha,
+    resolve_feature_dir as agy_resolve_feature_dir,
     save_state as agy_save_state,
 )
+
+for _agy_name, _agy_mod in list(sys.modules.items()):
+    if _agy_name == "scripts.agy_matt" or _agy_name.startswith("scripts.agy_matt."):
+        _bare_name = _agy_name[len("scripts.") :]
+        if _bare_name not in sys.modules:
+            sys.modules[_bare_name] = _agy_mod
 
 try:
     from scripts.internal.execution_state import parse_ticket_blockers
@@ -813,40 +841,48 @@ def find_workspace_root(start_path: Path | None = None) -> Path:
     return REPO_ROOT
 
 
-def find_feature_dir(root_dir: Path | str | None = None) -> Path | None:
+def find_feature_dir(
+    root_dir: Path | str | None = None,
+    *,
+    feature: str | None = None,
+) -> Path | None:
     """
-    Discovers the active feature directory under .scratch or repository root.
+    Discovers the active feature directory under .scratch or repository root,
+    enforcing the deterministic 5-case feature resolution matrix.
     """
     root_path = Path(root_dir).resolve() if root_dir else find_workspace_root()
+
+    if feature is not None:
+        return agy_resolve_feature_dir(root_path, feature=feature)
 
     if (root_path / "issues").is_dir():
         return root_path
     if root_path.name == "issues" and root_path.parent.is_dir():
         return root_path.parent
-    if (root_path / ".scratch").is_dir():
-        scratch_p = root_path / ".scratch"
-        feat_dirs = [d for d in sorted(scratch_p.iterdir()) if d.is_dir() and (d / "issues").is_dir()]
-        if len(feat_dirs) == 1:
-            return feat_dirs[0]
-        elif len(feat_dirs) > 1:
-            branch_name = ""
-            try:
-                proc = subprocess.run(
-                    ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-                    cwd=str(root_path),
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                )
-                if proc.returncode == 0:
-                    branch_name = proc.stdout.strip()
-            except Exception:
-                pass
-            matching = [d for d in feat_dirs if d.name in branch_name] if branch_name else []
-            return matching[0] if len(matching) == 1 else feat_dirs[0]
+
+    scratch_raw = root_path / ".scratch"
+    if scratch_raw.exists() or scratch_raw.is_symlink():
+        try:
+            return agy_resolve_feature_dir(root_path, feature=None)
+        except PathConfinementError as exc:
+            if "No active feature directory found under" not in str(exc):
+                raise
+
     if (root_path / "task-graph.md").is_file():
         return root_path
     return None
+
+
+def _resolve_target_feature_dir(
+    root_dir: Path | str | None = None,
+    *,
+    feature: str | None = None,
+    feature_dir: Path | str | None = None,
+) -> tuple[Path, Path | None]:
+    root_path = Path(root_dir).resolve() if root_dir else find_workspace_root()
+    if feature_dir is not None:
+        return root_path, Path(feature_dir).resolve()
+    return root_path, find_feature_dir(root_path, feature=feature)
 
 
 def scan_feature_tickets(feature_dir: Path) -> dict[str, dict[str, Any]]:
@@ -985,18 +1021,22 @@ def detect_circular_dependencies(
 def validate_ticket_blockers(
     targets: Sequence[str] | str | None = None,
     root_dir: Path | str | None = None,
+    *,
+    feature: str | None = None,
+    feature_dir: Path | str | None = None,
 ) -> BlockerValidationResult:
     """
     [GATE-02], [ERR-GATE-01], and [ERR-GATE-02]:
     Topological blocker validation and circular dependency guard.
     """
-    root_path = Path(root_dir).resolve() if root_dir else find_workspace_root()
-    feature_dir = find_feature_dir(root_path)
+    _, resolved_feature = _resolve_target_feature_dir(
+        root_dir, feature=feature, feature_dir=feature_dir
+    )
 
-    if not feature_dir or not (feature_dir / "issues").is_dir():
+    if not resolved_feature or not (resolved_feature / "issues").is_dir():
         return BlockerValidationResult(is_valid=True)
 
-    tickets = scan_feature_tickets(feature_dir)
+    tickets = scan_feature_tickets(resolved_feature)
 
     # 1. Topological cycle detection across task graph
     has_cycle, cycle_path, cycle_participants, cycle_diag = detect_circular_dependencies(tickets)
@@ -1080,16 +1120,20 @@ def check_claim_conflicts(
     root_dir: Path | str | None = None,
     check_blockers: bool = True,
     tickets: dict[str, dict[str, Any]] | None = None,
+    *,
+    feature: str | None = None,
+    feature_dir: Path | str | None = None,
 ) -> ClaimConflictResult:
     """
     [EDGE-GATE-01] & [ERR-GATE-01]:
     Validates ticket claim conflicts (in-progress or resolved) and unresolved upstream blockers.
     Halts execution and reports diagnostics to Command Center without modifying disk state.
     """
-    root_path = Path(root_dir).resolve() if root_dir else find_workspace_root()
-    feature_dir = find_feature_dir(root_path)
+    root_path, resolved_feature = _resolve_target_feature_dir(
+        root_dir, feature=feature, feature_dir=feature_dir
+    )
 
-    if not feature_dir or not (feature_dir / "issues").is_dir():
+    if not resolved_feature or not (resolved_feature / "issues").is_dir():
         return ClaimConflictResult(
             has_conflict=False,
             diagnostic="No feature issues directory found.",
@@ -1098,7 +1142,7 @@ def check_claim_conflicts(
         )
 
     if tickets is None:
-        tickets = scan_feature_tickets(feature_dir)
+        tickets = scan_feature_tickets(resolved_feature)
 
     target_list = [targets] if isinstance(targets, str) else list(targets or [])
     if not target_list:
@@ -1158,7 +1202,12 @@ def check_claim_conflicts(
 
     # 2. [ERR-GATE-01]: Check if candidate ticket blockers remain unresolved
     if check_blockers:
-        blocker_res = validate_ticket_blockers(targets=normalized_targets, root_dir=root_path)
+        blocker_res = validate_ticket_blockers(
+            targets=normalized_targets,
+            root_dir=root_path,
+            feature=feature,
+            feature_dir=resolved_feature,
+        )
         if not blocker_res.is_valid:
             return ClaimConflictResult(
                 has_conflict=True,
@@ -1178,6 +1227,9 @@ def check_claim_conflicts(
 def claim_tickets_atomic(
     targets: Sequence[str] | str,
     root_dir: Path | str | None = None,
+    *,
+    feature: str | None = None,
+    feature_dir: Path | str | None = None,
 ) -> ClaimResult:
     """
     [CLAIM-01] & [ERR-CLAIM-01]:
@@ -1210,8 +1262,10 @@ def claim_tickets_atomic(
             claimed_tickets=[],
         )
 
-    root_path = Path(root_dir).resolve() if root_dir else find_workspace_root()
-    feature_dir = find_feature_dir(root_path)
+    root_path, resolved_feature = _resolve_target_feature_dir(
+        root_dir, feature=feature, feature_dir=feature_dir
+    )
+    feature_dir = resolved_feature
 
     if not feature_dir or not (feature_dir / "issues").is_dir():
         return ClaimResult(
@@ -1447,6 +1501,9 @@ def unclaim_tickets_atomic(
     targets: Sequence[str] | str,
     root_dir: Path | str | None = None,
     target_status: str = "ready-for-agent",
+    *,
+    feature: str | None = None,
+    feature_dir: Path | str | None = None,
 ) -> UnclaimResult:
     """
     [CLAIM-02] & [EDGE-CLAIM-01]:
@@ -1484,8 +1541,10 @@ def unclaim_tickets_atomic(
             unclaimed_tickets=[],
         )
 
-    root_path = Path(root_dir).resolve() if root_dir else find_workspace_root()
-    feature_dir = find_feature_dir(root_path)
+    root_path, resolved_feature = _resolve_target_feature_dir(
+        root_dir, feature=feature, feature_dir=feature_dir
+    )
+    feature_dir = resolved_feature
 
     if not feature_dir or not (feature_dir / "issues").is_dir():
         return UnclaimResult(
@@ -1700,6 +1759,9 @@ def unclaim_tickets_atomic(
 def reconcile_preflight(
     root_dir: Path | str | None = None,
     tracker_dir: Path | str | None = None,
+    *,
+    feature: str | None = None,
+    feature_dir: Path | str | None = None,
 ) -> bool:
     """
     [GATE-01] Autonomous commit and disk state reconciliation pre-flight gate.
@@ -1715,14 +1777,22 @@ def reconcile_preflight(
 
     if plugin_cli.is_file() and os.access(plugin_cli, os.X_OK):
         cmd = [str(plugin_cli), "reconcile", "--root", str(root_path)]
+        if feature:
+            cmd.extend(["--feature", str(feature)])
+        elif feature_dir:
+            cmd.extend(["--feature-dir", str(Path(feature_dir).resolve())])
         if tracker_dir:
             cmd.extend(["--tracker-dir", str(tracker_dir)])
     elif plugin_resolve_sh.is_file() and os.access(plugin_resolve_sh, os.X_OK):
         cmd = [str(plugin_resolve_sh), "--reconcile", f"--root={root_path}"]
+        if feature_dir:
+            cmd.append(f"--feature-dir={Path(feature_dir).resolve()}")
         if tracker_dir:
             cmd.append(f"--tracker-dir={tracker_dir}")
     elif plugin_resolve_py.is_file():
         cmd = [sys.executable, str(plugin_resolve_py), "--reconcile", f"--root={root_path}"]
+        if feature_dir:
+            cmd.append(f"--feature-dir={Path(feature_dir).resolve()}")
         if tracker_dir:
             cmd.append(f"--tracker-dir={tracker_dir}")
 
@@ -1742,19 +1812,25 @@ def reconcile_preflight(
         return False
 
 
-def resolve_active_frontier(root_dir: Path | str | None = None) -> list[str]:
+def resolve_active_frontier(
+    root_dir: Path | str | None = None,
+    *,
+    feature: str | None = None,
+    feature_dir: Path | str | None = None,
+) -> list[str]:
     """
     [ING-03] Autonomous active frontier resolution.
     Queries the task graph DAG and issue files on disk to discover all unblocked tickets
     currently ready for execution whose upstream blocker dependencies are fully resolved
     and whose status is 'ready-for-agent'.
     """
-    root_path = Path(root_dir).resolve() if root_dir else find_workspace_root()
-    feature_dir = find_feature_dir(root_path)
-    if not feature_dir or not (feature_dir / "issues").is_dir():
+    _, resolved_feature = _resolve_target_feature_dir(
+        root_dir, feature=feature, feature_dir=feature_dir
+    )
+    if not resolved_feature or not (resolved_feature / "issues").is_dir():
         return []
 
-    tickets = scan_feature_tickets(feature_dir)
+    tickets = scan_feature_tickets(resolved_feature)
 
     resolved_ids: set[str] = set()
     for tid, tdata in tickets.items():
@@ -1939,6 +2015,11 @@ ONE_WAY_IPC_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
+_CANONICAL_TICKET_CMD_RE = re.compile(
+    r"^/implement\s+(\.scratch/[A-Za-z0-9][A-Za-z0-9._-]*/issues/[A-Za-z0-9][A-Za-z0-9._-]*\.md)(?=\s|$)"
+)
+
+
 def enforce_one_way_contract(
     prompt: str | None,
     *,
@@ -1948,16 +2029,21 @@ def enforce_one_way_contract(
     [SPAWN-03]: Enforces the One-Way Tab Spawning Contract (ADR 0049).
     Verifies that worker prompt payloads contain zero cross-conversation IPC directives
     (`agentapi send-message`), client modules (`agentapi_client`), or callback return hooks.
-    Worker sessions MUST operate purely in fire-and-forget mode, stopping under Recommend-and-Stop.
+    Exempts only a single leading canonical confined `.scratch/<slug>/issues/<file>.md` path token.
     """
     if prompt is None:
         raw_prompt = ""
     else:
         raw_prompt = str(prompt)
 
+    scan_text = raw_prompt
+    m_ticket = _CANONICAL_TICKET_CMD_RE.match(raw_prompt)
+    if m_ticket and ".." not in m_ticket.group(1):
+        scan_text = raw_prompt[m_ticket.end() :]
+
     violations: list[str] = []
     for pattern, label in ONE_WAY_IPC_PATTERNS:
-        match = pattern.search(raw_prompt)
+        match = pattern.search(scan_text)
         if match:
             violations.append(f"{label} ('{match.group(0)}')")
 
@@ -2149,6 +2235,7 @@ def spawn_conversation_tab(
     title: str | None = None,
     root_dir: Path | str | None = None,
     feature_dir: Path | str | None = None,
+    feature: str | None = None,
     executable: str | Sequence[str] | None = None,
     env: Mapping[str, str] | None = None,
     timeout: float = 30.0,
@@ -2163,8 +2250,9 @@ def spawn_conversation_tab(
     catches error, rolls back claimed tickets via unclaim protocol, and formats manual
     copy-pasteable 4-backtick bash fallback command.
     """
-    resolved_root = Path(root_dir).resolve() if root_dir else find_workspace_root()
-    resolved_feature = Path(feature_dir).resolve() if feature_dir else find_feature_dir(resolved_root)
+    resolved_root, resolved_feature = _resolve_target_feature_dir(
+        root_dir, feature=feature, feature_dir=feature_dir
+    )
 
     ticket_id, ticket_title, ticket_path = resolve_ticket_metadata_for_spawn(
         ticket,
@@ -2292,7 +2380,12 @@ def spawn_conversation_tab(
 
         rolled_back: list[str] = []
         if rollback_on_failure:
-            unclaim_res = unclaim_tickets_atomic([ticket_id], root_dir=resolved_root)
+            unclaim_res = unclaim_tickets_atomic(
+                [ticket_id],
+                root_dir=resolved_root,
+                feature=feature,
+                feature_dir=resolved_feature,
+            )
             rolled_back = unclaim_res.unclaimed_tickets if unclaim_res.unclaimed_tickets else [ticket_id]
 
         fallback_block = f"````bash\n{prompt_val}\n````"
@@ -2318,6 +2411,7 @@ def spawn_conversation_tab(
         )
 
 
+DEFAULT_SAFE_CONCURRENCY: int = 1
 DEFAULT_MAX_CONCURRENCY: int = 5
 
 
@@ -2347,6 +2441,7 @@ def render_command_center_feedback(
     failed_results: Sequence[SpawnTabResult] | None = None,
     root_dir: Path | str | None = None,
     feature_dir: Path | str | None = None,
+    feature: str | None = None,
     include_advisory: bool | None = None,
     advisory_text: str | None = None,
 ) -> str:
@@ -2360,8 +2455,9 @@ def render_command_center_feedback(
       rolls back failed tickets to ready-for-agent, and outputs copy-pasteable 4-backtick manual fallbacks.
     - Concludes turn under Recommend-and-Stop.
     """
-    resolved_root = Path(root_dir).resolve() if root_dir else find_workspace_root()
-    resolved_feature = Path(feature_dir).resolve() if feature_dir else find_feature_dir(resolved_root)
+    resolved_root, resolved_feature = _resolve_target_feature_dir(
+        root_dir, feature=feature, feature_dir=feature_dir
+    )
 
     succeeded: list[SpawnTabResult] = []
     failed: list[SpawnTabResult] = []
@@ -2600,6 +2696,7 @@ def finalize_spawning_turn(
     failed_results: Sequence[SpawnTabResult] | None = None,
     root_dir: Path | str | None = None,
     feature_dir: Path | str | None = None,
+    feature: str | None = None,
     include_advisory: bool | None = None,
     advisory_text: str | None = None,
     sync_task_graph: bool = True,
@@ -2617,8 +2714,9 @@ def finalize_spawning_turn(
     - Concludes turn strictly under Recommend-and-Stop with zero subsequent tool calls
       or speculative downstream prompt generation.
     """
-    resolved_root = Path(root_dir).resolve() if root_dir else find_workspace_root()
-    resolved_feature = Path(feature_dir).resolve() if feature_dir else find_feature_dir(resolved_root)
+    resolved_root, resolved_feature = _resolve_target_feature_dir(
+        root_dir, feature=feature, feature_dir=feature_dir
+    )
 
     succeeded: list[SpawnTabResult] = []
     failed: list[SpawnTabResult] = []
@@ -3011,6 +3109,8 @@ def detect_seam_collisions(
     root_dir: Path | str | None = None,
     tickets: dict[str, dict[str, Any]] | None = None,
     feature_dir: Path | None = None,
+    *,
+    feature: str | None = None,
 ) -> SeamCollisionResult:
     """
     [ERR-CONC-02]: Inspects the **Seam:** metadata of all candidate tickets.
@@ -3050,8 +3150,9 @@ def detect_seam_collisions(
             primary_ticket=primary,
         )
 
-    root_path = Path(root_dir).resolve() if root_dir else find_workspace_root()
-    feat_dir = feature_dir or find_feature_dir(root_path)
+    root_path, feat_dir = _resolve_target_feature_dir(
+        root_dir, feature=feature, feature_dir=feature_dir
+    )
 
     if tickets is None and feat_dir and (feat_dir / "issues").is_dir():
         tickets = scan_feature_tickets(feat_dir)
@@ -3151,6 +3252,7 @@ def handle_reactive_signal(
     *,
     root_dir: Path | str | None = None,
     feature_dir: Path | str | None = None,
+    feature: str | None = None,
     auto: bool = False,
     executable: str | Sequence[str] | None = None,
     model: str | None = None,
@@ -3190,8 +3292,9 @@ def handle_reactive_signal(
     canonical_id = f"{int(m_id.group(1)):02d}" if m_id else raw_id
     commit_sha = raw_sha
 
-    resolved_root = Path(root_dir).resolve() if root_dir else find_workspace_root()
-    resolved_feature = Path(feature_dir).resolve() if feature_dir else find_feature_dir(resolved_root)
+    resolved_root, resolved_feature = _resolve_target_feature_dir(
+        root_dir, feature=feature, feature_dir=feature_dir
+    )
 
     # 1. Verify commit on HEAD
     commit_verified = False
@@ -3297,7 +3400,11 @@ def handle_reactive_signal(
             tg_updated = False
 
     # 3. Calculate newly unblocked active frontier
-    unblocked_frontier = resolve_active_frontier(root_dir=resolved_root)
+    unblocked_frontier = resolve_active_frontier(
+        root_dir=resolved_root,
+        feature=feature,
+        feature_dir=resolved_feature,
+    )
 
     # 4. If auto=True, autonomously claim and spawn next ticket
     spawned_ticket: str | None = None
@@ -3318,7 +3425,12 @@ def handle_reactive_signal(
 
         if should_auto_spawn and unblocked_frontier:
             next_ticket = unblocked_frontier[0]
-            claim_res = claim_tickets_atomic(targets=[next_ticket], root_dir=resolved_root)
+            claim_res = claim_tickets_atomic(
+                targets=[next_ticket],
+                root_dir=resolved_root,
+                feature=feature,
+                feature_dir=resolved_feature,
+            )
             if claim_res.success:
                 try:
                     resolved_worker_model = resolve_worker_model(model)
@@ -3442,7 +3554,7 @@ def _sync_dashboard_via_agy_matt(
                 try:
                     state = agy_load_state(feature_dir)
                 except FileNotFoundError:
-                    from agy_matt.cli import _bootstrap_feature_state
+                    from scripts.agy_matt.cli import _bootstrap_feature_state
 
                     ws_root = feature_dir.parent.parent if feature_dir.parent.name == ".scratch" else feature_dir.parent
                     state = _bootstrap_feature_state(feature_dir, ws_root)
@@ -3461,7 +3573,7 @@ def _sync_dashboard_via_agy_matt(
         try:
             agy_write_task_graph(feature_dir, output_path=target_tg)
         except FileNotFoundError:
-            from agy_matt.cli import _bootstrap_feature_state
+            from scripts.agy_matt.cli import _bootstrap_feature_state
 
             ws_root = feature_dir.parent.parent if feature_dir.parent.name == ".scratch" else feature_dir.parent
             boot_state = _bootstrap_feature_state(feature_dir, ws_root)
@@ -3606,21 +3718,25 @@ def watch_for_signals(
     poll_interval: float = 2.0,
     heartbeat_interval: float = 300.0,
     stream: TextIO | None = None,
-    stall_timeout: float = 300.0,
+    stall_timeout: float = float(DEFAULT_STALL_TIMEOUT_SECONDS),
     stall_alert_counts: dict[str, int] | None = None,
     last_activity_times: dict[str, float] | None = None,
     max_stall_alerts: int = 3,
     circuit_breaker_tripped: set[str] | None = None,
+    *,
+    feature: str | None = None,
+    multi_wave: bool = False,
+    spawn_wave_fn: Callable[[list[str]], Mapping[str, str]] | None = None,
+    single_wave: bool = False,
+    allow_shared_tree: bool = False,
+    max_concurrency: int = DEFAULT_SAFE_CONCURRENCY,
+    max_wall_timeout: float | None = None,
+    initial_spawned_conversations: Mapping[str, str] | None = None,
+    app_data_dir: Path | str | None = None,
 ) -> tuple[int, str]:
     """
-    [WATCH-01] Filesystem background watcher for worker completion signals.
-    Runs quietly in the background of Command Center.
-    Exits 0 immediately when:
-    1. A .pending_signal_<tid>.json file is detected in feature_dir.
-    2. A ticket status in task-graph.md transitions to 'resolved'.
-    3. The entire DAG in issues/ transitions to 100% resolved.
-    4. An in-progress worker stalls without activity for >= stall_timeout seconds [STALL-01].
-    Exits 0 on timeout so the agent can safely check progress without crashing.
+    [WATCH-01] Filesystem background watcher for worker completion signals and
+    in-process multi-wave auto-chaining via scripts/agy_matt/spawner.py.
     """
     out = stream if stream is not None else sys.stdout
 
@@ -3630,11 +3746,42 @@ def watch_for_signals(
         sys.stderr.write(f"{msg}\n")
         return 1, msg
 
-    resolved_feature = feature_dir or find_feature_dir(root_dir)
+    try:
+        resolved_root, resolved_feature = _resolve_target_feature_dir(
+            root_dir, feature=feature, feature_dir=feature_dir
+        )
+    except (PathConfinementError, StatePersistenceError, StateError) as exc:
+        msg = f"Error: {exc}"
+        sys.stderr.write(f"{msg}\n")
+        return 1, msg
+
     if not resolved_feature or not resolved_feature.is_dir():
         msg = f"Error: Feature directory not found under {root_dir}/.scratch"
         sys.stderr.write(f"{msg}\n")
         return 1, msg
+
+    if multi_wave:
+        hb_int = (
+            DEFAULT_HEARTBEAT_INTERVAL_SECONDS
+            if heartbeat_interval == 300.0
+            else heartbeat_interval
+        )
+        outcome = run_multi_wave_loop(
+            resolved_feature,
+            spawn_wave_fn=spawn_wave_fn,
+            stream=out,
+            app_data_dir=app_data_dir,
+            stall_timeout=stall_timeout,
+            heartbeat_interval=hb_int,
+            poll_interval=poll_interval,
+            single_wave=single_wave,
+            allow_shared_tree=allow_shared_tree,
+            max_concurrency=max_concurrency,
+            max_wall_timeout=max_wall_timeout,
+            initial_spawned_conversations=initial_spawned_conversations,
+            workspace_root=resolved_root,
+        )
+        return outcome.exit_code, outcome.diagnostic
 
     start_time = time.time()
     last_heartbeat = start_time
@@ -3837,45 +3984,59 @@ def watch_for_signals(
             except OSError:
                 git_mtime = 0.0
 
+            transcript_mtime: float = 0.0
+            conv_id = initial_spawned_conversations.get(tid) if initial_spawned_conversations else None
+            probe = probe_worker_activity(
+                resolved_feature,
+                tid,
+                conv_id,
+                started_at=last_activity_times.get(tid, now),
+                now=now,
+                app_data_dir=app_data_dir,
+                workspace_root=resolved_root,
+            )
+            if probe.transcript_path is not None:
+                try:
+                    if probe.transcript_path.is_file():
+                        transcript_mtime = probe.transcript_path.stat().st_mtime
+                except OSError:
+                    pass
+
             curr_snapshot = {
                 "ticket_mtime": t_mtime,
                 "exec_state_mtime": es_mtime,
                 "stage1_mtime": stage1_mtime,
                 "git_mtime": git_mtime,
+                "transcript_mtime": transcript_mtime,
             }
 
             if tid not in known_snapshots:
                 known_snapshots[tid] = curr_snapshot
                 if tid not in last_activity_times:
-                    max_observed = max(t_mtime, es_mtime, stage1_mtime, git_mtime)
-                    if 0.0 <= (now - max_observed) < stall_timeout:
-                        last_activity_times[tid] = max_observed
+                    if probe.source != "started_at" and 0.0 <= probe.inactivity_seconds < stall_timeout:
+                        last_activity_times[tid] = probe.last_activity_ts
                     else:
-                        last_activity_times[tid] = now
+                        max_observed = max(t_mtime, es_mtime, stage1_mtime, git_mtime, transcript_mtime)
+                        if 0.0 <= (now - max_observed) < stall_timeout:
+                            last_activity_times[tid] = max_observed
+                        else:
+                            last_activity_times[tid] = now
             else:
                 prev_snap = known_snapshots[tid]
                 activity_detected = False
                 latest_mod_time = now
 
-                if curr_snapshot["ticket_mtime"] != prev_snap["ticket_mtime"]:
-                    activity_detected = True
-                    if 0.0 <= (now - curr_snapshot["ticket_mtime"]) < stall_timeout:
-                        latest_mod_time = max(latest_mod_time, curr_snapshot["ticket_mtime"])
-
-                if curr_snapshot["exec_state_mtime"] != prev_snap["exec_state_mtime"]:
-                    activity_detected = True
-                    if 0.0 <= (now - curr_snapshot["exec_state_mtime"]) < stall_timeout:
-                        latest_mod_time = max(latest_mod_time, curr_snapshot["exec_state_mtime"])
-
-                if curr_snapshot["stage1_mtime"] != prev_snap["stage1_mtime"]:
-                    activity_detected = True
-                    if 0.0 <= (now - curr_snapshot["stage1_mtime"]) < stall_timeout:
-                        latest_mod_time = max(latest_mod_time, curr_snapshot["stage1_mtime"])
-
-                if curr_snapshot["git_mtime"] != prev_snap["git_mtime"]:
-                    activity_detected = True
-                    if 0.0 <= (now - curr_snapshot["git_mtime"]) < stall_timeout:
-                        latest_mod_time = max(latest_mod_time, curr_snapshot["git_mtime"])
+                for snap_key in (
+                    "ticket_mtime",
+                    "exec_state_mtime",
+                    "stage1_mtime",
+                    "git_mtime",
+                    "transcript_mtime",
+                ):
+                    if curr_snapshot[snap_key] != prev_snap[snap_key]:
+                        activity_detected = True
+                        if 0.0 <= (now - curr_snapshot[snap_key]) < stall_timeout:
+                            latest_mod_time = max(latest_mod_time, curr_snapshot[snap_key])
 
                 if activity_detected:
                     last_activity_times[tid] = latest_mod_time
@@ -4087,8 +4248,9 @@ def auto_fork_background_watcher(
     root_dir: Path | str | None = None,
     feature_dir: Path | str | None = None,
     *,
+    feature: str | None = None,
     timeout: int | float = 3600,
-    stall_timeout: int | float = 300,
+    stall_timeout: int | float = DEFAULT_STALL_TIMEOUT_SECONDS,
     command: Sequence[str] | None = None,
     env: Mapping[str, str] | None = None,
     log_max_bytes: int = 5 * 1024 * 1024,
@@ -4103,8 +4265,9 @@ def auto_fork_background_watcher(
     - Records watcher PID in .watcher.pid.
     - On failure, catches exception and provides 4-backtick fallback command.
     """
-    resolved_root = Path(root_dir).resolve() if root_dir else find_workspace_root()
-    resolved_feature = Path(feature_dir).resolve() if feature_dir else find_feature_dir(resolved_root)
+    resolved_root, resolved_feature = _resolve_target_feature_dir(
+        root_dir, feature=feature, feature_dir=feature_dir
+    )
     if not resolved_feature:
         resolved_feature = resolved_root / ".scratch" / "default"
 
@@ -4152,7 +4315,11 @@ def auto_fork_background_watcher(
             )
 
         safe_timeout = int(timeout) if timeout and timeout > 0 else 3600
-        safe_stall_timeout = int(stall_timeout) if stall_timeout and stall_timeout > 0 else 300
+        safe_stall_timeout = (
+            int(stall_timeout)
+            if stall_timeout and stall_timeout > 0
+            else DEFAULT_STALL_TIMEOUT_SECONDS
+        )
         if command is not None:
             cmd = list(command)
         else:
@@ -4169,9 +4336,16 @@ def auto_fork_background_watcher(
                 py_impl = plugin_py if plugin_py.is_file() else Path(__file__).resolve()
                 cmd = [sys.executable, str(py_impl), "--watch", "--root", str(resolved_root)]
 
+            feat_slug = feature or (
+                resolved_feature.name
+                if resolved_feature.parent.name == ".scratch"
+                else None
+            )
+            if feat_slug:
+                cmd.extend(["--feature", feat_slug])
             if safe_timeout != 3600:
                 cmd.extend(["--timeout", str(safe_timeout)])
-            if safe_stall_timeout != 300:
+            if safe_stall_timeout != DEFAULT_STALL_TIMEOUT_SECONDS:
                 cmd.extend(["--stall-timeout", str(safe_stall_timeout)])
 
         # [AUTO-SPAWN-BG-01]: Fork detached background watcher process
@@ -4280,6 +4454,13 @@ def build_parser(discovered_root: Path) -> argparse.ArgumentParser:
         help="One or more ticket identifiers (e.g. 06, 10, #06, ticket-06) or quoted transcript text.",
     )
     parser.add_argument(
+        "--feature",
+        "--feature-slug",
+        dest="feature",
+        default=None,
+        help="Active feature slug under .scratch/ (required when multiple features exist).",
+    )
+    parser.add_argument(
         "--frontier",
         action="store_true",
         help="Spawn all unblocked frontier tickets in topological DAG order.",
@@ -4291,6 +4472,18 @@ def build_parser(discovered_root: Path) -> argparse.ArgumentParser:
         type=int,
         default=None,
         help="Maximum number of frontier tickets to spawn in a single batch (default: None).",
+    )
+    parser.add_argument(
+        "--allow-shared-tree",
+        dest="allow_shared_tree",
+        action="store_true",
+        help="Opt in to spawning >1 concurrent worker tabs (up to 5) on a shared working tree.",
+    )
+    parser.add_argument(
+        "--single-wave",
+        dest="single_wave",
+        action="store_true",
+        help="Exit native watch loop immediately after the first spawned wave resolves.",
     )
     parser.add_argument(
         "--force",
@@ -4340,13 +4533,19 @@ def build_parser(discovered_root: Path) -> argparse.ArgumentParser:
     parser.add_argument(
         "--stall-timeout",
         type=int,
-        default=300,
-        help="Worker stall timeout in seconds (default: 300).",
+        default=DEFAULT_STALL_TIMEOUT_SECONDS,
+        help=f"Worker stall timeout in seconds (default: {DEFAULT_STALL_TIMEOUT_SECONDS}).",
     )
     parser.add_argument(
         "--model",
         default=None,
         help="LLM model name to supply to agentapi new-conversation (default: inherit).",
+    )
+    parser.add_argument(
+        "--app-data-dir",
+        dest="app_data_dir",
+        default=None,
+        help=argparse.SUPPRESS,
     )
     parser.add_argument(
         "--root",
@@ -4386,9 +4585,18 @@ def _finalize_watcher_after_spawn(
     spawned_conversations: dict[str, str],
     resolved_model: str,
     active_env: Mapping[str, str],
+    executable: str | Sequence[str] | None = None,
+    safe_concurrency_advisory: str | None = None,
 ) -> SpawnExitStatus:
     """Attach native in-process watch or detached OS watcher after spawning tabs."""
-    combined_feedback = f"{seam_collision_diag}\n\n{feedback}" if seam_collision_diag else str(feedback)
+    parts: list[str] = []
+    if safe_concurrency_advisory:
+        parts.append(safe_concurrency_advisory)
+    if seam_collision_diag:
+        parts.append(seam_collision_diag)
+    if feedback:
+        parts.append(str(feedback))
+    combined_feedback = "\n\n".join(parts)
     if _should_use_native_watch(args, active_env):
         return _run_native_watch_after_spawn(
             feedback=combined_feedback,
@@ -4399,6 +4607,8 @@ def _finalize_watcher_after_spawn(
             target_tickets=target_tickets,
             spawned_conversations=spawned_conversations,
             resolved_model=resolved_model,
+            executable=executable,
+            active_env=active_env,
         )
 
     watcher_diag = ""
@@ -4406,8 +4616,10 @@ def _finalize_watcher_after_spawn(
         w_res = auto_fork_background_watcher(
             root_dir=root_path,
             feature_dir=feature_dir,
+            feature=getattr(args, "feature", None),
             timeout=getattr(args, "timeout", 3600) or 3600,
-            stall_timeout=getattr(args, "stall_timeout", 300) or 300,
+            stall_timeout=getattr(args, "stall_timeout", DEFAULT_STALL_TIMEOUT_SECONDS)
+            or DEFAULT_STALL_TIMEOUT_SECONDS,
             env=active_env,
         )
         if w_res.diagnostic:
@@ -4434,24 +4646,104 @@ def _run_native_watch_after_spawn(
     target_tickets: list[str],
     spawned_conversations: dict[str, str],
     resolved_model: str,
+    executable: str | Sequence[str] | None = None,
+    active_env: Mapping[str, str] | None = None,
 ) -> SpawnExitStatus:
-    """Flush spawn output immediately then block in watch_for_signals for native Antigravity backgrounding."""
-    sys.stdout.write(f"{feedback}\n")
-    sys.stdout.flush()
-    explicit_stall = any(a == "--stall-timeout" or a.startswith("--stall-timeout=") for a in argv)
-    native_stall = (getattr(args, "stall_timeout", 300) or 900) if explicit_stall else 900
+    """Flush spawn output immediately then block in watch_for_signals (multi-wave when --frontier)."""
+    if feedback:
+        sys.stdout.write(f"{feedback}\n")
+        sys.stdout.flush()
+
+    raw_stall = getattr(args, "stall_timeout", DEFAULT_STALL_TIMEOUT_SECONDS)
+    native_stall = float(
+        raw_stall if raw_stall is not None else DEFAULT_STALL_TIMEOUT_SECONDS
+    )
+    has_explicit_timeout = any(
+        a == "--timeout" or a.startswith("--timeout=") for a in argv
+    )
+    explicit_timeout: float | None = (
+        float(getattr(args, "timeout", 3600) or 3600)
+        if has_explicit_timeout
+        else None
+    )
+    is_frontier = bool(getattr(args, "frontier", False))
+    allow_shared_tree = bool(getattr(args, "allow_shared_tree", False))
+    single_wave = bool(getattr(args, "single_wave", False))
+    limit_arg = getattr(args, "limit", None)
+    force_arg = bool(getattr(args, "force", False))
+    if allow_shared_tree:
+        if limit_arg is not None and limit_arg > 0:
+            max_conc = int(limit_arg)
+        elif force_arg:
+            max_conc = max(DEFAULT_MAX_CONCURRENCY, len(target_tickets), 100)
+        else:
+            max_conc = DEFAULT_MAX_CONCURRENCY
+    else:
+        max_conc = DEFAULT_SAFE_CONCURRENCY
+
+    feature_arg = getattr(args, "feature", None)
+    env_map = active_env if active_env is not None else os.environ
+    app_data_dir = getattr(args, "app_data_dir", None) or env_map.get("AGY_APP_DATA_DIR")
+
+    def _spawn_wave(wave_tids: list[str]) -> dict[str, str]:
+        wave_convs: dict[str, str] = {}
+        failures: list[str] = []
+        for tid in wave_tids:
+            res = spawn_conversation_tab(
+                tid,
+                model=resolved_model,
+                root_dir=root_path,
+                feature_dir=feature_dir,
+                feature=feature_arg,
+                executable=executable,
+                env=env_map,
+                rollback_on_failure=False,
+            )
+            if res.success and res.conversation_id:
+                wave_convs[tid] = res.conversation_id
+            else:
+                failures.append(res.diagnostic)
+        if failures and not wave_convs:
+            raise RuntimeError("\n".join(failures))
+        return wave_convs
+
     w_code, w_msg = watch_for_signals(
         root_dir=root_path,
         feature_dir=feature_dir,
-        timeout=getattr(args, "timeout", 3600) or 3600,
+        timeout=explicit_timeout if explicit_timeout is not None else 3600,
         stall_timeout=native_stall,
+        feature=feature_arg,
+        multi_wave=is_frontier,
+        spawn_wave_fn=_spawn_wave if is_frontier else None,
+        single_wave=single_wave,
+        allow_shared_tree=allow_shared_tree,
+        max_concurrency=max_conc,
+        max_wall_timeout=explicit_timeout,
+        initial_spawned_conversations=spawned_conversations,
+        app_data_dir=app_data_dir,
     )
+    combined_msg = f"{feedback}\n\n{w_msg}" if feedback else w_msg
     return SpawnExitStatus(
         w_code,
-        message=f"{feedback}\n\n{w_msg}",
+        message=combined_msg,
         target_tickets=target_tickets,
         spawned_conversations=spawned_conversations,
         model=resolved_model,
+    )
+
+
+def _is_live_test_dry_run(
+    is_frontier: bool,
+    active_env: Mapping[str, str],
+    *,
+    is_live_host_agentapi: bool,
+) -> bool:
+    """Suppress on-disk frontier claims when running tests without a mock agentapi binary."""
+    return bool(
+        is_frontier
+        and active_env.get("AGY_TEST_MODE") == "1"
+        and is_live_host_agentapi
+        and active_env.get("AGY_SPAWN_TABS") not in ("0", "1")
     )
 
 
@@ -4492,43 +4784,14 @@ def implement_spawn_entrypoint(
         return SpawnExitStatus(code, message="Argument parsing halted.")
 
     root_path = Path(args.root).resolve() if args.root else discovered_root
-
-    # [ANCH-SPAWN-01]: Persist Command Center conversation anchor if present in environment
-    cc_conv_id = (
-        active_env.get("ANTIGRAVITY_CONVERSATION_ID")
-        or active_env.get("COMMAND_CENTER_CONV_ID")
-        or active_env.get("COMMAND_CENTER_CONVERSATION_ID")
-        or active_env.get("ANTIGRAVITY_COMMAND_CENTER_CONV_ID")
-        or ""
-    ).strip()
-    if cc_conv_id:
-        feat_dir_init = find_feature_dir(root_path)
-        if feat_dir_init:
-            sess_f = feat_dir_init / "session.json"
-            if sess_f.is_file():
-                try:
-                    s_data = json.loads(sess_f.read_text(encoding="utf-8"))
-                    if isinstance(s_data, dict) and s_data.get("commandCenterConvId") != cc_conv_id:
-                        s_data["commandCenterConvId"] = cc_conv_id
-                        sess_f.write_text(json.dumps(s_data, indent=2) + "\n", encoding="utf-8")
-                except Exception:
-                    pass
-            st_f = feat_dir_init / "execution-state.json"
-            if st_f.is_file():
-                try:
-                    st_data = json.loads(st_f.read_text(encoding="utf-8"))
-                    if isinstance(st_data, dict) and st_data.get("commandCenterConvId") != cc_conv_id:
-                        st_data["commandCenterConvId"] = cc_conv_id
-                        st_f.write_text(json.dumps(st_data, indent=2) + "\n", encoding="utf-8")
-                except Exception:
-                    pass
+    feature_arg: str | None = getattr(args, "feature", None)
 
     # [EDGE-SPAWN-01] & [ERR-MODEL-01]: Resolve worker model tier following CLI override > env var > default
     try:
         raw_model_arg = getattr(args, "model", None)
         if raw_model_arg is not None:
             validate_worker_model(raw_model_arg)
-        resolved_model = resolve_worker_model(raw_model_arg)
+        resolved_model = resolve_worker_model(raw_model_arg, env=active_env)
     except ValueError as exc:
         return SpawnExitStatus(1, message=f"🛑 [ERR-CONFIG-FAILED] Invalid model configuration: {exc}")
 
@@ -4540,11 +4803,49 @@ def implement_spawn_entrypoint(
             message=f"🛑 [ERR-CONFIG-FAILED] Invalid --stall-timeout value ({raw_stall_timeout}): value must be greater than 0 seconds to avoid infinite stall alert loop.",
         )
 
+    # Enforce 5-case feature resolution matrix & path confinement upfront
+    try:
+        resolved_feature_dir = find_feature_dir(root_path, feature=feature_arg)
+    except PathConfinementError as exc:
+        return SpawnExitStatus(2, message=f"Error: {exc}", model=resolved_model)
+    except (StatePersistenceError, StateError) as exc:
+        return SpawnExitStatus(1, message=f"Error: {exc}", model=resolved_model)
+
+    # [ANCH-SPAWN-01]: Persist Command Center conversation anchor if present in environment
+    cc_conv_id = (
+        active_env.get("ANTIGRAVITY_CONVERSATION_ID")
+        or active_env.get("COMMAND_CENTER_CONV_ID")
+        or active_env.get("COMMAND_CENTER_CONVERSATION_ID")
+        or active_env.get("ANTIGRAVITY_COMMAND_CENTER_CONV_ID")
+        or ""
+    ).strip()
+    if cc_conv_id and resolved_feature_dir is not None:
+        sess_f = resolved_feature_dir / "session.json"
+        if sess_f.is_file():
+            try:
+                s_data = json.loads(sess_f.read_text(encoding="utf-8"))
+                if isinstance(s_data, dict) and s_data.get("commandCenterConvId") != cc_conv_id:
+                    s_data["commandCenterConvId"] = cc_conv_id
+                    sess_f.write_text(json.dumps(s_data, indent=2) + "\n", encoding="utf-8")
+            except Exception:
+                pass
+        st_f = resolved_feature_dir / "execution-state.json"
+        if st_f.is_file():
+            try:
+                st_data = json.loads(st_f.read_text(encoding="utf-8"))
+                if isinstance(st_data, dict) and st_data.get("commandCenterConvId") != cc_conv_id:
+                    st_data["commandCenterConvId"] = cc_conv_id
+                    st_f.write_text(json.dumps(st_data, indent=2) + "\n", encoding="utf-8")
+            except Exception:
+                pass
+
     # [REAC-SPAWN-01]: Handle inbound reactive completion signal if provided
     if getattr(args, "signal", None):
         sig_res = handle_reactive_signal(
             args.signal,
             root_dir=root_path,
+            feature_dir=resolved_feature_dir,
+            feature=feature_arg,
             auto=bool(getattr(args, "auto", False)),
             model=resolved_model,
             executable=executable,
@@ -4560,34 +4861,65 @@ def implement_spawn_entrypoint(
     is_frontier = getattr(args, "frontier", False)
     is_unclaim = getattr(args, "unclaim", None) is not None
     has_spawn_targets = bool(is_frontier or getattr(args, "tickets", None))
+    allow_shared_tree = bool(getattr(args, "allow_shared_tree", False))
+
+    explicit_targets: list[str] = []
+    if args.tickets and not is_unclaim:
+        quoted = extract_quoted_tickets(args.tickets)
+        if quoted:
+            for t in quoted:
+                if t not in explicit_targets:
+                    explicit_targets.append(t)
+        for t in parse_targets(args.tickets):
+            if t not in explicit_targets:
+                explicit_targets.append(t)
+
+    # [ERR-SHARED-TREE-CONC]: Reject explicit multi-ticket CLI requests before any disk mutation
+    if len(explicit_targets) > DEFAULT_SAFE_CONCURRENCY and not allow_shared_tree:
+        err_msg = (
+            f"🛑 [ERR-SHARED-TREE-CONC] Refusing to spawn {len(explicit_targets)} concurrent worker tabs "
+            f"({', '.join(explicit_targets)}) on a shared working tree without '--allow-shared-tree'.\n"
+            "Recommended alternatives:\n"
+            "  - Parallel worktree isolation: use native `/swarm` (`workspace: \"share\"`)\n"
+            "  - Safe serial wave progression: run with `--frontier --auto` (caps to 1 ticket per wave)\n"
+            "  - Explicit shared-tree opt-in: pass `--allow-shared-tree` (up to 5 orthogonal tickets)"
+        )
+        return SpawnExitStatus(
+            1,
+            message=err_msg,
+            target_tickets=[],
+            spawned_conversations={},
+            model=resolved_model,
+        )
 
     # [WATCH-SPAWN-01]: Standalone filesystem watcher (when no tickets/--frontier/--unclaim given)
     if getattr(args, "watch", False) and not has_spawn_targets and not is_unclaim:
-        feat_dir = find_feature_dir(root_path)
         timeout_val = getattr(args, "timeout", 3600) or 3600
-        stall_timeout_val = getattr(args, "stall_timeout", 300) or 300
+        stall_timeout_val = (
+            getattr(args, "stall_timeout", DEFAULT_STALL_TIMEOUT_SECONDS)
+            or DEFAULT_STALL_TIMEOUT_SECONDS
+        )
         watch_code, watch_msg = watch_for_signals(
             root_dir=root_path,
-            feature_dir=feat_dir,
+            feature_dir=resolved_feature_dir,
+            feature=feature_arg,
             timeout=timeout_val,
             stall_timeout=stall_timeout_val,
+            app_data_dir=getattr(args, "app_data_dir", None) or active_env.get("AGY_APP_DATA_DIR"),
         )
         return SpawnExitStatus(watch_code, message=watch_msg)
 
     # [GATE-01]: Autonomous pre-flight reconciliation before computing candidate tickets
-    _is_live_host_pre = (
-        executable is None
-        and not active_env.get("AGENTAPI_PATH")
-        and not active_env.get("AGENTAPI_BIN")
-    )
-    _is_live_test_dry_run_pre = bool(
-        is_frontier
-        and active_env.get("AGY_TEST_MODE") == "1"
-        and _is_live_host_pre
-        and active_env.get("AGY_SPAWN_TABS") not in ("0", "1")
-    )
-    if not _is_live_test_dry_run_pre:
-        reconcile_preflight(root_path)
+    if not _is_live_test_dry_run(
+        is_frontier,
+        active_env,
+        is_live_host_agentapi=is_live_host_agentapi,
+    ):
+        reconcile_preflight(
+            root_path,
+            feature=feature_arg,
+            feature_dir=resolved_feature_dir,
+        )
 
     if is_unclaim:
         unclaim_targets: list[str] = []
@@ -4616,16 +4948,19 @@ def implement_spawn_entrypoint(
                 model=resolved_model,
             )
 
-        unclaim_res = unclaim_tickets_atomic(targets=targets_to_unclaim, root_dir=root_path)
-        if unclaim_res.success:
-            feat_dir = find_feature_dir(root_path)
-            if feat_dir:
-                disarm_f = feat_dir / ".spawn_disarm"
-                if disarm_f.is_file():
-                    try:
-                        disarm_f.unlink(missing_ok=True)
-                    except OSError:
-                        pass
+        unclaim_res = unclaim_tickets_atomic(
+            targets=targets_to_unclaim,
+            root_dir=root_path,
+            feature=feature_arg,
+            feature_dir=resolved_feature_dir,
+        )
+        if unclaim_res.success and resolved_feature_dir:
+            disarm_f = resolved_feature_dir / ".spawn_disarm"
+            if disarm_f.is_file():
+                try:
+                    disarm_f.unlink(missing_ok=True)
+                except OSError:
+                    pass
         return SpawnExitStatus(
             0 if unclaim_res.success else 1,
             message=unclaim_res.diagnostic,
@@ -4636,25 +4971,34 @@ def implement_spawn_entrypoint(
     # Resolve target tickets from explicit inputs, quote mode, or --frontier
     target_tickets: list[str] = []
     if is_frontier:
-        frontier_tickets = resolve_active_frontier(root_path)
+        frontier_tickets = resolve_active_frontier(
+            root_path,
+            feature=feature_arg,
+            feature_dir=resolved_feature_dir,
+        )
         for t in frontier_tickets:
             if t not in target_tickets:
                 target_tickets.append(t)
 
-    if args.tickets:
-        # Check Quote Mode first
-        quoted = extract_quoted_tickets(args.tickets)
-        if quoted:
-            target_tickets.extend(quoted)
-        # Parse any explicit or formatted targets
-        explicit = parse_targets(args.tickets)
-        for t in explicit:
+    if explicit_targets:
+        for t in explicit_targets:
             if t not in target_tickets:
                 target_tickets.append(t)
 
     limit = getattr(args, "limit", None)
     force = getattr(args, "force", False)
-    if limit is not None and limit > 0:
+
+    safe_concurrency_advisory: str | None = None
+    if is_frontier and not allow_shared_tree and len(target_tickets) > DEFAULT_SAFE_CONCURRENCY:
+        total_frontier = len(target_tickets)
+        target_tickets = target_tickets[:DEFAULT_SAFE_CONCURRENCY]
+        safe_concurrency_advisory = (
+            f"ℹ️ [CONC-SAFE-01] Shared-tree safe concurrency default capped this wave to "
+            f"{DEFAULT_SAFE_CONCURRENCY} ticket ({target_tickets[0]}) out of {total_frontier} unblocked frontier tickets.\n"
+            "Use native `/swarm` (`workspace: \"share\"`) for parallel worktree isolation, "
+            "or pass `--allow-shared-tree` to opt in to multi-tab shared-tree dispatch."
+        )
+    elif limit is not None and limit > 0:
         target_tickets = target_tickets[:limit]
 
     # [ERR-ING-01]: Validate that targets could be resolved if not in autonomous frontier or unclaim mode
@@ -4670,7 +5014,11 @@ def implement_spawn_entrypoint(
         return SpawnExitStatus(1, message=err_msg, model=resolved_model)
 
     # [ERR-GATE-02]: Autonomous circular dependency guard halts execution before ticket processing
-    cycle_check = validate_ticket_blockers(root_dir=root_path)
+    cycle_check = validate_ticket_blockers(
+        root_dir=root_path,
+        feature=feature_arg,
+        feature_dir=resolved_feature_dir,
+    )
     if cycle_check.cycle_detected:
         return SpawnExitStatus(1, message=cycle_check.diagnostic, model=resolved_model)
 
@@ -4697,20 +5045,45 @@ def implement_spawn_entrypoint(
         collision_res = detect_seam_collisions(
             target_tickets,
             root_dir=root_path,
+            feature_dir=resolved_feature_dir,
+            feature=feature_arg,
         )
         if collision_res.has_collision:
             seam_collision_diag = collision_res.diagnostic
             # Fall back to sequential execution: launch only primary ticket
             target_tickets = collision_res.allowed_targets
 
+    should_spawn = False
+    if active_env.get("AGY_SPAWN_TABS") == "0":
+        should_spawn = False
+    elif active_env.get("AGY_SPAWN_TABS") == "1":
+        should_spawn = True
+    elif active_env.get("AGY_TEST_MODE") == "1":
+        if not is_live_host_agentapi:
+            should_spawn = (spawn_tabs is not False)
+        else:
+            should_spawn = False
+    elif spawn_tabs is True:
+        should_spawn = True
+    elif spawn_tabs is False:
+        should_spawn = False
+    else:
+        if not is_live_host_agentapi:
+            should_spawn = True
+
     # [EDGE-GATE-01] & [ERR-GATE-01]: Check claim conflicts and candidate ticket blockers
     if target_tickets:
-        conflict = check_claim_conflicts(targets=target_tickets, root_dir=root_path)
+        conflict = check_claim_conflicts(
+            targets=target_tickets,
+            root_dir=root_path,
+            feature=feature_arg,
+            feature_dir=resolved_feature_dir,
+        )
         if conflict.has_conflict:
             return SpawnExitStatus(1, message=conflict.diagnostic, model=resolved_model)
 
         # [CLAIM-01] & [ERR-CLAIM-01]: Atomic disk claiming and task graph synchronization
-        feature_dir = find_feature_dir(root_path)
+        feature_dir = resolved_feature_dir
         if feature_dir and (feature_dir / "issues").is_dir():
             # [TEST-ISO-02] & [ERR-TEST-ISO-02]: Test-Mode Live Disk Safeguard
             # When AGY_TEST_MODE=1 is active and execution targets a live host workspace
@@ -4718,15 +5091,19 @@ def implement_spawn_entrypoint(
             # and AGY_SPAWN_TABS is unset, suppress claim_tickets_atomic under frontier mode
             # to prevent leaving claimed tickets stuck as in-progress or creating orphan tokens.
             # Explicit AGY_SPAWN_TABS=0 and mock executable runners continue to perform claims.
-            is_live_test_dry_run = bool(
-                is_frontier
-                and active_env.get("AGY_TEST_MODE") == "1"
-                and is_live_host_agentapi
-                and active_env.get("AGY_SPAWN_TABS") not in ("0", "1")
+            is_live_test_dry_run = _is_live_test_dry_run(
+                is_frontier,
+                active_env,
+                is_live_host_agentapi=is_live_host_agentapi,
             )
 
             if not is_live_test_dry_run:
-                claim_res = claim_tickets_atomic(targets=target_tickets, root_dir=root_path)
+                claim_res = claim_tickets_atomic(
+                    targets=target_tickets,
+                    root_dir=root_path,
+                    feature=feature_arg,
+                    feature_dir=feature_dir,
+                )
                 if not claim_res.success:
                     return SpawnExitStatus(1, message=claim_res.diagnostic, model=resolved_model)
 
@@ -4746,24 +5123,6 @@ def implement_spawn_entrypoint(
                 if claim_res.claimed_tickets:
                     target_tickets = claim_res.claimed_tickets
 
-            should_spawn = False
-            if active_env.get("AGY_SPAWN_TABS") == "0":
-                should_spawn = False
-            elif active_env.get("AGY_SPAWN_TABS") == "1":
-                should_spawn = True
-            elif active_env.get("AGY_TEST_MODE") == "1":
-                if not is_live_host_agentapi:
-                    should_spawn = (spawn_tabs is not False)
-                else:
-                    should_spawn = False
-            elif spawn_tabs is True:
-                should_spawn = True
-            elif spawn_tabs is False:
-                should_spawn = False
-            else:
-                if not is_live_host_agentapi:
-                    should_spawn = True
-
             if should_spawn:
                 # [CONC-01]: Single-ticket default safe execution path
                 if len(target_tickets) == 1:
@@ -4773,6 +5132,7 @@ def implement_spawn_entrypoint(
                         model=resolved_model,
                         root_dir=root_path,
                         feature_dir=feature_dir,
+                        feature=feature_arg,
                         executable=executable,
                         env=active_env,
                     )
@@ -4790,6 +5150,7 @@ def implement_spawn_entrypoint(
                         [spawn_res],
                         root_dir=root_path,
                         feature_dir=feature_dir,
+                        feature=feature_arg,
                     )
                     return _finalize_watcher_after_spawn(
                         feedback=str(turn_result),
@@ -4802,6 +5163,8 @@ def implement_spawn_entrypoint(
                         spawned_conversations=spawned_conversations,
                         resolved_model=resolved_model,
                         active_env=active_env,
+                        executable=executable,
+                        safe_concurrency_advisory=safe_concurrency_advisory,
                     )
                 else:
                     # Multi-ticket spawning (Ticket 12 handles Concurrency Advisory and batch governor)
@@ -4816,6 +5179,7 @@ def implement_spawn_entrypoint(
                             model=resolved_model,
                             root_dir=root_path,
                             feature_dir=feature_dir,
+                            feature=feature_arg,
                             executable=executable,
                             env=active_env,
                         )
@@ -4842,6 +5206,7 @@ def implement_spawn_entrypoint(
                         failed_results=failed_results,
                         root_dir=root_path,
                         feature_dir=feature_dir,
+                        feature=feature_arg,
                     )
                     return _finalize_watcher_after_spawn(
                         feedback=str(multi_turn_result),
@@ -4854,7 +5219,32 @@ def implement_spawn_entrypoint(
                         spawned_conversations=multi_spawned,
                         resolved_model=resolved_model,
                         active_env=active_env,
+                        executable=executable,
+                        safe_concurrency_advisory=safe_concurrency_advisory,
                     )
+
+    if (
+        is_frontier
+        and not target_tickets
+        and should_spawn
+        and _should_use_native_watch(args, active_env)
+        and resolved_feature_dir is not None
+        and (resolved_feature_dir / "issues").is_dir()
+    ):
+        return _finalize_watcher_after_spawn(
+            feedback="",
+            seam_collision_diag=seam_collision_diag,
+            argv=argv,
+            args=args,
+            root_path=root_path,
+            feature_dir=resolved_feature_dir,
+            target_tickets=[],
+            spawned_conversations={},
+            resolved_model=resolved_model,
+            active_env=active_env,
+            executable=executable,
+            safe_concurrency_advisory=safe_concurrency_advisory,
+        )
 
     if is_frontier and not target_tickets:
         msg = "⏳ Standby: No unblocked frontier tickets ready for execution."
@@ -4863,11 +5253,15 @@ def implement_spawn_entrypoint(
     else:
         msg = f"implement-spawn initialized at {root_path}"
 
+    msg_parts: list[str] = []
+    if safe_concurrency_advisory:
+        msg_parts.append(safe_concurrency_advisory)
     if seam_collision_diag:
-        msg = f"{seam_collision_diag}\n\n{msg}"
+        msg_parts.append(seam_collision_diag)
+    msg_parts.append(msg)
     return SpawnExitStatus(
         0,
-        message=msg,
+        message="\n\n".join(msg_parts),
         target_tickets=target_tickets,
         spawned_conversations={},
         model=resolved_model,

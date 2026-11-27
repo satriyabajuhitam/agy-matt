@@ -11,7 +11,7 @@ tools:
   - send_message
 subagent: true
 mainAgent: false
-model: flash
+model: inherit
 commandExecutionPolicy: sandbox
 skills:
   - skills/research

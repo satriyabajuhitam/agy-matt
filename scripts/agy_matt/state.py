@@ -25,7 +25,7 @@ PHASE_KEYS: tuple[str, ...] = ("1", "2", "3", "4", "5", "6", "7", "8")
 _HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 _FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _TICKET_ID_RE = re.compile(r"^[0-9]{2}$")
-_FEATURE_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_FEATURE_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 _REQUIRED_TOP_LEVEL_FIELDS: tuple[str, ...] = (
     "schemaVersion",
     "feature",
@@ -1047,6 +1047,10 @@ def validate_feature_slug(slug: str) -> str:
     """Validate that a feature slug is a single confined path segment without traversal."""
     if not isinstance(slug, str):
         raise PathConfinementError(f"Feature slug must be a string, got {type(slug).__name__}")
+    if "\x00" in slug:
+        raise PathConfinementError(
+            f"Invalid feature slug {slug!r}: must be a single safe identifier matching ^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        )
     cleaned = slug.strip()
     if (
         not cleaned
@@ -1196,6 +1200,35 @@ def resolve_workspace_root(
     return start
 
 
+def _resolve_scratch_dir(workspace_root: Path) -> Path:
+    scratch_raw = workspace_root / ".scratch"
+    if not scratch_raw.exists() and not scratch_raw.is_symlink():
+        raise PathConfinementError(
+            f"No '.scratch' directory found in workspace '{workspace_root}'"
+        )
+    return resolve_confined_path(
+        workspace_root, scratch_raw, must_exist=True, check_readable=True
+    )
+
+
+def _select_branch_matched_feature(confined_feats: list[Path], branch: str) -> Path | None:
+    if not branch or branch in ("HEAD", "main", "master"):
+        return None
+    # Exact branch-suffix matches take precedence over substring matches so
+    # prefix-overlapping slugs (e.g. `auth` vs `auth-v2` on `feat/auth-v2`) stay unambiguous.
+    exact_matches = [
+        d for d in confined_feats if branch == d.name or branch.endswith(f"/{d.name}")
+    ]
+    if len(exact_matches) == 1:
+        return exact_matches[0]
+    if exact_matches:
+        return None
+    substring_matches = [d for d in confined_feats if d.name in branch]
+    if len(substring_matches) == 1:
+        return substring_matches[0]
+    return None
+
+
 def resolve_feature_dir(
     root: Path | str | None = None,
     *,
@@ -1206,9 +1239,26 @@ def resolve_feature_dir(
 ) -> Path:
     """
     Discover and confine the active .scratch/<feature-slug>/ directory inside the workspace root.
-    Rejects path traversal, unreadable .scratch/, and never falls back to the plugin root.
+    Enforces the deterministic 5-case resolution matrix and never falls back to the plugin root
+    or alphabetical candidate selection.
     """
     workspace_root = resolve_workspace_root(root, cwd=cwd)
+
+    if feature is not None:
+        slug = validate_feature_slug(feature)
+        confined_scratch = _resolve_scratch_dir(workspace_root)
+        resolved_feat = resolve_confined_path(
+            confined_scratch,
+            slug,
+            must_exist=True,
+            allow_equal=False,
+            check_readable=True,
+        )
+        if not resolved_feat.is_dir():
+            raise PathConfinementError(
+                f"Feature path '{resolved_feat}' is not a directory"
+            )
+        return resolved_feat
 
     if tracker_dir is not None:
         confined = resolve_confined_path(
@@ -1225,24 +1275,7 @@ def resolve_feature_dir(
             workspace_root, feature_dir, must_exist=True, check_readable=True
         )
 
-    scratch_raw = workspace_root / ".scratch"
-    if not scratch_raw.exists() and not scratch_raw.is_symlink():
-        raise PathConfinementError(
-            f"No '.scratch' directory found in workspace '{workspace_root}'"
-        )
-    confined_scratch = resolve_confined_path(
-        workspace_root, scratch_raw, must_exist=True, check_readable=True
-    )
-
-    if feature is not None:
-        slug = validate_feature_slug(feature)
-        return resolve_confined_path(
-            confined_scratch,
-            slug,
-            must_exist=True,
-            allow_equal=False,
-            check_readable=True,
-        )
+    confined_scratch = _resolve_scratch_dir(workspace_root)
 
     try:
         entries = [d for d in sorted(confined_scratch.iterdir()) if d.is_dir()]
@@ -1263,18 +1296,26 @@ def resolve_feature_dir(
         ):
             confined_feats.append(resolved_entry)
 
+    if not confined_feats:
+        raise PathConfinementError(
+            f"No active feature directory found under '{confined_scratch}'"
+        )
+
     if len(confined_feats) == 1:
         return confined_feats[0]
-    if len(confined_feats) > 1:
-        branch = _detect_git_branch(workspace_root)
-        if branch:
-            branch_matches = [d for d in confined_feats if d.name in branch]
-            if len(branch_matches) == 1:
-                return branch_matches[0]
-        return confined_feats[0]
 
+    branch = _detect_git_branch(workspace_root)
+    matched = _select_branch_matched_feature(confined_feats, branch)
+    if matched is not None:
+        return matched
+
+    candidate_slugs = sorted(d.name for d in confined_feats)
+    candidates_str = ", ".join(candidate_slugs)
+    branch_desc = branch if branch else "(non-git or detached)"
     raise PathConfinementError(
-        f"No active feature directory found under '{confined_scratch}'"
+        f"Ambiguous active feature directories under '{confined_scratch}' on branch '{branch_desc}': "
+        f"found {len(candidate_slugs)} candidates ({candidates_str}). "
+        "Pass '--feature <slug>' (or '--feature-slug <slug>') to select the target feature explicitly."
     )
 
 

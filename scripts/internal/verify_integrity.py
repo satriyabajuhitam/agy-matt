@@ -550,6 +550,17 @@ class FrontmatterValidator:
         if not tools or not isinstance(tools, list) or len(tools) == 0:
             errors.append(ValidationError(agent_path, "MISSING_FIELD", "Missing or empty required field 'tools' (must be a non-empty list)"))
 
+        # Validate model (Inherit-First Model Policy [MODEL-INH-01], [ERR-MODEL-INH-01])
+        model = data.get("model")
+        if not isinstance(model, str) or model.strip() != "inherit":
+            errors.append(
+                ValidationError(
+                    agent_path,
+                    "AGENT_MODEL_POLICY_VIOLATION",
+                    f"Inherit-First Model Policy violation: agent '{expected_name}' must declare 'model: inherit' (got {model!r})",
+                )
+            )
+
         return errors
 
     def validate_all(self, root_dir: Path) -> tuple[int, int, list[ValidationError]]:
@@ -3418,8 +3429,10 @@ class ManifestValidator:
                 ts_content = to_spec_skill.read_text(encoding="utf-8")
                 if "Greenfield" not in ts_content or "Brownfield Delta" not in ts_content:
                     errors.append(ValidationError(to_spec_skill, "TRACK12_TIER3_RULES_VIOLATION", "skills/to-spec/SKILL.md missing Dual-Mode detection"))
-                if "verify-spec.sh" not in ts_content:
-                    errors.append(ValidationError(to_spec_skill, "TRACK12_TIER3_RULES_VIOLATION", "skills/to-spec/SKILL.md missing verify-spec.sh command reference"))
+                if '[ -f "./scripts/verify-spec.sh" ] &&' in ts_content:
+                    errors.append(ValidationError(to_spec_skill, "TRACK12_TIER3_RULES_VIOLATION", "skills/to-spec/SKILL.md must retire legacy '[ -f \"./scripts/verify-spec.sh\" ] &&' fallback chain"))
+                if not re.search(r"(?:\.agents/plugins/agy-matt/scripts/)?agy-matt\s+spec\b", ts_content):
+                    errors.append(ValidationError(to_spec_skill, "TRACK12_TIER3_RULES_VIOLATION", "skills/to-spec/SKILL.md missing canonical 'agy-matt spec' command reference"))
             except Exception as exc:
                 errors.append(ValidationError(to_spec_skill, "FILE_READ_ERROR", f"Could not read {to_spec_skill.name}: {exc}"))
 
@@ -3455,8 +3468,10 @@ class ManifestValidator:
         if pr_skill.is_file():
             try:
                 pr_content = pr_skill.read_text(encoding="utf-8")
-                if "verify-spec.sh --reconcile" not in pr_content:
-                    errors.append(ValidationError(pr_skill, "TRACK12_ANTI_SCENARIO_LOSS_VIOLATION", "skills/pr/SKILL.md missing verify-spec.sh --reconcile command"))
+                if '[ -f "./scripts/verify-spec.sh" ] &&' in pr_content:
+                    errors.append(ValidationError(pr_skill, "TRACK12_ANTI_SCENARIO_LOSS_VIOLATION", "skills/pr/SKILL.md must retire legacy '[ -f \"./scripts/verify-spec.sh\" ] &&' fallback chain"))
+                if not re.search(r"(?:\.agents/plugins/agy-matt/scripts/)?agy-matt\s+spec\s+--reconcile", pr_content):
+                    errors.append(ValidationError(pr_skill, "TRACK12_ANTI_SCENARIO_LOSS_VIOLATION", "skills/pr/SKILL.md missing canonical 'agy-matt spec --reconcile' command"))
             except Exception as exc:
                 errors.append(ValidationError(pr_skill, "FILE_READ_ERROR", f"Could not read {pr_skill.name}: {exc}"))
 
@@ -8288,16 +8303,19 @@ Upon completing TDD and compiler verification, report back via send_message adhe
 
     def validate_upstream_ticket_standards(self, root_dir: Path) -> tuple[int, list[ValidationError]]:
         """
-        Validates Upstream Ticket Generation Standards & Tracer-Bullet Slicing Ceiling ([UP-01], [UP-02]):
+        Validates Upstream Ticket Generation Standards & Cohesive Slice Sizing ([UP-01], [UP-02], [UP-03], [CLONE-01]):
         1. skills/to-tickets/SKILL.md:
-           - Declares scenario tags [UP-01] and [UP-02]
+           - Declares scenario tags [UP-01], [UP-02], [UP-03], and [CLONE-01]
            - Mandates concrete seam anchors ('path/to/file.ts#symbol_or_handler') and prohibits broad directories
            - Mandates targeted test commands in Verification and prohibits broad repository test suites
-           - Mandates tracer-bullet slicing ceiling of maximum 2 Given/When/Then scenarios per ticket
+           - Mandates Cohesive Slice Sizing (4–6 related Given/When/Then scenarios per single seam/domain slice)
+             and prohibits legacy rigid 'maximum of 2' / '<= 2 scenarios' micro-slicing
+           - Mandates ## Completion Protocol with canonical 'agy-matt resolve' and prohibits legacy resolve-ticket.sh shell chains
         2. skills/to-tickets/resources/ (ticket-template-local.md and ticket-template-github.md):
            - Declares concrete seam anchor placeholder with '#symbol' and prohibits broad directories
            - Declares targeted test command placeholder with runner flag ('-t ' or '-k ') and prohibits broad repository test suites
-           - Restricts Acceptance Criteria to <= 2 scenarios
+           - Specifies Cohesive Slice Sizing (4–6 scenarios) and prohibits legacy 'Max 2 scenarios' / '<= 2 scenarios'
+           - Declares '## Completion Protocol' with canonical 'agy-matt resolve' and zero '[ -f "./scripts/resolve-ticket.sh" ] &&' chains
         """
         errors: list[ValidationError] = []
         invariants_scanned = 0
@@ -8309,28 +8327,35 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             invariants_scanned += 1
             try:
                 tt_content = to_tickets_skill.read_text(encoding="utf-8")
+                tt_lower = tt_content.lower()
                 if "[UP-01]" not in tt_content:
                     errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [UP-01]"))
                 if "path/to/file.ts#symbol_or_handler" not in tt_content and "#symbol_or_handler" not in tt_content:
                     errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must mandate concrete seam anchor format 'path/to/file.ts#symbol_or_handler'"))
-                if not ("broad director" in tt_content.lower() or "broad module" in tt_content.lower()):
+                if not ("broad director" in tt_lower or "broad module" in tt_lower):
                     errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must strictly prohibit broad directories or ambiguous module paths in seams"))
-                if not ("targeted test" in tt_content.lower() or "targeted verification" in tt_content.lower()):
+                if not ("targeted test" in tt_lower or "targeted verification" in tt_lower):
                     errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must require targeted test commands in Verification"))
-                if not ("broad repository test" in tt_content.lower() or "broad test suite" in tt_content.lower() or "global test" in tt_content.lower()):
+                if not ("broad repository test" in tt_lower or "broad test suite" in tt_lower or "global test" in tt_lower):
                     errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must strictly prohibit broad repository test suites in ticket contracts"))
 
                 if "[UP-02]" not in tt_content:
                     errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [UP-02]"))
-                if not ("maximum of 2" in tt_content.lower() or "<= 2" in tt_content or "1–2" in tt_content or "1-2" in tt_content):
-                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must strictly bound ticket slicing to a maximum of 2 scenarios"))
-                if not ("partition" in tt_content.lower() or "split" in tt_content.lower()):
-                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must mandate splitting or partitioning slices with 3 or more scenarios"))
+                if not ("4–6" in tt_content or "4-6" in tt_content):
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must specify Cohesive Slice Sizing (4–6 scenarios per single seam slice)"))
+                if "maximum of 2" in tt_lower or "<= 2 scenarios" in tt_lower or "at most 2 given/when/then" in tt_lower:
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must not contain legacy rigid 'maximum of 2' / '<= 2 scenarios' micro-slicing"))
+                if not ("partition" in tt_lower or "split" in tt_lower):
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must specify splitting across distinct seams, conflicting files, or context bounds"))
                 if "[UP-03]" not in tt_content:
                     errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must reference scenario [UP-03]"))
-                if "completion protocol" not in tt_content.lower():
+                if "completion protocol" not in tt_lower:
                     errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must mandate '## Completion Protocol' in ticket generation"))
-                if "[clone-01]" not in tt_content.lower():
+                if "agy-matt resolve" not in tt_content:
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must mandate canonical 'agy-matt resolve' in Completion Protocol"))
+                if '[ -f "./scripts/resolve-ticket.sh" ] &&' in tt_content:
+                    errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must retire legacy '[ -f \"./scripts/resolve-ticket.sh\" ] &&' fallback chain"))
+                if "[clone-01]" not in tt_lower:
                     errors.append(ValidationError(to_tickets_skill, "UPSTREAM_TICKET_STANDARDS_VIOLATION", "skills/to-tickets/SKILL.md must prohibit legacy ticket cloning ([CLONE-01])"))
             except Exception as exc:
                 errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
@@ -8346,18 +8371,25 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             invariants_scanned += 1
             try:
                 tmpl_content = template_path.read_text(encoding="utf-8")
+                tmpl_lower = tmpl_content.lower()
                 if "#symbol" not in tmpl_content:
                     errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} Seam key must specify concrete file#symbol anchor"))
-                if not ("broad director" in tmpl_content.lower() or "broad module" in tmpl_content.lower()):
+                if not ("broad director" in tmpl_lower or "broad module" in tmpl_lower):
                     errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} Seam key must prohibit broad directories"))
                 if not ("-t " in tmpl_content or "-k " in tmpl_content):
                     errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} Verification key must demonstrate targeted test runner flags (-t or -k)"))
-                if not ("broad repository test" in tmpl_content.lower() or "broad test suite" in tmpl_content.lower()):
+                if not ("broad repository test" in tmpl_lower or "broad test suite" in tmpl_lower):
                     errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} Verification key must prohibit broad test suites"))
-                if not ("2" in tmpl_content and ("max" in tmpl_content.lower() or "scenario" in tmpl_content.lower())):
-                    errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} must specify <= 2 scenarios ceiling in Acceptance Criteria or Sizing"))
-                if "completion protocol" not in tmpl_content.lower():
+                if not (("4–6" in tmpl_content or "4-6" in tmpl_content) and "scenario" in tmpl_lower):
+                    errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} must specify Cohesive Slice Sizing (4–6 scenarios) in Acceptance Criteria or Sizing"))
+                if "max 2 scenarios" in tmpl_lower or "maximum of 2" in tmpl_lower or "<= 2 scenarios" in tmpl_lower:
+                    errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} must not contain legacy 'Max 2 scenarios' or '<= 2 scenarios' cap"))
+                if "completion protocol" not in tmpl_lower:
                     errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} must declare '## Completion Protocol'"))
+                if "agy-matt resolve" not in tmpl_content:
+                    errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} must declare canonical 'agy-matt resolve' in Completion Protocol"))
+                if '[ -f "./scripts/resolve-ticket.sh" ] &&' in tmpl_content:
+                    errors.append(ValidationError(template_path, "UPSTREAM_TICKET_STANDARDS_VIOLATION", f"{template_name} must retire legacy '[ -f \"./scripts/resolve-ticket.sh\" ] &&' fallback chain"))
             except Exception as exc:
                 errors.append(ValidationError(template_path, "FILE_READ_ERROR", f"Could not read {template_name}: {exc}"))
 
@@ -9026,10 +9058,14 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     s5 = step5_match.group(0)
                     if "code-review" not in s5:
                         errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document transition to code-review phase"))
-                    if "session brief" not in s5.lower():
-                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Structured Session Brief generation"))
+                    if not re.search(r"````bash\s*\n\s*/code-review --fix\s*\n\s*````", s5):
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must emit Ultra-Lean 1-line '/code-review --fix' command in a 4-backtick bash block ([LEAN-CMD-01])"))
+                    if "CODE_REVIEW_RESULT" in s5:
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must not contain multi-line CODE_REVIEW_RESULT schema dump templates"))
+                    if "strictly prohibits emitting a bare 1-line command" in s5.lower():
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must not contain contradictory 'strictly prohibits emitting a bare 1-line command' clauses"))
                     if "recommend-and-stop" not in s5.lower():
-                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Recommend-and-Stop directives in brief"))
+                        errors.append(ValidationError(to_tickets_skill, "SESSION_ANCHOR_STATE_VIOLATION", "skills/to-tickets/SKILL.md Step 5 must document Recommend-and-Stop directives"))
             except Exception as exc:
                 errors.append(ValidationError(to_tickets_skill, "FILE_READ_ERROR", f"Could not read {to_tickets_skill.name}: {exc}"))
 
@@ -9233,7 +9269,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(living_spec, "FILE_READ_ERROR", f"Could not read {living_spec.name}: {exc}"))
             return invariants_scanned, errors
 
-        # Invariant 1: [ORCH-01] Single-Hop Subagent Builder delegation and context shielding
+        # Invariant 1: [ORCH-01] Single-Hop Subagent Builder delegation, context shielding, and <= 2 files --direct
         if "[ORCH-01]" not in imp_content:
             errors.append(ValidationError(implement_skill, "SINGLE_HOP_BUILDER_VIOLATION", "skills/implement/SKILL.md must reference scenario [ORCH-01]"))
         if "Pipeline Coordinator" not in imp_content:
@@ -9244,6 +9280,10 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(implement_skill, "SINGLE_HOP_BUILDER_VIOLATION", "skills/implement/SKILL.md must specify Workspace: 'inherit' for builder"))
         if "auto-compaction" not in imp_content.lower():
             errors.append(ValidationError(implement_skill, "SINGLE_HOP_BUILDER_VIOLATION", "skills/implement/SKILL.md must reference preventing Antigravity auto-compaction"))
+        if not re.search(r"(?i)--direct.*?(?:<=|at most)\s*`?2`?\s*files", imp_content):
+            errors.append(ValidationError(implement_skill, "SINGLE_HOP_BUILDER_VIOLATION", "skills/implement/SKILL.md must authorize --direct for small self-contained cohesive slices (<= 2 files)"))
+        if not re.search(r"(?i)(?:<=|at most)\s*`?2`?\s*files.*?--direct|--direct.*?(?:<=|at most)\s*`?2`?\s*files", orch_content):
+            errors.append(ValidationError(orch_rule, "SINGLE_HOP_BUILDER_VIOLATION", "rules/subagent-orchestration.md must authorize --direct for small self-contained cohesive slices (<= 2 files)"))
 
         # Invariant 2: [GATE-01] Targeted Seam Double-Verification Gate with exit code 0
         if "[GATE-01]" not in imp_content:
@@ -9255,7 +9295,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         if "pull request creation" not in imp_content:
             errors.append(ValidationError(implement_skill, "TARGETED_SEAM_GATE_VIOLATION", "skills/implement/SKILL.md must defer full repository regression suites to pull request creation"))
 
-        # Invariant 3: [ADAPT-01] Adaptive Review Gate Fast Path bypass
+        # Invariant 3: [ADAPT-01] Adaptive Review Gate Fast Path bypass (<= 1 retry cycle)
         if "[ADAPT-01]" not in imp_content:
             errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_FAST_PATH_VIOLATION", "skills/implement/SKILL.md must reference scenario [ADAPT-01]"))
         if "[ADAPT-01]" not in orch_content:
@@ -9264,10 +9304,12 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_FAST_PATH_VIOLATION", "skills/implement/SKILL.md and rules/subagent-orchestration.md must document Fast Path"))
         if not re.search(r"(?i)100%\s+Deep\s+Verification", imp_content):
             errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_FAST_PATH_VIOLATION", "skills/implement/SKILL.md must require 100% Deep Verification for Fast Path"))
-        if not re.search(r"(?i)(?:at most 2|<= 2|\b2\b)\s+(?:test iterations|retry cycles|iterations)", imp_content):
-            errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_FAST_PATH_VIOLATION", "skills/implement/SKILL.md must specify at most 2 retry cycles for Fast Path"))
+        if not re.search(r"(?i)(?:at most 1|<= 1|\b1\b)\s+`?(?:test iterations?|retry cycles?|iterations?)`?", imp_content):
+            errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_FAST_PATH_VIOLATION", "skills/implement/SKILL.md must specify <= 1 retry cycle for Fast Path"))
+        if not re.search(r"(?i)(?:at most 1|<= 1|\b1\b)\s+`?(?:test iterations?|retry cycles?|iterations?)`?", orch_content):
+            errors.append(ValidationError(orch_rule, "ADAPTIVE_REVIEW_FAST_PATH_VIOLATION", "rules/subagent-orchestration.md must specify <= 1 retry cycle for Fast Path"))
 
-        # Invariant 4: [ADAPT-02] Adaptive Review Gate Escalation Path dispatch
+        # Invariant 4: [ADAPT-02] Adaptive Review Gate Escalation Path dispatch (>= 2 retry cycles)
         if "[ADAPT-02]" not in imp_content:
             errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", "skills/implement/SKILL.md must reference scenario [ADAPT-02]"))
         if "[ADAPT-02]" not in orch_content:
@@ -9277,8 +9319,10 @@ Upon completing TDD and compiler verification, report back via send_message adhe
         for surface in ["**/api/**", "**/routes/**", "'use server'", "auth.ts"]:
             if surface not in imp_content or surface not in orch_content:
                 errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", f"Must document attack surface '{surface}' in implement/SKILL.md and subagent-orchestration.md"))
-        if not re.search(r"(?i)(?:3 or more|>= 3)\s+retry cycles", imp_content):
-            errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", "skills/implement/SKILL.md must specify 3 or more retry cycles as escalation trigger"))
+        if not re.search(r"(?i)(?:2 or more|>= 2)\s+`?retry cycles?`?", imp_content):
+            errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", "skills/implement/SKILL.md must specify >= 2 retry cycles as escalation trigger"))
+        if not re.search(r"(?i)(?:2 or more|>= 2)\s+`?retry cycles?`?", orch_content):
+            errors.append(ValidationError(orch_rule, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", "rules/subagent-orchestration.md must specify >= 2 retry cycles as escalation trigger"))
         if not re.search(r"(?i)dispatches\s+Stage\s+2\s+`?code-reviewer`?", imp_content):
             errors.append(ValidationError(implement_skill, "ADAPTIVE_REVIEW_ESCALATION_VIOLATION", "skills/implement/SKILL.md must specify dispatching Stage 2 code-reviewer upon escalation"))
 
@@ -9682,6 +9726,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 errors.append(ValidationError(resolve_ticket_py, "FILE_READ_ERROR", f"Could not read {resolve_ticket_py.name}: {exc}"))
 
         # Invariant 5: [AIRGAP-01] Strict PR Airgap in skills/security-audit/SKILL.md & rules/gemini-behavior-guardrails.md
+        legacy_chain_re = re.compile(r'\[\s+-f\s+["\']\./scripts/(?:report-phase|resolve-ticket|claim-ticket|implement-spawn|verify-spec)\.sh["\']\s+\]\s+&&')
         if not sec_audit_skill.is_file():
             errors.append(ValidationError(sec_audit_skill, "STRICT_PR_AIRGAP_VIOLATION", "Missing required skill 'skills/security-audit/SKILL.md'"))
         else:
@@ -9689,10 +9734,55 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 sa_content = sec_audit_skill.read_text(encoding="utf-8")
                 if "[AIRGAP-01]" not in sa_content:
                     errors.append(ValidationError(sec_audit_skill, "STRICT_PR_AIRGAP_VIOLATION", "skills/security-audit/SKILL.md must document [AIRGAP-01]"))
-                if "report-phase.sh" not in sa_content:
-                    errors.append(ValidationError(sec_audit_skill, "STRICT_PR_AIRGAP_VIOLATION", "skills/security-audit/SKILL.md must direct to use report-phase.sh"))
+                if legacy_chain_re.search(sa_content):
+                    errors.append(ValidationError(sec_audit_skill, "STRICT_PR_AIRGAP_VIOLATION", "skills/security-audit/SKILL.md must retire legacy '[ -f \"./scripts/...\" ] &&' fallback chain"))
+                if not re.search(r"(?:\.agents/plugins/agy-matt/scripts/)?agy-matt\s+report\b", sa_content):
+                    errors.append(ValidationError(sec_audit_skill, "STRICT_PR_AIRGAP_VIOLATION", "skills/security-audit/SKILL.md must direct to use canonical 'agy-matt report'"))
             except Exception as exc:
                 errors.append(ValidationError(sec_audit_skill, "FILE_READ_ERROR", f"Could not read {sec_audit_skill.name}: {exc}"))
+
+        implement_skill_path = root / "skills" / "implement" / "SKILL.md"
+        if implement_skill_path.is_file():
+            try:
+                imp_skill_content = implement_skill_path.read_text(encoding="utf-8")
+                if legacy_chain_re.search(imp_skill_content):
+                    errors.append(ValidationError(implement_skill_path, "STRICT_PR_AIRGAP_VIOLATION", "skills/implement/SKILL.md must retire legacy '[ -f \"./scripts/...\" ] &&' fallback chain"))
+                if not re.search(r"(?:\.agents/plugins/agy-matt/scripts/)?agy-matt\s+resolve\b", imp_skill_content):
+                    errors.append(ValidationError(implement_skill_path, "STRICT_PR_AIRGAP_VIOLATION", "skills/implement/SKILL.md must direct to use canonical 'agy-matt resolve'"))
+                if not re.search(r"(?:\.agents/plugins/agy-matt/scripts/)?agy-matt\s+claim\b", imp_skill_content):
+                    errors.append(ValidationError(implement_skill_path, "STRICT_PR_AIRGAP_VIOLATION", "skills/implement/SKILL.md must direct to use canonical 'agy-matt claim'"))
+            except Exception as exc:
+                errors.append(ValidationError(implement_skill_path, "FILE_READ_ERROR", f"Could not read {implement_skill_path.name}: {exc}"))
+
+        implement_refs_dir = root / "skills" / "implement" / "references"
+        if implement_refs_dir.is_dir():
+            for ref_path in sorted(implement_refs_dir.glob("*.md")):
+                try:
+                    ref_content = ref_path.read_text(encoding="utf-8")
+                    if legacy_chain_re.search(ref_content):
+                        errors.append(ValidationError(ref_path, "STRICT_PR_AIRGAP_VIOLATION", f"skills/implement/references/{ref_path.name} must retire legacy '[ -f \"./scripts/...\" ] &&' fallback chain"))
+                except Exception as exc:
+                    errors.append(ValidationError(ref_path, "FILE_READ_ERROR", f"Could not read {ref_path.name}: {exc}"))
+
+        implement_spawn_path = root / "skills" / "implement-spawn" / "SKILL.md"
+        if implement_spawn_path.is_file():
+            try:
+                isp_content = implement_spawn_path.read_text(encoding="utf-8")
+                if legacy_chain_re.search(isp_content):
+                    errors.append(ValidationError(implement_spawn_path, "STRICT_PR_AIRGAP_VIOLATION", "skills/implement-spawn/SKILL.md must retire legacy '[ -f \"./scripts/...\" ] &&' fallback chain"))
+                if not re.search(r"(?:\.agents/plugins/agy-matt/scripts/)?agy-matt\s+spawn\b", isp_content):
+                    errors.append(ValidationError(implement_spawn_path, "STRICT_PR_AIRGAP_VIOLATION", "skills/implement-spawn/SKILL.md must direct to use canonical 'agy-matt spawn'"))
+            except Exception as exc:
+                errors.append(ValidationError(implement_spawn_path, "FILE_READ_ERROR", f"Could not read {implement_spawn_path.name}: {exc}"))
+
+        pr_skill_path = root / "skills" / "pr" / "SKILL.md"
+        if pr_skill_path.is_file():
+            try:
+                pr_skill_content = pr_skill_path.read_text(encoding="utf-8")
+                if legacy_chain_re.search(pr_skill_content):
+                    errors.append(ValidationError(pr_skill_path, "STRICT_PR_AIRGAP_VIOLATION", "skills/pr/SKILL.md must retire legacy '[ -f \"./scripts/...\" ] &&' fallback chain"))
+            except Exception as exc:
+                errors.append(ValidationError(pr_skill_path, "FILE_READ_ERROR", f"Could not read {pr_skill_path.name}: {exc}"))
 
         if not guardrails_rule.is_file():
             errors.append(ValidationError(guardrails_rule, "STRICT_PR_AIRGAP_VIOLATION", "Missing required rule 'rules/gemini-behavior-guardrails.md'"))
@@ -10220,19 +10310,24 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             except (OSError, UnicodeDecodeError) as exc:
                 errors.append(ValidationError(guardrails_rule, "FILE_READ_ERROR", f"Could not read {guardrails_rule.name}: {exc}"))
 
-        # --- Invariant 1: Resilient Phase Reporting Cascade ([CASC-01], [CASC-02]) ---
-        cascade_pattern = r"\[\s+-f\s+[\"']\./scripts/report-phase\.sh[\"']\s+\]\s+&&\s+\./scripts/report-phase\.sh\s+\S+\s+\S+.*?\|\|\s+\.agents/plugins/agy-matt/scripts/report-phase\.sh"
+        # --- Invariant 1: Canonical agy-matt report invocation ([CASC-01], [CASC-02], [CLI-05]) ---
+        legacy_cascade_re = re.compile(r'\[\s+-f\s+["\']\./scripts/(?:report-phase|resolve-ticket|claim-ticket|implement-spawn|verify-spec)\.sh["\']\s+\]\s+&&')
+        canonical_report_re = re.compile(r'(?:\.agents/plugins/agy-matt/scripts/)?agy-matt\s+report\b')
         if cr_content is not None:
-            if not re.search(cascade_pattern, cr_content):
-                errors.append(ValidationError(code_review_skill, "TRACK32_CASCADE_VIOLATION", "skills/code-review/SKILL.md must mandate resilient phase reporting cascade"))
+            if legacy_cascade_re.search(cr_content):
+                errors.append(ValidationError(code_review_skill, "TRACK32_CASCADE_VIOLATION", "skills/code-review/SKILL.md must retire legacy '[ -f \"./scripts/report-phase.sh\" ] &&' fallback chain"))
+            if not canonical_report_re.search(cr_content):
+                errors.append(ValidationError(code_review_skill, "TRACK32_CASCADE_VIOLATION", "skills/code-review/SKILL.md must mandate canonical 'agy-matt report' phase reporting"))
             if "[CASC-01]" not in cr_content:
                 errors.append(ValidationError(code_review_skill, "TRACK32_CASCADE_VIOLATION", "skills/code-review/SKILL.md must reference scenario [CASC-01]"))
             if "[CASC-02]" not in cr_content:
                 errors.append(ValidationError(code_review_skill, "TRACK32_CASCADE_VIOLATION", "skills/code-review/SKILL.md must reference scenario [CASC-02]"))
 
         if sec_content is not None:
-            if not re.search(cascade_pattern, sec_content):
-                errors.append(ValidationError(security_audit_skill, "TRACK32_CASCADE_VIOLATION", "skills/security-audit/SKILL.md must mandate resilient phase reporting cascade"))
+            if legacy_cascade_re.search(sec_content):
+                errors.append(ValidationError(security_audit_skill, "TRACK32_CASCADE_VIOLATION", "skills/security-audit/SKILL.md must retire legacy '[ -f \"./scripts/report-phase.sh\" ] &&' fallback chain"))
+            if not canonical_report_re.search(sec_content):
+                errors.append(ValidationError(security_audit_skill, "TRACK32_CASCADE_VIOLATION", "skills/security-audit/SKILL.md must mandate canonical 'agy-matt report' phase reporting"))
             if "[CASC-01]" not in sec_content:
                 errors.append(ValidationError(security_audit_skill, "TRACK32_CASCADE_VIOLATION", "skills/security-audit/SKILL.md must reference scenario [CASC-01]"))
 
@@ -10775,6 +10870,30 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must verify working tree cleanliness via 'git status --porcelain'"))
                 if "git branch --show-current" not in content:
                     errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must verify base branch alignment via 'git branch --show-current'"))
+
+                gate_match = re.search(r"```bash\s*\n(# Pre-Flight Feature Branch Gate.*?)\n```", content, re.DOTALL)
+                if not gate_match:
+                    errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md must include executable Pre-Flight Feature Branch Gate bash block"))
+                else:
+                    gate_text = gate_match.group(1)
+                    for req_doc in ("GLOSSARY.md", "GLOSSARY-MAP.md", "CONTEXT.md", "docs/adr/", "docs/agents/domain.md"):
+                        if req_doc not in gate_text:
+                            errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", f"skills/to-spec/SKILL.md Pre-Flight gate must whitelist '{req_doc}'"))
+                    checkout_idx = gate_text.find("git checkout")
+                    add_idx = gate_text.find("git add")
+                    commit_idx = gate_text.find("git commit")
+                    if checkout_idx == -1:
+                        errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md Pre-Flight gate must execute git checkout for Branch-First inception"))
+                    elif commit_idx == -1:
+                        errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md Pre-Flight gate must commit whitelisted inception docs after git checkout"))
+                    elif commit_idx < checkout_idx or (add_idx != -1 and add_idx < checkout_idx):
+                        errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md Pre-Flight gate violates Branch-First ordering: git add/commit appears before git checkout"))
+                    slug_idx = gate_text.find("[ERR-BRANCH-SLUG]")
+                    nested_idx = gate_text.find("[ERR-BRANCH-NESTED]")
+                    dirty_idx = gate_text.find("[ERR-BRANCH-DIRTY]")
+                    lock_idx = gate_text.find("[ERR-BRANCH-LOCK]")
+                    if not (0 <= slug_idx < nested_idx < dirty_idx < lock_idx):
+                        errors.append(ValidationError(to_spec_skill, "SPEC_SWARM_VIOLATION", "skills/to-spec/SKILL.md Pre-Flight gate must order validations strictly: [ERR-BRANCH-SLUG] -> [ERR-BRANCH-NESTED] -> [ERR-BRANCH-DIRTY] -> [ERR-BRANCH-LOCK]"))
 
             except Exception as exc:
                 errors.append(ValidationError(to_spec_skill, "FILE_READ_ERROR", f"Could not read {to_spec_skill.name}: {exc}"))
@@ -12112,17 +12231,108 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             repo_root=repo_root,
         )
 
+    def _validate_orchestration_file(
+        self,
+        file_path: Path,
+        rel_path: Path,
+        *,
+        require_sandbox_contract: bool = True,
+    ) -> list[ValidationError]:
+        """Validates model-agnostic branding, sandbox fallback, and atomic discipline for one file."""
+        errors: list[ValidationError] = []
+        try:
+            content = file_path.read_text(encoding="utf-8")
+        except Exception as exc:
+            return [
+                ValidationError(
+                    file_path,
+                    "FILE_READ_ERROR",
+                    f"Could not read orchestration file '{rel_path}': {exc}",
+                )
+            ]
+
+        if re.search(r"(?i)gemini\s*&\s*argon", content):
+            errors.append(
+                ValidationError(
+                    file_path,
+                    "ORCHESTRATION_INVARIANT_VIOLATION",
+                    f"'{rel_path}' must not contain legacy 'Gemini & Argon' branding ([ERR-RULES-CAL-01])",
+                )
+            )
+
+        if rel_path == Path("rules/gemini-behavior-guardrails.md") and not re.search(
+            r"(?m)^#\s+Agent Behavior Guardrails\b", content
+        ):
+            errors.append(
+                ValidationError(
+                    file_path,
+                    "ORCHESTRATION_INVARIANT_VIOLATION",
+                    f"'{rel_path}' must use model-agnostic '# Agent Behavior Guardrails' title ([RULES-CAL-01])",
+                )
+            )
+
+        has_unconditional_bypass = bool(
+            re.search(r"(?i)without\s+(?:attempting|trying)\s+`?BypassSandbox:\s*false`?(?:\s+first)?", content)
+            or re.search(r"(?i)first-attempt\s+unsandboxed", content)
+            or re.search(r"(?i)pre-emptive\s+(?:`?BypassSandbox:\s*true`?|bypass)", content)
+        )
+        if has_unconditional_bypass:
+            errors.append(
+                ValidationError(
+                    file_path,
+                    "ORCHESTRATION_INVARIANT_VIOLATION",
+                    f"'{rel_path}' must not mandate unconditional pre-emptive BypassSandbox: true without attempting BypassSandbox: false first ([ERR-RULES-CAL-01])",
+                )
+            )
+
+        if not require_sandbox_contract:
+            return errors
+
+        has_bypass_sandbox = bool(re.search(r"BypassSandbox:\s*true", content))
+        has_bypass_false = bool(re.search(r"BypassSandbox:\s*false", content))
+        has_fallback_phrase = bool(re.search(r"(?i)session-scoped\s+sandbox\s+fallback", content))
+        has_glob_trigger = "readonly /etc/*: globs not supported" in content
+        has_sandbox_tag = "[SANDBOX-01]" in content
+        if not (has_bypass_sandbox and has_bypass_false and has_fallback_phrase and has_glob_trigger and has_sandbox_tag):
+            errors.append(
+                ValidationError(
+                    file_path,
+                    "ORCHESTRATION_INVARIANT_VIOLATION",
+                    f"'{rel_path}' must mandate Session-Scoped Sandbox Fallback ([SANDBOX-01]) attempting 'BypassSandbox: false' first once per session and switching to 'BypassSandbox: true' on 'readonly /etc/*: globs not supported'",
+                )
+            )
+
+        has_edge_sandbox_tag = "[EDGE-SANDBOX-01]" in content or bool(re.search(r"(?i)atomic\s+(?:unsandboxed\s+)?command", content))
+        has_no_wrappers = bool(
+            re.search(r"(?i)without\s+wrapping.*?(?:env|sudo|eval)", content)
+            or (re.search(r"\benv\b", content) and re.search(r"\bsudo\b", content) and re.search(r"\beval\b", content))
+        )
+        if not (has_edge_sandbox_tag and has_no_wrappers):
+            errors.append(
+                ValidationError(
+                    file_path,
+                    "ORCHESTRATION_INVARIANT_VIOLATION",
+                    f"'{rel_path}' must mandate atomic unsandboxed command execution discipline without shell wrapper chaining (env, sudo, eval) ([EDGE-SANDBOX-01])",
+                )
+            )
+
+        return errors
+
     def validate_orchestration_invariants(
         self, root_dir: Path | str = REPO_ROOT
     ) -> tuple[int, list[ValidationError]]:
         """
-        Validates Sandbox Guardrail Integrity and Atomic Unsandboxed Command Discipline ([SANDBOX-01], [ERR-SANDBOX-01], [EDGE-SANDBOX-01]):
+        Validates Model-Agnostic Agent Behavior Guardrails, Session-Scoped Sandbox Fallback,
+        and Atomic Unsandboxed Command Discipline ([RULES-CAL-01], [ERR-RULES-CAL-01], [SANDBOX-01], [ERR-SANDBOX-01], [EDGE-SANDBOX-01]):
         Mechanically verifies that:
         1. skills/implement/SKILL.md
         2. skills/to-spec/SKILL.md
         3. rules/orchestration/trigger-a-spec-and-implementation.md
-        contain:
-        - First-Attempt Unsandboxed Execution directive ('BypassSandbox: true' on first run_command call) ([SANDBOX-01], [ERR-SANDBOX-01]).
+        4. rules/gemini-behavior-guardrails.md
+        (and sibling skills/code-review/SKILL.md, skills/security-audit/SKILL.md, rules/subagent-orchestration.md,
+        rules/AGENTS.md, rules/operational-invariants.md when present) contain:
+        - Model-agnostic '# Agent Behavior Guardrails' heading and zero legacy 'Gemini & Argon' branding.
+        - Session-Scoped Sandbox Fallback directive ('BypassSandbox: false' first once per session; 'BypassSandbox: true' upon 'readonly /etc/*: globs not supported') without unconditional pre-emptive bypass mandates ([SANDBOX-01], [ERR-SANDBOX-01]).
         - Atomic unsandboxed command execution discipline without shell wrapper chaining ('env', 'sudo', 'eval' or pipelines) ([EDGE-SANDBOX-01]).
         """
         errors: list[ValidationError] = []
@@ -12131,6 +12341,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             Path("skills/implement/SKILL.md"),
             Path("skills/to-spec/SKILL.md"),
             Path("rules/orchestration/trigger-a-spec-and-implementation.md"),
+            Path("rules/gemini-behavior-guardrails.md"),
         )
         scanned = len(target_rel_paths)
 
@@ -12145,43 +12356,23 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     )
                 )
                 continue
+            errors.extend(self._validate_orchestration_file(file_path, rel_path, require_sandbox_contract=True))
 
-            try:
-                content = file_path.read_text(encoding="utf-8")
-            except Exception as exc:
-                errors.append(
-                    ValidationError(
+        optional_contract_paths: tuple[tuple[Path, bool], ...] = (
+            (Path("skills/code-review/SKILL.md"), True),
+            (Path("skills/security-audit/SKILL.md"), True),
+            (Path("rules/subagent-orchestration.md"), True),
+            (Path("rules/AGENTS.md"), False),
+            (Path("rules/operational-invariants.md"), False),
+        )
+        for rel_path, require_sandbox_contract in optional_contract_paths:
+            file_path = root / rel_path
+            if file_path.is_file():
+                errors.extend(
+                    self._validate_orchestration_file(
                         file_path,
-                        "FILE_READ_ERROR",
-                        f"Could not read orchestration file '{rel_path}': {exc}",
-                    )
-                )
-                continue
-
-            # Invariant 1: First-Attempt Unsandboxed Execution directive (BypassSandbox: true) ([SANDBOX-01], [ERR-SANDBOX-01])
-            has_bypass_sandbox = bool(re.search(r"BypassSandbox:\s*true", content))
-            has_sandbox_tag = "[SANDBOX-01]" in content or bool(re.search(r"(?i)first-attempt\s+unsandboxed", content))
-            if not (has_bypass_sandbox and has_sandbox_tag):
-                errors.append(
-                    ValidationError(
-                        file_path,
-                        "ORCHESTRATION_INVARIANT_VIOLATION",
-                        f"'{rel_path}' must mandate First-Attempt Unsandboxed Execution with 'BypassSandbox: true' directive ([SANDBOX-01])",
-                    )
-                )
-
-            # Invariant 2: Atomic unsandboxed command discipline without wrapper chaining (env, sudo, eval) ([EDGE-SANDBOX-01])
-            has_edge_sandbox_tag = "[EDGE-SANDBOX-01]" in content or bool(re.search(r"(?i)atomic\s+(?:unsandboxed\s+)?command", content))
-            has_no_wrappers = bool(
-                re.search(r"(?i)without\s+wrapping.*?(?:env|sudo|eval)", content)
-                or (re.search(r"\benv\b", content) and re.search(r"\bsudo\b", content) and re.search(r"\beval\b", content))
-            )
-            if not (has_edge_sandbox_tag and has_no_wrappers):
-                errors.append(
-                    ValidationError(
-                        file_path,
-                        "ORCHESTRATION_INVARIANT_VIOLATION",
-                        f"'{rel_path}' must mandate atomic unsandboxed command execution discipline without shell wrapper chaining (env, sudo, eval) ([EDGE-SANDBOX-01])",
+                        rel_path,
+                        require_sandbox_contract=require_sandbox_contract,
                     )
                 )
 
@@ -12192,21 +12383,22 @@ Upon completing TDD and compiler verification, report back via send_message adhe
     ) -> tuple[int, list[ValidationError]]:
         """
         [SWARM-COMP-01] [ERR-SWARM-COMP-01] [EDGE-SWARM-COMP-01]
-        Validates Native Swarm Composition, Lazy Verifier Activation, and Scaling Ratio Invariants:
-        Mechanically verifies that:
+        [DUAL-ENG-01] [DUAL-ENG-02] [ERR-DUAL-ENG-01] [EDGE-DUAL-ENG-01]
+        Validates Native Swarm Composition, Lazy Verifier Activation, Scaling Ratio,
+        and Dual-Engine Multi-Ticket Orchestration Invariants across:
         1. skills/implement-spawn/SKILL.md
-        2. skills/ask-matt/SKILL.md
-        both contain:
-        - Lazy Verifier Activation invariant and premature Turn 1 verifier spawning prohibition
-          via swarm{action: "add"} alongside @author wasting ~16,000 input tokens ([ERR-SWARM-COMP-01]).
-        - Isolated Git worktree execution rule via workspace: "share" ([ERR-SWARM-COMP-01]).
-        - Verifier scaling ratio of 1 @verifier per 2–4 @author workers ([EDGE-SWARM-COMP-01]).
-        - Single-ticket routing to /implement rather than incurring multi-agent /swarm board overhead ([EDGE-SWARM-COMP-01]).
+        2. skills/to-tickets/SKILL.md
+        3. skills/ask-matt/SKILL.md
         """
         errors: list[ValidationError] = []
         root = Path(root_dir)
+        lazy_verifier_rel_paths: set[Path] = {
+            Path("skills/implement-spawn/SKILL.md"),
+            Path("skills/ask-matt/SKILL.md"),
+        }
         target_rel_paths: tuple[Path, ...] = (
             Path("skills/implement-spawn/SKILL.md"),
+            Path("skills/to-tickets/SKILL.md"),
             Path("skills/ask-matt/SKILL.md"),
         )
         scanned = len(target_rel_paths)
@@ -12235,53 +12427,104 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                 )
                 continue
 
-            # Invariant 1: Lazy Verifier Activation and prohibition of premature Turn 1 verifier spawning ([ERR-SWARM-COMP-01])
-            has_lazy_verifier = bool(re.search(r"(?i)lazy\s+verifier\s+activation", content))
-            has_err_tag = "[ERR-SWARM-COMP-01]" in content
-            has_swarm_action_add = bool(re.search(r'swarm\{\s*action:\s*"add"\s*\}', content))
-            has_verifier_token_waste = bool(re.search(r"16,?000", content))
-            if not (has_lazy_verifier and has_err_tag and has_swarm_action_add and has_verifier_token_waste):
-                errors.append(
-                    ValidationError(
-                        file_path,
-                        "SWARM_COMPOSITION_INVARIANT_VIOLATION",
-                        f"'{rel_path}' must document Lazy Verifier Activation and explicitly forbid premature Turn 1 verifier spawning via swarm{{action: \"add\"}} wasting ~16,000 input tokens ([ERR-SWARM-COMP-01])",
+            # Lazy Verifier Activation & Verifier Scaling Ratio preserved on implement-spawn and ask-matt
+            if rel_path in lazy_verifier_rel_paths:
+                has_lazy_verifier = bool(re.search(r"(?i)lazy\s+verifier\s+activation", content))
+                has_err_tag = "[ERR-SWARM-COMP-01]" in content
+                has_swarm_action_add = bool(re.search(r'swarm\{\s*action:\s*"add"\s*\}', content))
+                has_verifier_token_waste = bool(re.search(r"16,?000", content))
+                if not (has_lazy_verifier and has_err_tag and has_swarm_action_add and has_verifier_token_waste):
+                    errors.append(
+                        ValidationError(
+                            file_path,
+                            "SWARM_COMPOSITION_INVARIANT_VIOLATION",
+                            f"'{rel_path}' must document Lazy Verifier Activation and explicitly forbid premature Turn 1 verifier spawning via swarm{{action: \"add\"}} wasting ~16,000 input tokens ([ERR-SWARM-COMP-01])",
+                        )
                     )
-                )
 
-            # Invariant 2: Isolated Git worktrees rule via workspace: "share" ([ERR-SWARM-COMP-01])
+                has_edge_tag = "[EDGE-SWARM-COMP-01]" in content
+                has_scaling_ratio = bool(re.search(r"1\s*`?@verifier`?\s*per\s*2[–\-]4\s*`?@author", content))
+                if not (has_edge_tag and has_scaling_ratio):
+                    errors.append(
+                        ValidationError(
+                            file_path,
+                            "SWARM_COMPOSITION_INVARIANT_VIOLATION",
+                            f"'{rel_path}' must document verifier scaling ratio of 1 @verifier per 2–4 @author workers ([EDGE-SWARM-COMP-01])",
+                        )
+                    )
+
+            if rel_path == Path("skills/implement-spawn/SKILL.md"):
+                if "--model=flash" in content or re.search(r"(?i)default:\s*`?flash`?", content):
+                    errors.append(
+                        ValidationError(
+                            file_path,
+                            "SWARM_COMPOSITION_INVARIANT_VIOLATION",
+                            f"'{rel_path}' must drop legacy '--model=flash' defaults and document model omission by default ([MODEL-INH-01])",
+                        )
+                    )
+
+            # Isolated Git worktrees rule via workspace: "share" & primary /swarm parallel routing ([ERR-SWARM-COMP-01], [DUAL-ENG-01])
             has_workspace_share = bool(re.search(r'workspace:\s*"share"', content))
-            if not has_workspace_share:
+            has_primary_swarm = bool(re.search(r"(?i)native\s+`?/swarm`?", content)) and bool(
+                re.search(r"(?i)primary", content)
+            )
+            if not (has_workspace_share and has_primary_swarm):
                 errors.append(
                     ValidationError(
                         file_path,
                         "SWARM_COMPOSITION_INVARIANT_VIOLATION",
-                        f"'{rel_path}' must document isolated Git worktree execution rule with 'workspace: \"share\"' ([ERR-SWARM-COMP-01])",
+                        f"'{rel_path}' must designate native /swarm with 'workspace: \"share\"' as primary engine for parallel multi-ticket waves ([ERR-SWARM-COMP-01], [DUAL-ENG-01])",
                     )
                 )
 
-            # Invariant 3: Verifier scaling ratio of 1 @verifier per 2-4 @author workers ([EDGE-SWARM-COMP-01])
-            has_edge_tag = "[EDGE-SWARM-COMP-01]" in content
-            has_scaling_ratio = bool(re.search(r"1\s*`?@verifier`?\s*per\s*2[–\-]4\s*`?@author", content))
-            if not (has_edge_tag and has_scaling_ratio):
-                errors.append(
-                    ValidationError(
-                        file_path,
-                        "SWARM_COMPOSITION_INVARIANT_VIOLATION",
-                        f"'{rel_path}' must document verifier scaling ratio of 1 @verifier per 2–4 @author workers ([EDGE-SWARM-COMP-01])",
-                    )
-                )
-
-            # Invariant 4: Single-ticket routing to /implement (frontier size 1) ([EDGE-SWARM-COMP-01])
+            # Single-ticket routing to /implement (frontier size 1) ([EDGE-SWARM-COMP-01], [EDGE-DUAL-ENG-01])
             has_single_ticket_routing = bool(re.search(r"/implement", content)) and bool(
-                re.search(r"(?i)(?:frontier\s*size\s*1|single\s*(?:unblocked\s*)?ticket)", content)
+                re.search(r"(?i)(?:frontier\s*size\s*`?1`?|single\s*(?:unblocked\s*)?ticket)", content)
             )
             if not has_single_ticket_routing:
                 errors.append(
                     ValidationError(
                         file_path,
                         "SWARM_COMPOSITION_INVARIANT_VIOLATION",
-                        f"'{rel_path}' must direct single-ticket execution to /implement micro-swarms rather than native /swarm ([EDGE-SWARM-COMP-01])",
+                        f"'{rel_path}' must direct single-ticket execution (frontier size 1) to /implement micro-swarms rather than native /swarm ([EDGE-SWARM-COMP-01], [EDGE-DUAL-ENG-01])",
+                    )
+                )
+
+            # Standalone /implement-spawn engine contract ([DUAL-ENG-01], [EDGE-DUAL-ENG-01])
+            has_spawn_cmd = bool(re.search(r"(?i)agy-matt\s+spawn", content))
+            has_concurrency_one = bool(re.search(r"(?i)concurrency\s*[=:]?\s*`?1`?", content))
+            has_allow_shared = "--allow-shared-tree" in content
+            has_multi_wave_flags = (
+                "--frontier" in content
+                and "--single-wave" in content
+                and ("--auto" in content or "--native-watch" in content)
+            )
+            has_progress_stall = bool(re.search(r"\[PROGRESS\]", content)) and "600s" in content
+            if not (has_spawn_cmd and has_concurrency_one and has_allow_shared and has_multi_wave_flags and has_progress_stall):
+                errors.append(
+                    ValidationError(
+                        file_path,
+                        "SWARM_COMPOSITION_INVARIANT_VIOLATION",
+                        f"'{rel_path}' must document standalone /implement-spawn (agy-matt spawn --feature <slug>) with safe default concurrency=1, --allow-shared-tree, --frontier/--auto/--single-wave, and [PROGRESS] stall_timeout=600s ([DUAL-ENG-01])",
+                    )
+                )
+
+            # run_workflow read-only scope & runtime constraints ([DUAL-ENG-02], [ERR-DUAL-ENG-01])
+            has_run_workflow = "run_workflow" in content
+            has_readonly = bool(re.search(r"(?i)read-only", content))
+            has_approval_constraint = bool(re.search(r"(?i)cannot\s+prompt.*ungranted\s+approvals", content))
+            has_parallel_cancel = bool(re.search(r"parallel\(\)", content)) and bool(
+                re.search(r"(?i)cancel\w*\s+all\s+sibling|cancels\s+sibling", content)
+            )
+            has_mutable_ban = bool(
+                re.search(r"(?i)mutable.*implementation.*(?:must\s+not|barred|prohibited|forbidden)", content)
+            )
+            if not (has_run_workflow and has_readonly and has_approval_constraint and has_parallel_cancel and has_mutable_ban):
+                errors.append(
+                    ValidationError(
+                        file_path,
+                        "SWARM_COMPOSITION_INVARIANT_VIOLATION",
+                        f"'{rel_path}' must scope run_workflow strictly to read-only discovery/evaluation fan-outs, document both constraints (no ungranted approval prompts; single failure inside parallel() cancels all sibling agents), and bar mutable implementation waves ([DUAL-ENG-02], [ERR-DUAL-ENG-01])",
                     )
                 )
 

@@ -11,6 +11,7 @@ Public-seam behavioral tests for Ticket 07: Unified Plugin CLI (`scripts/agy-mat
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import shutil
@@ -884,6 +885,308 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertEqual(proc2.returncode, 2, msg=f"STDOUT: {proc2.stdout}\nSTDERR: {proc2.stderr}")
             self.assertNotIn("SECRET_EXFIL_TITLE", proc2.stdout)
             self.assertFalse((feat2 / "state.json").exists())
+
+    def test_feat_01_explicit_feature_across_all_cli_subcommands(self) -> None:
+        """[FEAT-01] Every CLI subcommand targets strictly --feature <slug> without reading or mutating sibling features."""
+        from scripts.agy_matt.state import FeatureState, PhaseState, TicketState, save_state
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "workspace"
+            root.mkdir()
+            sha_01 = _init_git_repo(root, branch="main")
+            (root / "extra.py").write_text("EXTRA = 2\n", encoding="utf-8")
+            _git(root, "add", "extra.py")
+            _git(root, "commit", "-m", "feat(beta): complete [02]")
+            sha_02 = _git(root, "rev-parse", "HEAD").stdout.strip()
+
+            def _seed_only(slug: str) -> Path:
+                feat_dir = root / ".scratch" / slug
+                issues_dir = feat_dir / "issues"
+                issues_dir.mkdir(parents=True, exist_ok=True)
+                _create_ticket(issues_dir, "01-core.md", "01: Core Runtime", status="ready-for-agent")
+                _create_ticket(issues_dir, "02-cli.md", "02: CLI Surface", status="ready-for-agent")
+                state = FeatureState(
+                    schemaVersion=2,
+                    feature=slug,
+                    title=f"Feature {slug}",
+                    mission=f"Deliver {slug}",
+                    branch="main",
+                    createdAt="2026-11-26T00:00:00Z",
+                    updatedAt="2026-11-26T00:00:00Z",
+                    activePhase="implementation",
+                    phases={
+                        "1": PhaseState(status="✅ completed", deliverable="`GLOSSARY.md`"),
+                        "2": PhaseState(status="✅ completed", deliverable=f"`.scratch/{slug}/spec.md`"),
+                        "3": PhaseState(status="✅ completed", deliverable=f"`.scratch/{slug}/issues/*.md`"),
+                        "4": PhaseState(status="🟡 in-progress (0/2 resolved)", deliverable="Verified Commits on HEAD"),
+                        "5": PhaseState(status="⬜ pending", deliverable=f"`.scratch/{slug}/code-review.md`"),
+                        "6": PhaseState(status="⬜ pending", deliverable=f"`.scratch/{slug}/security-audit.md`"),
+                        "7": PhaseState(status="⬜ pending", deliverable="Draft PR & Spec Reconciliation"),
+                        "8": PhaseState(status="⬜ pending", deliverable="Automated Checks & Hooks"),
+                    },
+                    tickets={
+                        "01": TicketState(file="01-core.md", title="01: Core Runtime", blockers=[], seam="src/core.py#run", status="ready-for-agent"),
+                        "02": TicketState(file="02-cli.md", title="02: CLI Surface", blockers=[], seam="scripts/agy_matt/cli.py#main", status="ready-for-agent"),
+                    },
+                    reviewedCommits=[],
+                )
+                save_state(feat_dir, state)
+                return feat_dir
+
+            alpha_dir = _seed_only("alpha-sync")
+            beta_dir = _seed_only("beta-orchestration")
+            alpha_state_before = (alpha_dir / "state.json").read_bytes()
+            alpha_files_before = sorted(p.relative_to(alpha_dir) for p in alpha_dir.rglob("*"))
+
+            # 1. status (--feature and --feature-slug)
+            for flag in ("--feature", "--feature-slug"):
+                proc_status = subprocess.run(
+                    [str(AGY_MATT_BIN), "status", "--json", "--root", str(root), flag, "beta-orchestration"],
+                    cwd=str(root),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc_status.returncode, 0, msg=proc_status.stderr)
+                status_payload = json.loads(proc_status.stdout)
+                self.assertEqual(status_payload["feature"], "beta-orchestration")
+                self.assertEqual(Path(status_payload["featureDir"]).resolve(), beta_dir.resolve())
+
+            # 2. render
+            proc_render = subprocess.run(
+                [str(AGY_MATT_BIN), "render", "--root", str(root), "--feature", "beta-orchestration"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_render.returncode, 0, msg=proc_render.stderr)
+            self.assertTrue((beta_dir / "task-graph.md").is_file())
+            self.assertFalse((alpha_dir / "task-graph.md").exists())
+
+            # 3. reconcile
+            proc_recon = subprocess.run(
+                [str(AGY_MATT_BIN), "reconcile", "02", "--root", str(root), "--feature", "beta-orchestration"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_recon.returncode, 0, msg=proc_recon.stderr)
+            beta_state = json.loads((beta_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(beta_state["tickets"]["02"]["status"], "resolved")
+            self.assertEqual(beta_state["tickets"]["02"]["commitSha"], sha_02)
+
+            # 4. claim
+            proc_claim = subprocess.run(
+                [str(AGY_MATT_BIN), "claim", "01", "--root", str(root), "--feature", "beta-orchestration"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_claim.returncode, 0, msg=proc_claim.stderr)
+            beta_state = json.loads((beta_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(beta_state["tickets"]["01"]["status"], "in-progress")
+
+            # 5. resolve
+            proc_resolve = subprocess.run(
+                [str(AGY_MATT_BIN), "resolve", "01", sha_01, "--root", str(root), "--feature", "beta-orchestration"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_resolve.returncode, 0, msg=proc_resolve.stderr)
+            beta_state = json.loads((beta_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(beta_state["tickets"]["01"]["status"], "resolved")
+            self.assertEqual(beta_state["tickets"]["01"]["commitSha"], sha_01)
+
+            # 6. report
+            proc_report = subprocess.run(
+                [str(AGY_MATT_BIN), "report", "code-review", "PASS", "--root", str(root), "--feature", "beta-orchestration"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_report.returncode, 0, msg=proc_report.stderr)
+            beta_state = json.loads((beta_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(beta_state["phases"]["5"]["verdict"], "PASS")
+
+            # 7. spawn pass-through forwards --feature cleanly
+            proc_spawn_help = subprocess.run(
+                [str(AGY_MATT_BIN), "spawn", "--feature", "beta-orchestration", "--help"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_spawn_help.returncode, 0, msg=proc_spawn_help.stderr)
+
+            # Verify sibling alpha-sync was completely untouched
+            self.assertEqual((alpha_dir / "state.json").read_bytes(), alpha_state_before)
+            self.assertEqual(
+                sorted(p.relative_to(alpha_dir) for p in alpha_dir.rglob("*")),
+                alpha_files_before,
+            )
+
+    def test_err_feat_01_cli_ambiguity_traversal_and_unreadable_scratch(self) -> None:
+        """[ERR-FEAT-01] CLI fails fast with zero tracebacks on multi-feature ambiguity, traversal slugs, and chmod 000 .scratch."""
+        import contextlib
+        import io
+        from scripts.agy_matt.cli import main as cli_main
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            outside = base / "outside"
+            outside.mkdir()
+            root = base / "workspace"
+            root.mkdir()
+            _init_git_repo(root, branch="main")
+
+            for slug in ("alpha", "beta"):
+                issues = root / ".scratch" / slug / "issues"
+                issues.mkdir(parents=True)
+                _create_ticket(issues, "01-task.md", f"01: {slug}")
+
+            # (a) Ambiguity on main and unrelated feat/other across subcommands without --feature
+            for branch_switch in ([], ["checkout", "-b", "feat/other"]):
+                if branch_switch:
+                    _git(root, *branch_switch)
+                for cmd_args in (
+                    ["status"],
+                    ["render"],
+                    ["reconcile"],
+                    ["claim", "01"],
+                    ["resolve", "01", "HEAD"],
+                    ["report", "code-review", "PASS"],
+                ):
+                    with self.subTest(branch_switch=branch_switch, cmd_args=cmd_args):
+                        proc = subprocess.run(
+                            [str(AGY_MATT_BIN), *cmd_args, "--root", str(root)],
+                            cwd=str(root),
+                            capture_output=True,
+                            text=True,
+                        )
+                        self.assertNotEqual(proc.returncode, 0)
+                        self.assertNotIn("Traceback", proc.stderr)
+                        self.assertIn("alpha", proc.stderr)
+                        self.assertIn("beta", proc.stderr)
+                        self.assertIn("--feature", proc.stderr)
+                        # Must not silently bootstrap either feature directory
+                        self.assertFalse((root / ".scratch" / "alpha" / "state.json").exists())
+                        self.assertFalse((root / ".scratch" / "beta" / "state.json").exists())
+
+            # (b) Traversal / invalid slugs and escaping symlink
+            escape_link = root / ".scratch" / "escape-link"
+            escape_link.symlink_to(outside)
+            for bad_slug in ("../outside", "a/b", "", "escape-link"):
+                with self.subTest(bad_slug=bad_slug):
+                    proc_bad = subprocess.run(
+                        [str(AGY_MATT_BIN), "status", "--root", str(root), "--feature", bad_slug],
+                        cwd=str(root),
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(proc_bad.returncode, 2, msg=proc_bad.stderr)
+                    self.assertNotIn("Traceback", proc_bad.stderr)
+
+            # NUL byte cannot pass through OS argv execve; verify directly at CLI main() seam
+            stderr_buf = io.StringIO()
+            with contextlib.redirect_stderr(stderr_buf):
+                rc_nul = cli_main(["status", "--root", str(root), "--feature", "bad\x00slug"])
+            self.assertEqual(rc_nul, 2)
+            self.assertNotIn("Traceback", stderr_buf.getvalue())
+            escape_link.unlink()
+
+            # (c) chmod 000 on .scratch/
+            if os.geteuid() != 0:
+                scratch_dir = root / ".scratch"
+                os.chmod(scratch_dir, 0o000)
+                try:
+                    proc_perm = subprocess.run(
+                        [str(AGY_MATT_BIN), "status", "--root", str(root)],
+                        cwd=str(root),
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertNotEqual(proc_perm.returncode, 0)
+                    self.assertNotIn("Traceback", proc_perm.stderr)
+                    self.assertIn("Error:", proc_perm.stderr)
+                finally:
+                    os.chmod(scratch_dir, 0o755)
+
+    def test_ticket03_spawn_cli_flags_and_package_reexports(self) -> None:
+        """Verify agy_matt.__init__ re-exports spawner symbols and cli/sh expose --feature, --allow-shared-tree, --single-wave, and 600s stall timeout."""
+        import scripts.agy_matt as agy_matt
+        from scripts.agy_matt.cli import build_parser
+
+        for sym in (
+            "DEFAULT_HEARTBEAT_INTERVAL_SECONDS",
+            "DEFAULT_POLL_INTERVAL_SECONDS",
+            "DEFAULT_STALL_TIMEOUT_SECONDS",
+            "ActivityProbeResult",
+            "WaveLoopOutcome",
+            "format_progress_heartbeat",
+            "probe_worker_activity",
+            "resolve_transcript_path",
+            "run_multi_wave_loop",
+        ):
+            self.assertTrue(hasattr(agy_matt, sym), f"Missing re-export {sym} in scripts.agy_matt")
+            self.assertIn(sym, agy_matt.__all__)
+
+        parser = build_parser()
+        subparsers_action = next(
+            a for a in parser._actions if isinstance(a, argparse._SubParsersAction)
+        )
+        spawn_parser = subparsers_action.choices["spawn"]
+        spawn_opts = {opt for action in spawn_parser._actions for opt in action.option_strings}
+        for flag in ("--feature", "--feature-slug", "--allow-shared-tree", "--single-wave"):
+            self.assertIn(flag, spawn_opts, f"cli.py spawn parser missing {flag}")
+
+        proc_sh_help = subprocess.run(
+            [str(REPO_ROOT / "scripts" / "implement-spawn.sh"), "--help"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc_sh_help.returncode, 0, msg=proc_sh_help.stderr)
+        self.assertIn("--feature", proc_sh_help.stdout)
+        self.assertIn("--allow-shared-tree", proc_sh_help.stdout)
+        self.assertIn("--single-wave", proc_sh_help.stdout)
+        self.assertIn("default: 600", proc_sh_help.stdout)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "workspace"
+            root.mkdir()
+            _init_git_repo(root, branch="main")
+            for slug in ("alpha-sync", "beta-orchestration"):
+                issues = root / ".scratch" / slug / "issues"
+                issues.mkdir(parents=True)
+                _create_ticket(issues, "01-core.md", f"01: {slug} core")
+                _create_ticket(issues, "02-extra.md", f"02: {slug} extra")
+
+            env_safe = {**os.environ, "AGY_TEST_MODE": "1", "AGY_SPAWN_TABS": "0"}
+            proc_spawn_feat = subprocess.run(
+                [str(AGY_MATT_BIN), "spawn", "--frontier", "--feature", "beta-orchestration", "--root", str(root)],
+                cwd=str(root),
+                env=env_safe,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_spawn_feat.returncode, 0, msg=proc_spawn_feat.stderr)
+            self.assertIn("02", proc_spawn_feat.stdout)
+            beta_01 = (root / ".scratch" / "beta-orchestration" / "issues" / "01-core.md").read_text(encoding="utf-8")
+            beta_02 = (root / ".scratch" / "beta-orchestration" / "issues" / "02-extra.md").read_text(encoding="utf-8")
+            alpha_01 = (root / ".scratch" / "alpha-sync" / "issues" / "01-core.md").read_text(encoding="utf-8")
+            self.assertIn("**Status:** resolved", beta_01)
+            self.assertIn("**Status:** in-progress", beta_02)
+            self.assertIn("**Status:** ready-for-agent", alpha_01)
+
+            proc_multi_reject = subprocess.run(
+                [str(AGY_MATT_BIN), "spawn", "01", "02", "--feature", "alpha-sync", "--root", str(root)],
+                cwd=str(root),
+                env=env_safe,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_multi_reject.returncode, 1)
+            self.assertIn("[ERR-SHARED-TREE-CONC]", proc_multi_reject.stderr)
+            self.assertIn("**Status:** ready-for-agent", (root / ".scratch" / "alpha-sync" / "issues" / "01-core.md").read_text(encoding="utf-8"))
+            self.assertIn("**Status:** ready-for-agent", (root / ".scratch" / "alpha-sync" / "issues" / "02-extra.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

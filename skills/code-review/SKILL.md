@@ -36,9 +36,9 @@ Conduct a strict, two-axis review of changes between `HEAD` and a specified fixe
    ```
    *If the ref is invalid or diff is empty, halt immediately with an explanatory error.*
 3. **Phase Start Claim Protocol ([PHASE-START-01], [REPT-01])**:
-   Before dispatching subagents, claim active execution of the code review phase to transition the phase status from `⏳ ready-for-review` to `🟡 in-progress` in `.scratch/<feature-slug>/task-graph.md` on disk:
+   Before dispatching subagents, claim active execution of the code review phase to transition the phase status from `⏳ ready-for-review` to `🟡 in-progress` in `.scratch/<feature-slug>/task-graph.md` on disk (using `.agents/plugins/agy-matt/scripts/agy-matt` in consumer workspaces without `PATH` symlink):
    ```bash
-   [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh code-review --start || .agents/plugins/agy-matt/scripts/report-phase.sh code-review --start
+   agy-matt report code-review --start --feature <feature-slug>
    ```
    *Note*: This validates that Phase 4 tickets are 100% resolved, sets `activePhase: "code-review"` in `.scratch/<feature-slug>/session.json`, and atomically updates `.scratch/<feature-slug>/task-graph.md` to `🟡 in-progress` without network IPC.
 
@@ -62,7 +62,7 @@ Prompts dispatched to `code-reviewer` MUST enforce the standardized Three-Tag Co
 - `<original_task>`: Encloses target diff boundaries (e.g. `git diff <fixed-point>...HEAD`).
 - `<context_pointers>`: Encloses rules, repository standards (`rules/AGENTS.md`, `CODING_STANDARDS.md`), the Fowler smell baseline (`resources/fowler-smells.md`), or originating spec pointers (`<spec_path_or_content>`).
 - `<instructions>`: Encloses review and reporting directives (e.g. hard standard violations, Tripartite Spec Audit, concise limits).
-- `<strict_guardrails>`: Encloses mandatory execution constraints: First-Attempt Unsandboxed Execution ([SANDBOX-01]) explicitly mandating `BypassSandbox: true` on the very first `run_command` call on Linux hosts without attempting `BypassSandbox: false` first, eliminating "readonly /etc/*: globs not supported" sandbox retry turns.
+- `<strict_guardrails>`: Encloses mandatory execution constraints: Session-Scoped Sandbox Fallback ([SANDBOX-01]) attempting `BypassSandbox: false` first once per session on healthy hosts, and ONLY upon observing "readonly /etc/*: globs not supported", immediately retrying with `BypassSandbox: true` (preserving identical `toolSummary`) and switching to direct `BypassSandbox: true` with atomic commands ([EDGE-SANDBOX-01], without wrapping in `env`, `sudo`, `eval` or multi-stage pipelines) for the remainder of that session.
 
 **Single-Notification Stream Invariant ([ADR 0017](../../docs/adr/0017-swarm-ux-and-single-notification-stream.md))**:
 - **Turn 1 (Silent Dispatch)**: Execute `invoke_subagent` silently without pre-call chat announcements or speculative commentary.
@@ -79,13 +79,13 @@ Prompts dispatched to `code-reviewer` MUST enforce the standardized Three-Tag Co
       "TypeName": "code-reviewer",
       "Role": "Standards Reviewer",
       "Model": "inherit",
-      "Prompt": "<original_task>\nReview git diff <fixed-point>...HEAD\n</original_task>\n<context_pointers>\nRepository standards: rules/AGENTS.md, CODING_STANDARDS.md\nFowler baseline: skills/code-review/resources/fowler-smells.md\n</context_pointers>\n<instructions>\nReport hard standard violations and smell judgement calls with file paths and hunks. Limit to 400 words.\n</instructions>\n<strict_guardrails>\nFirst-Attempt Unsandboxed Execution [SANDBOX-01]: on Linux hosts, pass BypassSandbox: true on the very first run_command call without attempting BypassSandbox: false first, preventing 'readonly /etc/*: globs not supported' sandbox retry turns.\n</strict_guardrails>"
+      "Prompt": "<original_task>\nReview git diff <fixed-point>...HEAD\n</original_task>\n<context_pointers>\nRepository standards: rules/AGENTS.md, CODING_STANDARDS.md\nFowler baseline: skills/code-review/resources/fowler-smells.md\n</context_pointers>\n<instructions>\nReport hard standard violations and smell judgement calls with file paths and hunks. Limit to 400 words.\n</instructions>\n<strict_guardrails>\nSession-Scoped Sandbox Fallback [SANDBOX-01]: attempt BypassSandbox: false first once per session on healthy hosts; ONLY upon encountering 'readonly /etc/*: globs not supported', immediately retry with BypassSandbox: true (preserving identical toolSummary) and switch to direct BypassSandbox: true with atomic commands ([EDGE-SANDBOX-01], without wrapping in env, sudo, eval) for the remainder of that session.\n</strict_guardrails>"
     },
     {
       "TypeName": "code-reviewer",
       "Role": "Spec Conformance Reviewer",
       "Model": "inherit",
-      "Prompt": "<original_task>\nReview git diff <fixed-point>...HEAD\n</original_task>\n<context_pointers>\nOriginating specification: <spec_path_or_content>\n</context_pointers>\n<instructions>\nExecute the Tripartite Spec Audit: 1. Were all ADDED scenarios covered by passing behavior tests at public seams? 2. Were all MODIFIED behaviors verified without breaking preserved baseline scenarios? 3. Were all REMOVED requirements completely excised with zero lingering call sites? Quote spec lines and scenario tags. Limit to 400 words.\n</instructions>\n<strict_guardrails>\nFirst-Attempt Unsandboxed Execution [SANDBOX-01]: on Linux hosts, pass BypassSandbox: true on the very first run_command call without attempting BypassSandbox: false first, preventing 'readonly /etc/*: globs not supported' sandbox retry turns.\n</strict_guardrails>"
+      "Prompt": "<original_task>\nReview git diff <fixed-point>...HEAD\n</original_task>\n<context_pointers>\nOriginating specification: <spec_path_or_content>\n</context_pointers>\n<instructions>\nExecute the Tripartite Spec Audit: 1. Were all ADDED scenarios covered by passing behavior tests at public seams? 2. Were all MODIFIED behaviors verified without breaking preserved baseline scenarios? 3. Were all REMOVED requirements completely excised with zero lingering call sites? Quote spec lines and scenario tags. Limit to 400 words.\n</instructions>\n<strict_guardrails>\nSession-Scoped Sandbox Fallback [SANDBOX-01]: attempt BypassSandbox: false first once per session on healthy hosts; ONLY upon encountering 'readonly /etc/*: globs not supported', immediately retry with BypassSandbox: true (preserving identical toolSummary) and switch to direct BypassSandbox: true with atomic commands ([EDGE-SANDBOX-01], without wrapping in env, sudo, eval) for the remainder of that session.\n</strict_guardrails>"
     }
   ]
 }
@@ -154,23 +154,23 @@ Upon synthesizing the on-disk review report and rendering verdicts across both a
         ```bash
         git commit -m "fix(review): remediate standards and spec review findings"
         ```
-     3. **Resilient Phase Reporting & Session Anchor Sync ([REMD-02])**:
-        The coordinator executes the resilient phase reporting cascade with `--remediated` and `--commit-sha`:
+     3. **Canonical Phase Reporting & Session Anchor Sync ([REMD-02])**:
+        The coordinator executes canonical `agy-matt report` with `--remediated` and `--commit-sha` (or `.agents/plugins/agy-matt/scripts/agy-matt report` in consumer workspaces without `PATH` symlink):
         ```bash
-        [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh code-review PASS --summary "Remediated review violations" --remediated --commit-sha "$(git rev-parse --short HEAD)" || .agents/plugins/agy-matt/scripts/report-phase.sh code-review PASS --summary "Remediated review violations" --remediated --commit-sha "$(git rev-parse --short HEAD)"
+        agy-matt report code-review PASS --summary "Remediated review violations" --remediated --commit-sha "$(git rev-parse --short HEAD)" --feature <feature-slug>
         ```
         This updates `.scratch/<feature-slug>/session.json` recording `remediated: true`, `commitSha`, and appends the commit to `reviewedCommits`.
      4. **Recommend-and-Stop Protocol ([AIRGAP-01], [AIRGAP-02], [REMED-02])**:
         The coordinator concludes the turn immediately with **Recommend-and-Stop** upon seeing the conspicuous STOP TURN banner without authoring pull request descriptions, creating `.scratch/pr-body.md`, or calling `gh pr create` ([AIRGAP-02]). The remediation window immediately seals; the agent outputs the concise 2-line confirmation displaying the verdict and report path, directs the operator to return to the Command Center, and MUST NOT evaluate subsequent attack surfaces or emit commands for `/security-audit`, `/pr`, or `/retro` ([REMED-02]).
 
-3. **Default Resilient Phase Reporting Cascade ([CASC-01], [CASC-02])**:
-   When `--fix` is not passed, execute the two-stage resilient CLI cascade to update `.scratch/<feature-slug>/session.json` (`activePhase: "code-review"`) and output the conspicuous STOP TURN banner, eliminating `Exit 127` failures across both repository checkouts and workspace-scoped consumer plugins:
+3. **Default Canonical Phase Reporting ([CASC-01], [CASC-02])**:
+   When `--fix` is not passed, execute canonical `agy-matt report` (or `.agents/plugins/agy-matt/scripts/agy-matt report` in consumer workspaces) to update `.scratch/<feature-slug>/session.json` (`activePhase: "code-review"`) and output the conspicuous STOP TURN banner, providing prefix-approvable invocation across both plugin checkouts and consumer workspaces:
    ```bash
    # If both axes yield PASS / CONFORMANT:
-   [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh code-review PASS --summary "Standards and Spec conformant" || .agents/plugins/agy-matt/scripts/report-phase.sh code-review PASS --summary "Standards and Spec conformant"
+   agy-matt report code-review PASS --summary "Standards and Spec conformant" --feature <feature-slug>
 
    # If either axis yields FAIL or blocking non-conformance:
-   [ -f "./scripts/report-phase.sh" ] && ./scripts/report-phase.sh code-review FAIL --summary "Violations detected on <Standards/Spec> axis" || .agents/plugins/agy-matt/scripts/report-phase.sh code-review FAIL --summary "Violations detected on <Standards/Spec> axis"
+   agy-matt report code-review FAIL --summary "Violations detected on <Standards/Spec> axis" --feature <feature-slug>
    ```
 
 4. **Strict PR Airgap Invariant ([AIRGAP-01], [AIRGAP-02])**:
