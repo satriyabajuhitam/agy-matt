@@ -92,7 +92,6 @@ def _default_phases(slug: str, total: int) -> dict[str, PhaseState]:
         "5": PhaseState(status="⬜ pending", deliverable=f"`.scratch/{slug}/code-review.md`"),
         "6": PhaseState(status="⬜ pending", deliverable=f"`.scratch/{slug}/security-audit.md`"),
         "7": PhaseState(status="⬜ pending", deliverable="Draft PR & Spec Reconciliation"),
-        "8": PhaseState(status="⬜ pending", deliverable="Automated Checks & Hooks"),
     }
 
 

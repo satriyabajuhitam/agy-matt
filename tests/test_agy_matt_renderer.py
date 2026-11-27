@@ -1,17 +1,20 @@
 """
 tests/test_agy_matt_renderer.py
 
-Public-seam behavior tests for the Pure Unidirectional Four-Stage Dashboard Renderer
+Public-seam behavior tests for the Pure Unidirectional Three-Stage Dashboard Renderer
 (`scripts/agy_matt/renderer.py`):
-- [RENDER-01] Pure unidirectional four-stage cockpit rendering from state.json and ticket frontmatter
+- [RENDER-01] Pure unidirectional three-stage cockpit rendering from state.json and ticket frontmatter
 - [RENDER-02] Unidirectional overwrite immunity against corrupted or manually edited task-graph.md
+- [RENDER-03] Terminal Stage III — Completed & Shipped header when all tickets are resolved and Phase 7 passes
 - [ERR-RENDER-01] Empty ticket directory rejection (ScaffoldEmptyError) and atomic write IO failure safety
 - [EDGE-RENDER-01] Byte-identical idempotent rendering and Markdown pipe escaping in titles/deliverables
 - [EDGE-RENDER-02] Repeated phase reports/renders preserve Status and Deliverable column integrity without swap/reset
+- [EDGE-RENDER-03] Legacy state loaded with stripped Phase 8 renders clean three-stage cockpit
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -53,7 +56,6 @@ def _make_phases(
     p5: PhaseState | None = None,
     p6: PhaseState | None = None,
     p7: PhaseState | None = None,
-    p8: PhaseState | None = None,
 ) -> dict[str, PhaseState]:
     return {
         "1": PhaseState(status="✅ completed", deliverable="`GLOSSARY.md`, `docs/adr/`"),
@@ -78,13 +80,6 @@ def _make_phases(
         or PhaseState(
             status="⬜ pending",
             deliverable="Draft PR & Spec Reconciliation",
-            verdict=None,
-            fixLoopCount=0,
-        ),
-        "8": p8
-        or PhaseState(
-            status="⬜ pending",
-            deliverable="Automated Checks & Hooks",
             verdict=None,
             fixLoopCount=0,
         ),
@@ -123,8 +118,8 @@ def _write_ticket_md(
 
 
 class TestDashboardRenderer(unittest.TestCase):
-    def test_render_01_four_stage_cockpit_column_counts_titles_and_short_shas(self) -> None:
-        """[RENDER-01] Renders 4-stage cockpit with exact 5-column alignment, intact titles, 7-char SHAs, and issues/ links."""
+    def test_render_01_three_stage_cockpit_column_counts_titles_and_short_shas(self) -> None:
+        """[RENDER-01] Renders 3-stage cockpit with exact 5-column alignment, intact titles, 7-char SHAs, and issues/ links."""
         sha_full = "a480929f1234567890abcdef1234567890abcdef"
         with tempfile.TemporaryDirectory() as tmpdir:
             feat_dir = Path(tmpdir) / ".scratch" / "demo-feat"
@@ -222,7 +217,8 @@ class TestDashboardRenderer(unittest.TestCase):
             self.assertIn("## Stage II: Implementation Swarm", rendered)
             self.assertIn("*Progress: 🟡 1 dari 4 tiket selesai*", rendered)
             self.assertIn("## Stage III: Verification & Delivery (Evaluation Pipeline)", rendered)
-            self.assertIn("## Stage IV: Retrospective", rendered)
+            self.assertNotIn("## Stage IV", rendered)
+            self.assertNotIn("`/retro`", rendered)
             self.assertIn("| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |", rendered)
             # Default pruned output omits Mermaid DAG block
             self.assertNotIn("```mermaid", rendered)
@@ -592,7 +588,7 @@ class TestDashboardRenderer(unittest.TestCase):
             )
 
     def test_edge_render_legacy_titled_blockers_fix_loop_and_mermaid_brackets(self) -> None:
-        """Handles legacy comma-titled blockers, fix-loop subrow, Stage IV stage header, and brackets in Mermaid labels."""
+        """Handles legacy comma-titled blockers, fix-loop subrow, Stage III Completed & Shipped header, and brackets in Mermaid labels."""
         sha_full = "69b4ba90123456789abcdef0123456789abcdef0"
         with tempfile.TemporaryDirectory() as tmpdir:
             feat_dir = Path(tmpdir) / ".scratch" / "edge-feat"
@@ -666,19 +662,117 @@ class TestDashboardRenderer(unittest.TestCase):
             for row in [l for l in rendered.splitlines() if l.lstrip().startswith("|")]:
                 self.assertEqual(len(_split_unescaped_cells(row)), 5, f"Row column mismatch: {row!r}")
 
-            # Verify Stage IV Retrospective header when all tickets resolved and phase 8 active
+            # Verify Stage III Completed & Shipped header when all tickets resolved and phase 7 completed
             state.tickets["02"].status = "resolved"
             state.tickets["02"].commitSha = sha_full
-            state.activePhase = "retro"
+            state.activePhase = "pr"
             state.phases["5"] = PhaseState(status="✅ completed", deliverable="`.scratch/edge-feat/code-review.md`", verdict="PASS")
             state.phases["6"] = PhaseState(status="✅ completed", deliverable="`.scratch/edge-feat/security-audit.md`", verdict="PASS")
             state.phases["7"] = PhaseState(status="✅ completed", deliverable="Draft PR & Spec Reconciliation", verdict="PASS")
-            state.phases["8"] = PhaseState(status="🟡 in-progress", deliverable="Automated Checks & Hooks")
             save_state(feat_dir, state)
 
-            retro_rendered = render_task_graph(feat_dir)
-            self.assertIn("> **Current Stage**: Stage IV — Retrospective (2/2 resolved)", retro_rendered)
-            self.assertNotIn("↳ Remediation Fix", retro_rendered)
+            shipped_rendered = render_task_graph(feat_dir)
+            self.assertIn("> **Current Stage**: Stage III — Completed & Shipped (2/2 resolved)", shipped_rendered)
+            self.assertNotIn("## Stage IV", shipped_rendered)
+            self.assertNotIn("↳ Remediation Fix", shipped_rendered)
+
+    def test_render_03_terminal_stage_iii_completed_and_shipped_header(self) -> None:
+        """[RENDER-03] Renders Stage III — Completed & Shipped when all tickets are resolved and Phase 7 passes."""
+        sha_full = "a480929f1234567890abcdef1234567890abcdef"
+        for p7_case in (
+            PhaseState(status="✅ completed", deliverable="Draft PR & Spec Reconciliation", verdict=None),
+            PhaseState(status="🟡 in-progress", deliverable="Draft PR & Spec Reconciliation", verdict="PASS"),
+        ):
+            with self.subTest(p7_status=p7_case.status, p7_verdict=p7_case.verdict):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    feat_dir = Path(tmpdir) / ".scratch" / "shipped-feat"
+                    issues_dir = feat_dir / "issues"
+                    issues_dir.mkdir(parents=True)
+                    _write_ticket_md(issues_dir, "01-a.md", "01", "Slice A", "resolved", verified_commit=sha_full)
+                    _write_ticket_md(issues_dir, "02-b.md", "02", "Slice B", "resolved", "01", verified_commit=sha_full)
+                    state = FeatureState(
+                        schemaVersion=2,
+                        feature="shipped-feat",
+                        title="Shipped Feature",
+                        mission="Ship cleanly.",
+                        branch="feat/shipped-feat",
+                        createdAt="2026-11-26T12:00:00Z",
+                        updatedAt="2026-11-26T12:15:00Z",
+                        activePhase="pr",
+                        phases=_make_phases(
+                            p4_status="✅ completed (2/2 resolved)",
+                            p5=PhaseState(status="✅ completed", deliverable="`.scratch/shipped-feat/code-review.md`", verdict="PASS"),
+                            p6=PhaseState(status="⏭️ bypassed (0 attack surface files)", deliverable="`.scratch/shipped-feat/security-audit.md`", verdict="PASS"),
+                            p7=p7_case,
+                        ),
+                        tickets={
+                            "01": TicketState(file="01-a.md", title="Slice A", blockers=[], seam="a.py#a", status="resolved", commitSha=sha_full),
+                            "02": TicketState(file="02-b.md", title="Slice B", blockers=["01"], seam="b.py#b", status="resolved", commitSha=sha_full),
+                        },
+                        reviewedCommits=[sha_full],
+                    )
+                    save_state(feat_dir, state)
+                    rendered = render_task_graph(feat_dir)
+                    self.assertIn("> **Current Stage**: Stage III — Completed & Shipped (2/2 resolved)", rendered)
+                    self.assertNotIn("## Stage IV", rendered)
+                    self.assertNotIn("ready-for-retro", rendered)
+                    self.assertNotIn("`/retro`", rendered)
+
+    def test_edge_render_03_legacy_phase8_stripped_renders_clean_three_stage_cockpit(self) -> None:
+        """[EDGE-RENDER-03] Legacy state.json with stripped Phase 8 renders clean 3-stage cockpit for both completed and pending Phase 7."""
+        sha_full = "a480929f1234567890abcdef1234567890abcdef"
+        for p7_status, expected_header in (
+            ("✅ completed", "> **Current Stage**: Stage III — Completed & Shipped (1/1 resolved)"),
+            ("⬜ pending", "> **Current Stage**: Stage III — Verification & Delivery (1/1 resolved)"),
+        ):
+            with self.subTest(p7_status=p7_status):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    feat_dir = Path(tmpdir) / ".scratch" / "legacy-render"
+                    issues_dir = feat_dir / "issues"
+                    issues_dir.mkdir(parents=True)
+                    _write_ticket_md(issues_dir, "01-a.md", "01", "Slice A", "resolved", verified_commit=sha_full)
+                    legacy_payload = {
+                        "schemaVersion": 2,
+                        "feature": "legacy-render",
+                        "title": "Legacy Render",
+                        "mission": "Render legacy stripped state.",
+                        "branch": "feat/legacy-render",
+                        "createdAt": "2026-11-26T12:00:00Z",
+                        "updatedAt": "2026-11-26T12:15:00Z",
+                        "activePhase": "retro",
+                        "phases": {
+                            "1": {"status": "✅ completed", "deliverable": "`GLOSSARY.md`", "verdict": None, "fixLoopCount": 0, "updatedAt": None},
+                            "2": {"status": "✅ completed", "deliverable": "`.scratch/legacy-render/spec.md`", "verdict": None, "fixLoopCount": 0, "updatedAt": None},
+                            "3": {"status": "✅ completed", "deliverable": "`.scratch/legacy-render/issues/*.md`", "verdict": None, "fixLoopCount": 0, "updatedAt": None},
+                            "4": {"status": "✅ completed (1/1 resolved)", "deliverable": "Verified Commits on HEAD", "verdict": None, "fixLoopCount": 0, "updatedAt": None},
+                            "5": {"status": "✅ completed", "deliverable": "`.scratch/legacy-render/code-review.md`", "verdict": "PASS", "fixLoopCount": 0, "updatedAt": None},
+                            "6": {"status": "✅ completed", "deliverable": "`.scratch/legacy-render/security-audit.md`", "verdict": "PASS", "fixLoopCount": 0, "updatedAt": None},
+                            "7": {"status": p7_status, "deliverable": "Draft PR & Spec Reconciliation", "verdict": "PASS" if "✅" in p7_status else None, "fixLoopCount": 0, "updatedAt": None},
+                            "8": {"status": "⏳ ready-for-retro", "deliverable": "Automated Checks & Hooks", "verdict": None, "fixLoopCount": 0, "updatedAt": None},
+                        },
+                        "tickets": {
+                            "01": {
+                                "file": "01-a.md",
+                                "title": "Slice A",
+                                "blockers": [],
+                                "seam": "a.py#a",
+                                "status": "resolved",
+                                "commitSha": sha_full,
+                                "claimedBy": None,
+                                "claimedAt": None,
+                                "resolvedAt": "2026-11-26T12:05:00Z",
+                                "stage": None,
+                            }
+                        },
+                        "reviewedCommits": [sha_full],
+                    }
+                    (feat_dir / "state.json").write_text(json.dumps(legacy_payload, indent=2) + "\n", encoding="utf-8")
+
+                    rendered = render_task_graph(feat_dir)
+                    self.assertIn(expected_header, rendered)
+                    self.assertNotIn("## Stage IV", rendered)
+                    self.assertNotIn("`/retro`", rendered)
+                    self.assertNotIn("ready-for-retro", rendered)
 
     def test_in_memory_feature_state_branch_and_state_json_path_resolution(self) -> None:
         """Exercises render_task_graph(FeatureState) convenience branch and state.json path resolution."""

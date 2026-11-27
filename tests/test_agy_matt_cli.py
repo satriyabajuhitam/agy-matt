@@ -196,7 +196,6 @@ def _seed_feature_workspace(
                 "5": PhaseState(status="⬜ pending", deliverable=f"`.scratch/{slug}/code-review.md`"),
                 "6": PhaseState(status="⬜ pending", deliverable=f"`.scratch/{slug}/security-audit.md`"),
                 "7": PhaseState(status="⬜ pending", deliverable="Draft PR & Spec Reconciliation"),
-                "8": PhaseState(status="⬜ pending", deliverable="Automated Checks & Hooks"),
             },
             tickets={
                 "01": TicketState(
@@ -579,6 +578,117 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertIn(rc, (1, 2))
             self.assertIn("ERR-CHECK-01", stderr_buf.getvalue())
 
+    def test_cli_06_edge_cli_03_and_err_cli_03_three_stage_report_and_retro_rejection(self) -> None:
+        """
+        [CLI-06], [EDGE-CLI-03] & [ERR-CLI-03]:
+        `report pr PASS` completes Stage III cleanly and idempotently without Phase 8;
+        `report retro` / `report 8` / `--validate-phase-prerequisites retro` fail fast with exit 2.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "ws"
+            root.mkdir()
+            feat_dir, head_sha = _seed_feature_workspace(root, with_git=True, with_initial_state=True)
+            (root / "src").mkdir(parents=True, exist_ok=True)
+            (root / "src" / "core.py").write_text("def run() -> int:\n    return 1\n", encoding="utf-8")
+            _git(root, "add", "src/core.py")
+            _git(root, "commit", "-m", "feat(01): core [01]")
+            sha1 = _git(root, "rev-parse", "HEAD").stdout.strip()
+            sha2 = head_sha
+
+            for tid, sha in (("01", sha1), ("02", sha2)):
+                r_res = subprocess.run(
+                    [str(AGY_MATT_BIN), "resolve", tid, sha, "--root", str(root)],
+                    cwd=str(root),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(r_res.returncode, 0, msg=r_res.stderr)
+
+            for cmd in (
+                ["report", "code-review", "--start", "--root", str(root)],
+                ["report", "code-review", "PASS", "--root", str(root)],
+                ["report", "security-audit", "PASS", "--bypassed", "--bypass-reason", "0 attack surface files", "--root", str(root)],
+                ["report", "pr", "--start", "--root", str(root)],
+            ):
+                p = subprocess.run([str(AGY_MATT_BIN), *cmd], cwd=str(root), capture_output=True, text=True)
+                self.assertEqual(p.returncode, 0, msg=p.stderr)
+
+            # [CLI-06] & [EDGE-CLI-03]: twice sequential `report pr PASS`
+            p_pr_1 = subprocess.run(
+                [str(AGY_MATT_BIN), "report", "pr", "PASS", "--summary", "PR merged", "--root", str(root)],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(p_pr_1.returncode, 0, msg=p_pr_1.stderr)
+            self.assertIn("🛑 STOP TURN", p_pr_1.stdout)
+            tg_1 = (feat_dir / "task-graph.md").read_text(encoding="utf-8")
+            self.assertIn("> **Current Stage**: Stage III — Completed & Shipped (2/2 resolved)", tg_1)
+            self.assertNotIn("## Stage IV", tg_1)
+            self.assertNotIn("ready-for-retro", tg_1)
+
+            state_1 = json.loads((feat_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(tuple(state_1["phases"].keys()), ("1", "2", "3", "4", "5", "6", "7"))
+            self.assertEqual(state_1["phases"]["7"]["status"], "✅ completed")
+            self.assertEqual(state_1["phases"]["7"]["verdict"], "PASS")
+            self.assertEqual(state_1["activePhase"], "pr")
+
+            p_pr_2 = subprocess.run(
+                [str(AGY_MATT_BIN), "report", "pr", "PASS", "--summary", "PR merged", "--root", str(root)],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(p_pr_2.returncode, 0, msg=p_pr_2.stderr)
+            self.assertIn("🛑 STOP TURN", p_pr_2.stdout)
+            tg_2 = (feat_dir / "task-graph.md").read_text(encoding="utf-8")
+            self.assertEqual(tg_1, tg_2)
+            state_2 = json.loads((feat_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(tuple(state_2["phases"].keys()), ("1", "2", "3", "4", "5", "6", "7"))
+            self.assertEqual(state_2["activePhase"], "pr")
+
+            # [ERR-CLI-03]: retro/retrospective/8 rejected with exit 2 and no mutation
+            state_bytes_before = (feat_dir / "state.json").read_bytes()
+            tg_bytes_before = (feat_dir / "task-graph.md").read_bytes()
+
+            err_cases = [
+                ["report", "retro", "PASS", "--root", str(root)],
+                ["report", "retro", "--start", "--root", str(root)],
+                ["report", "8", "PASS", "--root", str(root)],
+                ["report", "retrospective", "PASS", "--root", str(root)],
+                ["report", " /retro ", "PASS", "--root", str(root)],
+                ["resolve", "--validate-phase-prerequisites", "retro", "--root", str(root)],
+                ["resolve", "--validate-phase-prerequisites", "8", "--root", str(root)],
+                ["resolve", "--validate-phase-prerequisites", " /retro ", "--root", str(root)],
+            ]
+            p_help = subprocess.run(
+                [str(AGY_MATT_BIN), "report", "--help"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(p_help.returncode, 0, msg=p_help.stderr)
+            self.assertNotIn("retro", p_help.stdout.lower())
+            for argv in err_cases:
+                with self.subTest(argv=argv):
+                    proc = subprocess.run(
+                        [str(AGY_MATT_BIN), *argv],
+                        cwd=str(root),
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(proc.returncode, 2, msg=f"Expected exit 2 for {argv}, got {proc.returncode}: {proc.stderr}")
+                    self.assertIn("/retro", proc.stderr)
+                    self.assertIn("Engineering Operation", proc.stderr)
+                    self.assertIn("task-graph.md", proc.stderr)
+                    self.assertIn("code-review", proc.stderr)
+                    self.assertIn("security-audit", proc.stderr)
+                    self.assertIn("pr", proc.stderr)
+                    self.assertNotIn("🛑 STOP TURN", proc.stdout)
+                    self.assertNotIn("🛑 STOP TURN", proc.stderr)
+                    self.assertEqual((feat_dir / "state.json").read_bytes(), state_bytes_before)
+                    self.assertEqual((feat_dir / "task-graph.md").read_bytes(), tg_bytes_before)
+
     def test_edge_cli_01_symlinked_binary_from_nested_consumer_subdir(self) -> None:
         """
         [EDGE-CLI-01]: Symlinked ~/.local/bin/agy-matt -> <plugin>/scripts/agy-matt invoked
@@ -922,7 +1032,6 @@ class TestUnifiedCli(unittest.TestCase):
                         "5": PhaseState(status="⬜ pending", deliverable=f"`.scratch/{slug}/code-review.md`"),
                         "6": PhaseState(status="⬜ pending", deliverable=f"`.scratch/{slug}/security-audit.md`"),
                         "7": PhaseState(status="⬜ pending", deliverable="Draft PR & Spec Reconciliation"),
-                        "8": PhaseState(status="⬜ pending", deliverable="Automated Checks & Hooks"),
                     },
                     tickets={
                         "01": TicketState(file="01-core.md", title="01: Core Runtime", blockers=[], seam="src/core.py#run", status="ready-for-agent"),

@@ -267,7 +267,6 @@ def _bootstrap_feature_state(feature_dir: Path, workspace_root: Path) -> Feature
             ),
             "6": PhaseState(status="⬜ pending", deliverable=f"`.scratch/{slug}/security-audit.md`"),
             "7": PhaseState(status="⬜ pending", deliverable="Draft PR & Spec Reconciliation"),
-            "8": PhaseState(status="⬜ pending", deliverable="Automated Checks & Hooks"),
         },
         tickets=tickets,
         reviewedCommits=list(dict.fromkeys(reviewed)),
@@ -650,7 +649,14 @@ def _phase_completed(state: FeatureState, key: str) -> bool:
 
 
 def _cmd_validate_phase_prerequisites(args: argparse.Namespace, raw_phase: str) -> int:
-    clean = raw_phase.strip().lstrip("/").lower().replace("_", "-") or "security-audit"
+    clean = raw_phase.strip().lstrip("/").strip().lower().replace("_", "-") or "security-audit"
+    if clean in ("retro", "retrospective") or re.fullmatch(r"(?:phase[-\s]*)?8", clean):
+        sys.stderr.write(
+            "Error: /retro is an on-demand Engineering Operation outside task-graph.md. "
+            "Permitted phases: 'code-review', 'security-audit', 'pr'.\n"
+        )
+        return 2
+
     workspace_root, feature_dir = _resolve_feature_context(
         root=args.root,
         feature=args.feature,
@@ -672,7 +678,7 @@ def _cmd_validate_phase_prerequisites(args: argparse.Namespace, raw_phase: str) 
             missing.append("Phase 4: Implementation Swarm")
         if not p5_ok:
             missing.append("Phase 5: Two-Axis Code Review")
-    elif clean in ("pr", "pull-request", "ship", "retro", "retrospective"):
+    elif clean in ("pr", "pull-request", "ship"):
         if not p4_ok:
             missing.append("Phase 4: Implementation Swarm")
         if not p5_ok:
@@ -680,7 +686,10 @@ def _cmd_validate_phase_prerequisites(args: argparse.Namespace, raw_phase: str) 
         if not p6_ok:
             missing.append("Phase 6: Semantic Security Audit")
     else:
-        sys.stderr.write(f"Error: Unknown evaluation phase {raw_phase!r}.\n")
+        sys.stderr.write(
+            f"Error: Unknown evaluation phase {raw_phase!r}. "
+            "Permitted phases: 'code-review', 'security-audit', 'pr'.\n"
+        )
         return 2
 
     if missing:
@@ -1047,7 +1056,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_workspace_flags(p_resolve)
 
     p_report = subparsers.add_parser("report", help="Report evaluation phase start or PASS/FAIL verdict")
-    p_report.add_argument("phase", nargs="?", default="", help="Evaluation phase (code-review, security-audit, pr, retro)")
+    p_report.add_argument("phase", nargs="?", default="", help="Evaluation phase (code-review, security-audit, pr)")
     p_report.add_argument("verdict", nargs="?", default="", help="Evaluation verdict (PASS or FAIL)")
     p_report.add_argument("--start", action="store_true", help="Claim phase start and transition to in-progress")
     p_report.add_argument("--summary", default="", help="Summary of evaluation outcome")

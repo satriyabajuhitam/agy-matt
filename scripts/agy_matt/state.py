@@ -20,7 +20,8 @@ import tempfile
 from .dag import strip_fenced_code_blocks
 
 SCHEMA_VERSION: int = 2
-PHASE_KEYS: tuple[str, ...] = ("1", "2", "3", "4", "5", "6", "7", "8")
+PHASE_KEYS: tuple[str, ...] = ("1", "2", "3", "4", "5", "6", "7")
+_LEGACY_IGNORED_PHASE_KEYS: frozenset[str] = frozenset({"8", "retro", "retrospective"})
 
 _HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 _FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -50,7 +51,6 @@ _PHASE_NAME_TO_KEY: dict[str, str] = {
     "5": "5",
     "6": "6",
     "7": "7",
-    "8": "8",
     "grilling": "1",
     "inception": "1",
     "spec": "2",
@@ -69,8 +69,6 @@ _PHASE_NAME_TO_KEY: dict[str, str] = {
     "pr": "7",
     "pull-request": "7",
     "pull_request": "7",
-    "retro": "8",
-    "retrospective": "8",
 }
 
 
@@ -96,7 +94,7 @@ class StateConflictError(StateError, RuntimeError):
 
 @dataclass(slots=True)
 class PhaseState:
-    """Persisted lifecycle state for a single orchestration phase ('1'..'8')."""
+    """Persisted lifecycle state for a single orchestration phase ('1'..'7')."""
 
     status: str
     deliverable: str
@@ -431,13 +429,16 @@ def _validate_and_build_state(raw: object, source: Path) -> FeatureState:
     branch = _require_str(root.get("branch"), source, "branch", allow_empty=True)
     created_at = _validate_iso_timestamp(root.get("createdAt"), source, "createdAt")
     updated_at = _validate_iso_timestamp(root.get("updatedAt"), source, "updatedAt")
-    active_phase = _require_str(root.get("activePhase"), source, "activePhase")
+    active_phase = _normalize_legacy_active_phase(
+        _require_str(root.get("activePhase"), source, "activePhase")
+    )
 
     raw_phases = _require_mapping(root.get("phases"), source, "phases")
-    extra_keys = [k for k in raw_phases if k not in PHASE_KEYS]
+    # Silently strip legacy key '8' on read so pre-ADR-0057 state.json v2 files remain compatible.
+    extra_keys = [k for k in raw_phases if k not in PHASE_KEYS and k != "8"]
     if extra_keys:
         raise StateValidationError(
-            f"{source}: field 'phases' contains invalid phase key(s) outside '1'..'8': {', '.join(sorted(extra_keys))}"
+            f"{source}: field 'phases' contains invalid phase key(s) outside '1'..'7': {', '.join(sorted(extra_keys))}"
         )
     missing_keys = [k for k in PHASE_KEYS if k not in raw_phases]
     if missing_keys:
@@ -758,11 +759,20 @@ def _read_spec_title(spec_path: Path, fallback: str) -> str:
     return fallback
 
 
-def _map_phase_override_key(raw_key: str, source: Path) -> str:
-    clean = raw_key.strip().lower()
+def _normalize_legacy_active_phase(active_phase: str) -> str:
+    clean = active_phase.strip().lstrip("/").strip().lower()
+    if clean in _LEGACY_IGNORED_PHASE_KEYS or re.fullmatch(r"(?:phase[-_\s]*)?8", clean):
+        return "pr"
+    return active_phase
+
+
+def _map_phase_override_key(raw_key: str, source: Path) -> str | None:
+    clean = raw_key.strip().lstrip("/").strip().lower()
+    if clean in _LEGACY_IGNORED_PHASE_KEYS or re.fullmatch(r"(?:phase[-_\s]*)?8", clean):
+        return None
     if clean in _PHASE_NAME_TO_KEY:
         return _PHASE_NAME_TO_KEY[clean]
-    m_num = re.fullmatch(r"(?:phase[-_\s]*)?([1-8])", clean)
+    m_num = re.fullmatch(r"(?:phase[-_\s]*)?([1-7])", clean)
     if m_num:
         return m_num.group(1)
     raise StateValidationError(
@@ -800,10 +810,9 @@ def _build_migrated_phases(
         "5": PhaseState(status=p5_default, deliverable=f"`.scratch/{feature}/code-review.md`"),
         "6": PhaseState(status="⬜ pending", deliverable=f"`.scratch/{feature}/security-audit.md`"),
         "7": PhaseState(status="⬜ pending", deliverable="Draft PR & Spec Reconciliation"),
-        "8": PhaseState(status="⬜ pending", deliverable="Automated Checks & Hooks"),
     }
 
-    active_lower = active_phase.strip().lower()
+    active_lower = active_phase.strip().lstrip("/").strip().lower()
     failing_lower = (failing_phase or "").strip().lower()
     failing_key = "6" if any(t in failing_lower for t in ("6", "security", "audit")) else "5"
     if not failing_lower and any(t in active_lower for t in ("6", "security", "audit")):
@@ -833,23 +842,24 @@ def _build_migrated_phases(
             if not audit_bypassed:
                 phases["6"].status = "✅ completed"
             phases["7"].status = "🟡 in-progress"
-        elif active_lower in ("retro", "retrospective"):
+        elif active_lower in ("retro", "retrospective") or re.fullmatch(r"(?:phase[-_\s]*)?8", active_lower):
             phases["5"].status = "✅ completed"
             if not audit_bypassed:
                 phases["6"].status = "✅ completed"
             phases["7"].status = "✅ completed"
-            phases["8"].status = "⏳ ready-for-retro"
         if remediated and failing_key in phases and phases[failing_key].verdict is None:
             phases[failing_key].status = "✅ completed"
             phases[failing_key].verdict = "PASS"
 
     for raw_k, raw_status in phase_overrides.items():
         mapped_k = _map_phase_override_key(raw_k, session_path)
+        if mapped_k is None:
+            continue
         cleaned_status = raw_status.strip()
         if cleaned_status:
             phases[mapped_k].status = cleaned_status
             if "✅" in cleaned_status or "completed" in cleaned_status.lower():
-                if mapped_k in ("5", "6", "7", "8") and phases[mapped_k].verdict is None:
+                if mapped_k in ("5", "6", "7") and phases[mapped_k].verdict is None:
                     phases[mapped_k].verdict = "PASS"
             elif "fix-loop" in cleaned_status.lower() or "escalated" in cleaned_status.lower():
                 phases[mapped_k].verdict = "FAIL"
@@ -1002,7 +1012,7 @@ def migrate_legacy_session(feature_dir: Path | str) -> FeatureState:
         branch=branch,
         createdAt=created_at,
         updatedAt=updated_at,
-        activePhase=active_phase,
+        activePhase=_normalize_legacy_active_phase(active_phase),
         phases=phases,
         tickets=tickets,
         reviewedCommits=reviewed_commits,
