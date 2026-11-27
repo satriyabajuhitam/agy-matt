@@ -44,15 +44,6 @@ def _pin_plugin_scripts_namespace() -> None:
     expected_internal = str((PLUGIN_SCRIPTS_DIR / "internal").resolve())
     expected_agy = str((PLUGIN_SCRIPTS_DIR / "agy_matt").resolve())
 
-    existing_scripts_agy = sys.modules.get("scripts.agy_matt")
-    if existing_scripts_agy is not None:
-        s_agy_paths = [str(Path(p).resolve()) for p in getattr(existing_scripts_agy, "__path__", [])]
-        if s_agy_paths and s_agy_paths[0] == expected_agy:
-            sys.modules["agy_matt"] = existing_scripts_agy
-            for mod_name, mod_obj in list(sys.modules.items()):
-                if mod_name.startswith("scripts.agy_matt."):
-                    sys.modules["agy_matt." + mod_name[len("scripts.agy_matt.") :]] = mod_obj
-
     existing_agy = sys.modules.get("agy_matt")
     if existing_agy is not None:
         agy_paths = [str(Path(p).resolve()) for p in getattr(existing_agy, "__path__", [])]
@@ -63,14 +54,17 @@ def _pin_plugin_scripts_namespace() -> None:
 
     existing_scripts = sys.modules.get("scripts")
     existing_internal = sys.modules.get("scripts.internal")
+    existing_scripts_agy = sys.modules.get("scripts.agy_matt")
     scripts_paths = [str(Path(p).resolve()) for p in getattr(existing_scripts, "__path__", [])] if existing_scripts is not None else []
     internal_paths = [str(Path(p).resolve()) for p in getattr(existing_internal, "__path__", [])] if existing_internal is not None else []
+    scripts_agy_paths = [str(Path(p).resolve()) for p in getattr(existing_scripts_agy, "__path__", [])] if existing_scripts_agy is not None else []
     if (
         (existing_scripts is not None and (not scripts_paths or scripts_paths[0] != expected_scripts))
         or (existing_internal is not None and (not internal_paths or internal_paths[0] != expected_internal))
+        or (existing_scripts_agy is not None and (not scripts_agy_paths or scripts_agy_paths[0] != expected_agy))
     ):
         for mod_name in list(sys.modules):
-            if mod_name == "scripts" or mod_name.startswith("scripts.internal"):
+            if mod_name == "scripts" or mod_name.startswith("scripts.internal") or mod_name.startswith("scripts.agy_matt"):
                 sys.modules.pop(mod_name, None)
 
     if "scripts" not in sys.modules:
@@ -88,12 +82,19 @@ def _pin_plugin_scripts_namespace() -> None:
             internal_pkg.__file__ = str(internal_init)
         sys.modules["scripts.internal"] = internal_pkg
 
+    valid_agy = sys.modules.get("agy_matt")
+    if valid_agy is not None and "scripts.agy_matt" not in sys.modules:
+        sys.modules["scripts.agy_matt"] = valid_agy
+        for mod_name, mod_obj in list(sys.modules.items()):
+            if mod_name.startswith("agy_matt."):
+                sys.modules[f"scripts.{mod_name}"] = mod_obj
+
 
 _pin_plugin_scripts_namespace()
 
-from agy_matt.phase import scan_resolved_ticket_ids as agy_scan_resolved_ticket_ids
-from agy_matt.renderer import ScaffoldEmptyError, write_task_graph as agy_write_task_graph
-from agy_matt.spawner import (
+from scripts.agy_matt.phase import scan_resolved_ticket_ids as agy_scan_resolved_ticket_ids
+from scripts.agy_matt.renderer import ScaffoldEmptyError, write_task_graph as agy_write_task_graph
+from scripts.agy_matt.spawner import (
     DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
     DEFAULT_POLL_INTERVAL_SECONDS,
     DEFAULT_STALL_TIMEOUT_SECONDS,
@@ -101,7 +102,7 @@ from agy_matt.spawner import (
     resolve_transcript_path,
     run_multi_wave_loop,
 )
-from agy_matt.state import (
+from scripts.agy_matt.state import (
     PathConfinementError,
     StateError,
     StatePersistenceError,
@@ -112,10 +113,10 @@ from agy_matt.state import (
 )
 
 for _agy_name, _agy_mod in list(sys.modules.items()):
-    if _agy_name == "agy_matt" or _agy_name.startswith("agy_matt."):
-        _alias_name = f"scripts.{_agy_name}"
-        if _alias_name not in sys.modules:
-            sys.modules[_alias_name] = _agy_mod
+    if _agy_name == "scripts.agy_matt" or _agy_name.startswith("scripts.agy_matt."):
+        _bare_name = _agy_name[len("scripts.") :]
+        if _bare_name not in sys.modules:
+            sys.modules[_bare_name] = _agy_mod
 
 try:
     from scripts.internal.execution_state import parse_ticket_blockers
@@ -3553,7 +3554,7 @@ def _sync_dashboard_via_agy_matt(
                 try:
                     state = agy_load_state(feature_dir)
                 except FileNotFoundError:
-                    from agy_matt.cli import _bootstrap_feature_state
+                    from scripts.agy_matt.cli import _bootstrap_feature_state
 
                     ws_root = feature_dir.parent.parent if feature_dir.parent.name == ".scratch" else feature_dir.parent
                     state = _bootstrap_feature_state(feature_dir, ws_root)
@@ -3572,7 +3573,7 @@ def _sync_dashboard_via_agy_matt(
         try:
             agy_write_task_graph(feature_dir, output_path=target_tg)
         except FileNotFoundError:
-            from agy_matt.cli import _bootstrap_feature_state
+            from scripts.agy_matt.cli import _bootstrap_feature_state
 
             ws_root = feature_dir.parent.parent if feature_dir.parent.name == ".scratch" else feature_dir.parent
             boot_state = _bootstrap_feature_state(feature_dir, ws_root)
@@ -4731,6 +4732,21 @@ def _run_native_watch_after_spawn(
     )
 
 
+def _is_live_test_dry_run(
+    is_frontier: bool,
+    active_env: Mapping[str, str],
+    *,
+    is_live_host_agentapi: bool,
+) -> bool:
+    """Suppress on-disk frontier claims when running tests without a mock agentapi binary."""
+    return bool(
+        is_frontier
+        and active_env.get("AGY_TEST_MODE") == "1"
+        and is_live_host_agentapi
+        and active_env.get("AGY_SPAWN_TABS") not in ("0", "1")
+    )
+
+
 def implement_spawn_entrypoint(
     argv: Sequence[str] | None = None,
     root_dir: Path | None = None,
@@ -4894,18 +4910,11 @@ def implement_spawn_entrypoint(
         return SpawnExitStatus(watch_code, message=watch_msg)
 
     # [GATE-01]: Autonomous pre-flight reconciliation before computing candidate tickets
-    _is_live_host_pre = (
-        executable is None
-        and not active_env.get("AGENTAPI_PATH")
-        and not active_env.get("AGENTAPI_BIN")
-    )
-    _is_live_test_dry_run_pre = bool(
-        is_frontier
-        and active_env.get("AGY_TEST_MODE") == "1"
-        and _is_live_host_pre
-        and active_env.get("AGY_SPAWN_TABS") not in ("0", "1")
-    )
-    if not _is_live_test_dry_run_pre:
+    if not _is_live_test_dry_run(
+        is_frontier,
+        active_env,
+        is_live_host_agentapi=is_live_host_agentapi,
+    ):
         reconcile_preflight(
             root_path,
             feature=feature_arg,
@@ -5082,11 +5091,10 @@ def implement_spawn_entrypoint(
             # and AGY_SPAWN_TABS is unset, suppress claim_tickets_atomic under frontier mode
             # to prevent leaving claimed tickets stuck as in-progress or creating orphan tokens.
             # Explicit AGY_SPAWN_TABS=0 and mock executable runners continue to perform claims.
-            is_live_test_dry_run = bool(
-                is_frontier
-                and active_env.get("AGY_TEST_MODE") == "1"
-                and is_live_host_agentapi
-                and active_env.get("AGY_SPAWN_TABS") not in ("0", "1")
+            is_live_test_dry_run = _is_live_test_dry_run(
+                is_frontier,
+                active_env,
+                is_live_host_agentapi=is_live_host_agentapi,
             )
 
             if not is_live_test_dry_run:

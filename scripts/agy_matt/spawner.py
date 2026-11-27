@@ -24,11 +24,12 @@ from .dag import (
     strip_fenced_code_blocks,
     validate_dag,
 )
-from .phase import ReconciliationSummary, reconcile_feature
+from .phase import ReconciliationSummary, _ticket_sort_key, reconcile_feature
 from .renderer import ScaffoldEmptyError, write_task_graph
 from .state import (
     FeatureState,
     StateError,
+    _normalize_ticket_id as _state_normalize_ticket_id,
     claim_ticket,
     unclaim_ticket,
 )
@@ -108,16 +109,12 @@ def _resolve_feature_base(feature_dir: Path | str) -> Path:
 
 def _normalize_ticket_id(ticket_id: str) -> str:
     clean = ticket_id.strip().lstrip("#")
-    if clean.isdigit():
-        return f"{int(clean):02d}"
-    return clean
-
-
-def _ticket_sort_key(tid: str) -> tuple[int, int, str]:
-    clean = tid.strip().lstrip("#")
-    if clean.isdigit():
-        return (0, int(clean), tid)
-    return (1, 0, tid.lower())
+    if not clean:
+        return clean
+    try:
+        return _state_normalize_ticket_id(clean)
+    except StateError:
+        return clean
 
 
 def _strip_status(raw_status: str) -> str:
@@ -888,7 +885,6 @@ def run_multi_wave_loop(
                 active_started_at[tid] = now_ts
                 last_heartbeat_at[tid] = now_ts
 
-        # Compute unblocked non-in-progress spawnable frontier
         try:
             raw_frontier = compute_active_frontier(dag_payload, exclude_in_progress=True)
         except DagCycleError as exc:

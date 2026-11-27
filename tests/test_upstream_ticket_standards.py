@@ -93,7 +93,7 @@ class TestUpstreamTicketStandards(unittest.TestCase):
             "skills/to-tickets/SKILL.md must strictly prohibit broad repository test suites in ticket contracts",
         )
 
-    def test_to_tickets_skill_cohesive_slice_sizing_up02(self):
+    def test_to_tickets_skill_cohesive_slice_sizing_up02(self) -> None:
         """[SLICE-COH-01] [UP-02] skills/to-tickets/SKILL.md enforces Cohesive Slice Sizing (4-6 scenarios per single seam) and canonical agy-matt resolve."""
         content = self.to_tickets_skill.read_text(encoding="utf-8")
         self.assertIn("[UP-02]", content, "skills/to-tickets/SKILL.md must reference scenario [UP-02]")
@@ -255,7 +255,7 @@ class TestUpstreamTicketStandards(unittest.TestCase):
             _, errors = self.validator.validate_upstream_ticket_standards(tmppath)
             self.assertTrue(any(e.category == "UPSTREAM_TICKET_STANDARDS_VIOLATION" and "[UP-02]" in e.message for e in errors))
 
-    def test_validator_catches_missing_cohesive_sizing_rule(self):
+    def test_validator_catches_missing_cohesive_sizing_rule(self) -> None:
         """[ERR-SLICE-COH-01] Rejects skill omitting Cohesive Slice Sizing (4-6 scenarios)."""
         with tempfile.TemporaryDirectory() as tmpdir:
             invalid_skill = (
@@ -268,7 +268,7 @@ class TestUpstreamTicketStandards(unittest.TestCase):
             _, errors = self.validator.validate_upstream_ticket_standards(tmppath)
             self.assertTrue(any(e.category == "UPSTREAM_TICKET_STANDARDS_VIOLATION" and "4–6" in e.message for e in errors))
 
-    def test_validator_catches_legacy_max_2_regression_in_skill(self):
+    def test_validator_catches_legacy_max_2_regression_in_skill(self) -> None:
         """[ERR-SLICE-COH-01] Rejects regression to rigid 'maximum of 2' or '<= 2 scenarios' ceiling in skills/to-tickets/SKILL.md."""
         for bad_phrase in ("maximum of 2 scenarios", "<= 2 scenarios"):
             with self.subTest(bad_phrase=bad_phrase):
@@ -286,7 +286,7 @@ class TestUpstreamTicketStandards(unittest.TestCase):
                         f"Expected UPSTREAM_TICKET_STANDARDS_VIOLATION for '{bad_phrase}', got: {errors}",
                     )
 
-    def test_validator_catches_legacy_resolve_ticket_chain_in_skill(self):
+    def test_validator_catches_legacy_resolve_ticket_chain_in_skill(self) -> None:
         """[ERR-SLICE-COH-01] Rejects legacy resolve-ticket.sh shell fallback chain regression in skills/to-tickets/SKILL.md."""
         with tempfile.TemporaryDirectory() as tmpdir:
             regressed_skill = (
@@ -433,7 +433,7 @@ class TestUpstreamTicketStandards(unittest.TestCase):
                             f"Expected error matching '{expected_msg}' for {template_file}, got: {[e.message for e in errors]}",
                         )
 
-    def test_verify_integrity_cli_exits_1_on_slice_regression(self):
+    def test_verify_integrity_cli_exits_1_on_slice_regression(self) -> None:
         """[ERR-SLICE-COH-01] [ERR-DAG-PARSE-02] verify_integrity.py exits 1 with UPSTREAM_TICKET_STANDARDS_VIOLATION on template regression."""
         with tempfile.TemporaryDirectory() as tmpdir:
             regressed_local = (

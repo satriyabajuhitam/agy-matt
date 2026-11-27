@@ -371,7 +371,7 @@ class TestFrontmatterValidator(unittest.TestCase):
             errors = self.validator.validate_agent(agent_file)
             self.assertTrue(any("tools" in err.message for err in errors))
 
-    def test_model_inh_01_live_agents_declare_inherit_and_drop_flash_default(self):
+    def test_model_inh_01_live_agents_declare_inherit_and_drop_flash_default(self) -> None:
         """[MODEL-INH-01] All 8 agents/*.md declare model: inherit and implement-spawn omits --model=flash default."""
         agents_dir = REPO_ROOT / "agents"
         agent_files = sorted(agents_dir.glob("*.md"))
@@ -387,7 +387,7 @@ class TestFrontmatterValidator(unittest.TestCase):
         self.assertNotIn("--model=flash", implement_spawn_skill)
         self.assertNotRegex(implement_spawn_skill, r"(?i)default:\s*`?flash`?")
 
-    def test_err_model_inh_01_rejects_pinned_or_missing_agent_model(self):
+    def test_err_model_inh_01_rejects_pinned_or_missing_agent_model(self) -> None:
         """[ERR-MODEL-INH-01] Rejects model: pro, model: flash, empty model, or missing model with AGENT_MODEL_POLICY_VIOLATION and exit 1."""
         import subprocess
 
@@ -2613,7 +2613,7 @@ class TestUpstreamTicketStandardsIntegrityValidator(unittest.TestCase):
         self.assertEqual(scanned, 3)
         self.assertEqual(len(errors), 0, f"Expected 0 errors, got: {[e.message for e in errors]}")
 
-    def test_cohesive_slice_sizing_and_canonical_resolve_contracts(self):
+    def test_cohesive_slice_sizing_and_canonical_resolve_contracts(self) -> None:
         """[SLICE-COH-01] [DAG-PARSE-03] Enforces 4-6 cohesive scenarios and canonical agy-matt resolve across templates and skill."""
         to_tickets_text = (REPO_ROOT / "skills" / "to-tickets" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("Cohesive Slice Sizing", to_tickets_text)
@@ -2630,7 +2630,7 @@ class TestUpstreamTicketStandardsIntegrityValidator(unittest.TestCase):
             self.assertNotIn("max 2 scenarios", tmpl_text.lower(), f"{tmpl_name} must retire Max 2 scenarios")
             self.assertNotIn("<= 2 scenarios", tmpl_text.lower(), f"{tmpl_name} must retire <= 2 scenarios")
 
-    def test_risk_gated_micro_swarm_and_ultra_lean_brief_live(self):
+    def test_risk_gated_micro_swarm_and_ultra_lean_brief_live(self) -> None:
         """[MICRO-RISK-01] [LEAN-BRIEF-01] Verifies calibrated thresholds, <= 250 lines, and Ultra-Lean Step 5 handoffs."""
         imp_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
         imp_lines = imp_path.read_text(encoding="utf-8").splitlines()

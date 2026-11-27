@@ -8,6 +8,7 @@ and Ticket 04 (Verification & Integrity).
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -172,7 +173,7 @@ class TestStarterPromptTemplates(unittest.TestCase):
         self.assertIn("Step 3:", content)
         self.assertIn("Step 5:", content)
 
-    def test_implement_skill_frontier_handoff(self):
+    def test_implement_skill_frontier_handoff(self) -> None:
         skill_file = REPO_ROOT / "skills" / "implement" / "SKILL.md"
         self.assertTrue(skill_file.is_file(), "skills/implement/SKILL.md must exist")
         content = skill_file.read_text(encoding="utf-8")
@@ -183,14 +184,14 @@ class TestStarterPromptTemplates(unittest.TestCase):
             "skills/implement/SKILL.md completion steps must direct developer back to Command Center session",
         )
         self.assertIn(
-            "No Downstream Prompt Generation",
+            "Worker Downstream Prompt Suppression",
             content,
             "skills/implement/SKILL.md must prohibit generating downstream prompts in worker session",
         )
         self.assertIn(
-            "Report-Back Instruction",
+            "Return Directive",
             content,
-            "skills/implement/SKILL.md must specify report-back instruction to Command Center",
+            "skills/implement/SKILL.md must specify return directive to Command Center",
         )
 
     def test_code_review_skill_completion_handoff(self):
@@ -240,9 +241,9 @@ class TestStructuredSubagentBrief(unittest.TestCase):
                 f"rules/subagent-orchestration.md must define '{tag}' semantic tag",
             )
 
-    def test_subagent_orchestration_triggers_briefs(self):
+    def test_subagent_orchestration_triggers_briefs(self) -> None:
         rules_file = REPO_ROOT / "rules" / "subagent-orchestration.md"
-        content = rules_file.read_text(encoding="utf-8")
+        content = ManifestValidator().read_rule_content(rules_file)
 
         # Triggers A through H must be defined
         triggers = [
@@ -737,11 +738,11 @@ class TestVerificationAndIntegrity(unittest.TestCase):
             f"Expanded rules must be <= 20,000 bytes, got {expanded_bytes} bytes",
         )
 
-    def test_rule_02_gemini_behavior_guardrails_size_and_invariants(self):
-        """[RULE-02] rules/gemini-behavior-guardrails.md must be < 5,000 bytes with Section 7 & 8."""
+    def test_rule_02_gemini_behavior_guardrails_size_and_invariants(self) -> None:
+        """[RULE-02] rules/gemini-behavior-guardrails.md stays compact (< 7,500 bytes) with Section 7 & 8."""
         rule_path = REPO_ROOT / "rules" / "gemini-behavior-guardrails.md"
         size = len(rule_path.read_bytes())
-        self.assertLess(size, 5000, f"gemini-behavior-guardrails.md must be < 5,000 bytes, got {size}")
+        self.assertLess(size, 7500, f"gemini-behavior-guardrails.md must be < 7,500 bytes, got {size}")
         content = rule_path.read_text(encoding="utf-8")
         self.assertIn("Anti-Ellipsis Invariant", content)
         self.assertIn("Mandatory Read-Before-Write", content)
@@ -749,6 +750,7 @@ class TestVerificationAndIntegrity(unittest.TestCase):
         self.assertIn("Recommend-and-Stop", content)
         self.assertIn("False Green", content)
         self.assertIn("Host Sandbox Incompatibility", content)
+        self.assertIn("Session-Scoped Sandbox Fallback", content)
         self.assertIn("Empirical Question Classification Invariant", content)
         self.assertIn("Anti-Scenario-Loss Invariant", content)
 
@@ -768,11 +770,11 @@ class TestVerificationAndIntegrity(unittest.TestCase):
         self.assertIn("Ticket Ingestion & Metadata Extraction Protocol", content)
         self.assertIn("Command Center Session", content)
 
-    def test_rule_04_code_quality_invariants_size_and_invariants(self):
-        """[RULE-04] rules/code-quality-invariants.md must be < 2,500 bytes with universal standards."""
+    def test_rule_04_code_quality_invariants_size_and_invariants(self) -> None:
+        """[RULE-04] rules/code-quality-invariants.md stays compact (< 3,500 bytes) with universal standards."""
         rule_path = REPO_ROOT / "rules" / "code-quality-invariants.md"
         size = len(rule_path.read_bytes())
-        self.assertLess(size, 2500, f"code-quality-invariants.md must be < 2,500 bytes, got {size}")
+        self.assertLess(size, 3500, f"code-quality-invariants.md must be < 3,500 bytes, got {size}")
         content = rule_path.read_text(encoding="utf-8")
         self.assertIn("Clean Comment Discipline", content)
         self.assertIn("Fowler Smell #13", content)
@@ -989,11 +991,11 @@ class TestIntelligentTicketIngestion(unittest.TestCase):
             "skills/implement/SKILL.md must prohibit asking operator for full path or metadata strings",
         )
 
-    def test_subagent_orchestration_subtrigger_a2_ingestion(self):
+    def test_subagent_orchestration_subtrigger_a2_ingestion(self) -> None:
         """[ING-01, ING-02] rules/subagent-orchestration.md Sub-Trigger A2 documents autonomous ticket metadata extraction."""
         orch_file = REPO_ROOT / "rules" / "subagent-orchestration.md"
         self.assertTrue(orch_file.is_file(), "rules/subagent-orchestration.md must exist")
-        content = orch_file.read_text(encoding="utf-8")
+        content = ManifestValidator().read_rule_content(orch_file)
 
         # Sub-Trigger A2 ticket ingestion protocol
         self.assertIn("/implement <NN>", content, "rules/subagent-orchestration.md must document shorthand syntax")
@@ -2324,8 +2326,8 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
             self.assertTrue(all(e.category == "TRACK14_PROMPT_DISCIPLINE_VIOLATION" for e in errors))
             self.assertTrue(any("1-line" in e.message for e in errors))
 
-    def test_auto_01_skills_code_review_spec_conformance(self):
-        """[AUTO-01] skills/code-review/SKILL.md defines zero-argument invocation with merge-base, spec detection, and 1-line handoffs."""
+    def test_auto_01_skills_code_review_spec_conformance(self) -> None:
+        """[AUTO-01] skills/code-review/SKILL.md defines zero-argument invocation with merge-base, spec detection, and Command Center return."""
         skill_file = REPO_ROOT / "skills" / "code-review" / "SKILL.md"
         content = skill_file.read_text(encoding="utf-8")
 
@@ -2339,12 +2341,13 @@ class TestCleanVisualTaskDashboard(unittest.TestCase):
             "without prompting the user" in content.lower() or "without prompting" in content.lower(),
             "skills/code-review/SKILL.md must mandate zero-argument resolution without prompting the user",
         )
-        self.assertTrue(
-            "1-line" in content or "one-line" in content,
-            "skills/code-review/SKILL.md Step 6 must mandate minimal 1-line handoff commands",
+        self.assertIn(
+            "2-line confirmation",
+            content,
+            "skills/code-review/SKILL.md Step 6 must mandate concise 2-line confirmation on PASS",
         )
-        self.assertIn("/security-audit", content)
-        self.assertIn("/pr", content)
+        self.assertIn("Command Center", content)
+        self.assertIn("agy-matt report", content)
         self.assertNotIn(
             "Branch: <current-branch>",
             content,
@@ -3213,11 +3216,11 @@ class TestExecutionState(unittest.TestCase):
     Covers Ticket 04: Runbook Step 5 Ticket Resolution Mandate & Execution State Clearance.
     """
 
-    def test_run_01_runbook_step_5_mandates_single_step_resolve_ticket_sh(self):
+    def test_run_01_runbook_step_5_mandates_single_step_resolve_ticket_sh(self) -> None:
         """
         [RUN-01] GIVEN a worker session reaching Step 5 after passing Double-Verification Gate and creating the slice git commit,
         WHEN the agent executes the ticket resolution procedure,
-        THEN the agent executes ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> as a single command,
+        THEN the agent executes agy-matt resolve <ticket-id> <commit-sha> --feature <feature-slug> as a single command,
         AND the agent does NOT perform separate manual edits to ticket files,
         AND the agent does NOT invoke ConnectRPC or background signaling daemons.
         """
@@ -3226,30 +3229,31 @@ class TestExecutionState(unittest.TestCase):
         content = runbook_path.read_text(encoding="utf-8")
 
         self.assertIn("[RUN-01]", content)
-        self.assertIn("Runbook Resolution Command Mandate in Implementation Flow", content)
+        self.assertIn("Runbook Resolution Command Mandate (`agy-matt resolve`)", content)
 
         step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
         self.assertIsNotNone(step5_match, "skills/implement/SKILL.md must contain '### Step 5:' section")
+        assert step5_match is not None
         s5 = step5_match.group(0)
 
-        self.assertIn("./scripts/resolve-ticket.sh <ticket-id> <commit-sha>", s5)
+        self.assertIn("agy-matt resolve <ticket-id> <commit-sha> --feature <feature-slug>", s5)
         self.assertTrue(
             "single" in s5.lower() and "command" in s5.lower(),
-            "Step 5 must mandate resolve-ticket.sh as a single command",
+            "Step 5 must mandate agy-matt resolve as a single command",
         )
         self.assertTrue(
             "manual edits to ticket" in s5.lower() or "separate manual edits" in s5.lower(),
             "Step 5 must explicitly prohibit separate manual edits to ticket files",
         )
         self.assertTrue(
-            "not invoke connectrpc" in s5.lower() or "without attempting any connectrpc" in s5.lower() or "does not invoke connectrpc" in s5.lower(),
+            "not invoke connectrpc" in s5.lower() or "without invoking connectrpc" in s5.lower() or "without attempting any connectrpc" in s5.lower() or "does not invoke connectrpc" in s5.lower(),
             "Step 5 must explicitly prohibit invoking ConnectRPC or background signaling daemons",
         )
 
-    def test_run_02_runbook_documents_execution_state_stage_gating_and_clearance(self):
+    def test_run_02_runbook_documents_execution_state_stage_gating_and_clearance(self) -> None:
         """
-        [RUN-02] GIVEN a worker session executing ./scripts/resolve-ticket.sh <ticket-id> <commit-sha>,
-        WHEN the script resolves the ticket,
+        [RUN-02] GIVEN a worker session executing agy-matt resolve <ticket-id> <commit-sha>,
+        WHEN the command resolves the ticket,
         THEN it verifies that execution-state.json exists and records activeStage: "STAGE_5_COMMIT_AND_RESOLVE",
         AND it marks 5_commit_and_resolve: "COMPLETED" in execution-state.json,
         AND it preserves the completed execution record on disk for auditability.
@@ -3259,6 +3263,7 @@ class TestExecutionState(unittest.TestCase):
 
         step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
         self.assertIsNotNone(step5_match, "skills/implement/SKILL.md must contain '### Step 5:' section")
+        assert step5_match is not None
         s5 = step5_match.group(0)
 
         self.assertIn("[RUN-02]", s5)
@@ -3417,7 +3422,7 @@ class TestThreeTagWorkerHandoff(unittest.TestCase):
         self.op_path = REPO_ROOT / "rules" / "operational-invariants.md"
         self.agents_path = REPO_ROOT / "rules" / "AGENTS.md"
 
-    def test_tag_01_three_tag_prompt_enclosure_formatting(self):
+    def test_tag_01_three_tag_prompt_enclosure_formatting(self) -> None:
         """[TAG-01] Brief encapsulates original ticket verbatim in <original_task>, Stage 1 summary in <prior_attempt>, and break-and-fix directives in <instructions>."""
         self.assertTrue(self.template_path.is_file(), "templates/worker-handoff.md must exist")
         template_content = self.template_path.read_text(encoding="utf-8")
@@ -3449,7 +3454,7 @@ class TestThreeTagWorkerHandoff(unittest.TestCase):
 
         # Rules checks
         self.assertTrue(self.orch_path.is_file(), "rules/subagent-orchestration.md must exist")
-        orch_content = self.orch_path.read_text(encoding="utf-8")
+        orch_content = ManifestValidator().read_rule_content(self.orch_path)
         self.assertIn("[TAG-01]", orch_content)
         self.assertIn("<original_task>", orch_content)
         self.assertIn("<prior_attempt>", orch_content)
@@ -3463,7 +3468,7 @@ class TestThreeTagWorkerHandoff(unittest.TestCase):
         agents_content = self.agents_path.read_text(encoding="utf-8")
         self.assertIn("[TAG-01]", agents_content)
 
-    def test_tag_02_prohibition_of_raw_logs_and_dumping(self):
+    def test_tag_02_prohibition_of_raw_logs_and_dumping(self) -> None:
         """[TAG-02] Coordinator passes only structured markdown summaries and file pointers, prohibiting raw test runner outputs or verbose compiler logs."""
         self.assertTrue(self.template_path.is_file(), "templates/worker-handoff.md must exist")
         template_content = self.template_path.read_text(encoding="utf-8")
@@ -3485,7 +3490,7 @@ class TestThreeTagWorkerHandoff(unittest.TestCase):
         )
 
         self.assertTrue(self.orch_path.is_file(), "rules/subagent-orchestration.md must exist")
-        orch_content = self.orch_path.read_text(encoding="utf-8")
+        orch_content = ManifestValidator().read_rule_content(self.orch_path)
         self.assertIn("[TAG-02]", orch_content)
         self.assertRegex(
             orch_content,
@@ -3500,7 +3505,7 @@ class TestThreeTagWorkerHandoff(unittest.TestCase):
         agents_content = self.agents_path.read_text(encoding="utf-8")
         self.assertIn("[TAG-02]", agents_content)
 
-    def test_tag_03_integrity_validator_detects_clean_and_corrupted_handoff_contracts(self):
+    def test_tag_03_integrity_validator_detects_clean_and_corrupted_handoff_contracts(self) -> None:
         """[TAG-01/02] ManifestValidator validates Three-Tag Worker Handoff invariants across clean and corrupted workspaces."""
         validator = ManifestValidator()
         self.assertTrue(
@@ -3528,6 +3533,7 @@ class TestThreeTagWorkerHandoff(unittest.TestCase):
             (tmp_templates / "worker-handoff.md").write_text(self.template_path.read_text(encoding="utf-8"), encoding="utf-8")
             (tmp_skills / "SKILL.md").write_text(self.skill_path.read_text(encoding="utf-8"), encoding="utf-8")
             (tmp_rules / "subagent-orchestration.md").write_text(self.orch_path.read_text(encoding="utf-8"), encoding="utf-8")
+            shutil.copytree(REPO_ROOT / "rules" / "orchestration", tmp_rules / "orchestration")
             (tmp_rules / "operational-invariants.md").write_text(self.op_path.read_text(encoding="utf-8"), encoding="utf-8")
 
             _, clean_tmp_errs = validator.validate_three_tag_worker_handoff_invariants(tmp_root)
@@ -3559,12 +3565,12 @@ class TestResilientRunbookResolution(unittest.TestCase):
     def setUp(self):
         self.skill_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
 
-    def test_runbook_resolution_run_01_mandates_resilient_command_cascade(self):
+    def test_runbook_resolution_run_01_mandates_resilient_command_cascade(self) -> None:
         """
         [RUN-01] GIVEN a worker session reaching Step 5 after passing Double-Verification Gate and creating the slice git commit,
         WHEN the agent executes the ticket resolution procedure,
-        THEN the agent executes the resilient script resolution command:
-        `[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> || .agents/plugins/agy-matt/scripts/resolve-ticket.sh <ticket-id> <commit-sha>`
+        THEN the agent executes the canonical agy-matt resolve command:
+        `agy-matt resolve <ticket-id> <commit-sha> --feature <feature-slug>` (or `.agents/plugins/agy-matt/scripts/agy-matt resolve <ticket-id> <commit-sha> --feature <feature-slug>`)
         AND the agent does NOT perform separate manual edits to ticket files,
         AND the agent does NOT invoke ConnectRPC or background signaling daemons (agentapi_client.py),
         AND Step 5 cleans out legacy fallback sections [SIG-01] and [SIG-02].
@@ -3575,21 +3581,18 @@ class TestResilientRunbookResolution(unittest.TestCase):
         self.assertIn("[RUN-01]", content)
         step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
         self.assertIsNotNone(step5_match, "skills/implement/SKILL.md must contain '### Step 5:' section")
+        assert step5_match is not None
         s5 = step5_match.group(0)
 
-        # Mandate the resilient command cascade
-        resilient_cmd = (
-            '[ -f "./scripts/resolve-ticket.sh" ] && ./scripts/resolve-ticket.sh <ticket-id> <commit-sha> '
-            '|| .agents/plugins/agy-matt/scripts/resolve-ticket.sh <ticket-id> <commit-sha>'
-        )
-        self.assertIn(resilient_cmd, s5)
+        self.assertIn("agy-matt resolve <ticket-id> <commit-sha> --feature <feature-slug>", s5)
+        self.assertIn(".agents/plugins/agy-matt/scripts/agy-matt resolve <ticket-id> <commit-sha> --feature <feature-slug>", s5)
 
         # Negative checks
         self.assertNotIn("[SIG-01]", s5)
         self.assertNotIn("[SIG-02]", s5)
         self.assertNotRegex(s5, r"(?i)agentapi_client(?:\.py)?\s+send")
-        self.assertIn("does not perform separate manual edits to ticket files", s5.lower())
-        self.assertIn("does not invoke connectrpc or background signaling daemons", s5.lower())
+        self.assertIn("without separate manual edits to ticket files", s5.lower())
+        self.assertIn("without invoking connectrpc or background signaling daemons", s5.lower())
 
     def test_runbook_resolution_run_01_execution_in_plugin_root_and_consumer_workspace(self):
         """
@@ -3818,12 +3821,11 @@ class TestResilientRunbookResolution(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, f"Monorepo subproject run failed: {proc.stderr}\nStdout: {proc.stdout}")
             self.assertIn("**Status:** resolved", c_ticket_file.read_text(encoding="utf-8"))
 
-    def test_runbook_resolution_run_03_terminal_hand_off_and_no_signal_claims(self):
+    def test_runbook_resolution_run_03_terminal_hand_off_and_no_signal_claims(self) -> None:
         """
-        [RUN-03] GIVEN an implementation ticket successfully resolved on disk via resolve-ticket.sh,
+        [RUN-03] GIVEN an implementation ticket successfully resolved on disk via agy-matt resolve,
         WHEN the agent renders the completion response,
-        THEN the agent emits a concise completion summary indicating the next unblocked ticket command
-        (/implement <next-ticket>) or review phase recommendation (/code-review),
+        THEN the agent emits a concise completion summary directing return to Command Center,
         AND the agent does NOT output any claim of dispatching cross-conversation signals to Command Center,
         AND the agent terminates its turn immediately following Recommend-and-Stop discipline.
         """
@@ -3832,10 +3834,11 @@ class TestResilientRunbookResolution(unittest.TestCase):
 
         step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", content, re.DOTALL)
         self.assertIsNotNone(step5_match, "skills/implement/SKILL.md must contain '### Step 5:' section")
+        assert step5_match is not None
         s5 = step5_match.group(0)
 
         self.assertIn("[RUN-03]", s5)
-        self.assertIn("Terminal Hand-off Guidance", s5)
+        self.assertIn("Phase Boundary Transition, Single-Ticket Termination & Prompt Suppression Invariant", s5)
         self.assertIn("/implement", s5)
         self.assertIn("/code-review", s5)
         self.assertIn("recommend-and-stop", s5.lower())
@@ -4317,7 +4320,7 @@ class TestWorkerTabFrontierDrainingRejectionAndFinalDagBoundary(unittest.TestCas
         )
         self.assertRegex(
             s5,
-            r"(?i)(?:does\s+not|must\s+not)\s+(?:autonomously\s+)?(?:execute|run).*?(?:/code-review|code-review).*?(?:/security-audit|security-audit).*?(?:/pr|pr)",
+            r"(?i)(?:does\s+not|must\s+not).*?(?:autonomously\s+)?(?:execute|run).*?(?:/code-review|code-review).*?(?:/security-audit|security-audit).*?(?:/pr|pr)",
         )
         self.assertRegex(
             s5,

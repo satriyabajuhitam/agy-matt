@@ -2762,7 +2762,7 @@ class TestSessionAnchorStateAndReviewBriefGeneration(unittest.TestCase):
         self.assertGreaterEqual(scanned, 2)
         self.assertEqual(live_errors, [], f"Expected 0 errors on live repo, got: {[e.message for e in live_errors]}")
 
-    def test_lean_brief_01_ultra_lean_command_center_handoffs(self):
+    def test_lean_brief_01_ultra_lean_command_center_handoffs(self) -> None:
         """[LEAN-BRIEF-01] skills/to-tickets/SKILL.md Step 5 emits Ultra-Lean 1-line bash blocks and rejects CODE_REVIEW_RESULT dumps."""
         to_tickets_path = REPO_ROOT / "skills" / "to-tickets" / "SKILL.md"
         content = to_tickets_path.read_text(encoding="utf-8")
@@ -5291,11 +5291,11 @@ class TestSubagentGuardrailsAndCoordinatorExclusivity(unittest.TestCase):
         self.assertTrue(self.ops_path.is_file(), "rules/operational-invariants.md must exist")
         self.ops_content = self.ops_path.read_text(encoding="utf-8")
 
-    def test_gate_01_skills_implement_builder_brief_guardrails(self):
+    def test_gate_01_skills_implement_builder_brief_guardrails(self) -> None:
         """[GATE-01] skills/implement/SKILL.md Step 2 brief template <strict_guardrails> forbids ticket mutation and mandates stage-only reporting."""
         self.assertRegex(
             self.imp_content,
-            r"(?is)Ticket Mutation Prohibition.*?NEVER edit ticket files in \.scratch/.*?Status: resolved.*?Only the Pipeline Coordinator executes resolve-ticket\.sh",
+            r"(?is)Ticket Mutation Prohibition.*?NEVER edit ticket files in \.scratch/.*?Status: resolved.*?Only the Pipeline Coordinator executes (?:agy-matt resolve|resolve-ticket\.sh)",
             "skills/implement/SKILL.md Step 2 <strict_guardrails> must forbid editing ticket files or setting Status: resolved",
         )
         self.assertIn(
@@ -5504,7 +5504,7 @@ class TestDualDomainSecurityGateIntegrity(unittest.TestCase):
         self.validator = ManifestValidator()
         self.living_spec_path = REPO_ROOT / "docs" / "specs" / "implement" / "spec.md"
 
-    def test_recon_01_living_spec_reconciliation_dual_domain_gate(self):
+    def test_recon_01_living_spec_reconciliation_dual_domain_gate(self) -> None:
         """[RECON-01] docs/specs/implement/spec.md contains reconciled Dual-Domain Attack Surface Matrix, Single-line Audit Trail, Manual Override, and preserved baselines."""
         living_spec_path = self.living_spec_path
         self.assertTrue(living_spec_path.is_file(), "docs/specs/implement/spec.md must exist")
@@ -5512,7 +5512,7 @@ class TestDualDomainSecurityGateIntegrity(unittest.TestCase):
 
         # 1. Reconciled MODIFIED Scenario: [BRIEF-02] with Dual-Domain Trigger H match
         self.assertIn("[BRIEF-02]", content)
-        self.assertIn("Terminal-bounded security-audit session brief generation", content)
+        self.assertIn("Ultra-lean security-audit starter command generation", content)
 
         # 2. Reconciled ADDED Requirement: Security Decision Audit Trail and Transparency ([ROUTE-03])
         self.assertIn("### Requirement: Security Decision Audit Trail and Transparency", content)
@@ -6344,13 +6344,13 @@ class TestPhaseReportingCLI(unittest.TestCase):
             self.assertEqual(state_data["phases"]["6"]["verdict"], "FAIL")
 
 
-    def test_airgap_01_security_audit_skill_bans_pr_drafting(self):
+    def test_airgap_01_security_audit_skill_bans_pr_drafting(self) -> None:
         """[AIRGAP-01] skills/security-audit/SKILL.md Step 5 strictly bans drafting PR bodies or executing gh pr create."""
         self.assertTrue(self.security_audit_skill.is_file(), "skills/security-audit/SKILL.md must exist")
         content = self.security_audit_skill.read_text(encoding="utf-8")
 
         self.assertIn("[AIRGAP-01]", content, "skills/security-audit/SKILL.md must reference [AIRGAP-01]")
-        self.assertIn("scripts/report-phase.sh", content, "skills/security-audit/SKILL.md must direct to run scripts/report-phase.sh")
+        self.assertIn("agy-matt report", content, "skills/security-audit/SKILL.md must direct to run agy-matt report")
         self.assertRegex(
             content,
             r"(?i)(?:ban(?:ned|s)?.*?pr|strictly (?:bar(?:red)?|prohibit(?:ed)?).*?(?:pr|pull request|gh pr create|\.scratch/pr-body\.md))",
@@ -7942,7 +7942,7 @@ class TestTrack32Integrity(unittest.TestCase):
         self.assertEqual(len(errors), 0, f"Expected 0 errors on clean repo, got: {errors}")
         self.assertEqual(scanned, 6, f"Expected 6 invariants scanned, got {scanned}")
 
-    def test_track32_mechanical_validator_catches_mutations(self):
+    def test_track32_mechanical_validator_catches_mutations(self) -> None:
         """ManifestValidator.validate_track_32_invariants detects corrupted Track 32 invariants."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
@@ -7959,10 +7959,10 @@ class TestTrack32Integrity(unittest.TestCase):
             self.assertEqual(len(errs), 0, f"Expected 0 errors on clean temp root, got: {errs}")
             self.assertEqual(count, 6)
 
-            # 1. Corrupt resilient reporting cascade in code-review
+            # 1. Corrupt canonical phase reporting in code-review
             cr_file = tmp_root / "skills" / "code-review" / "SKILL.md"
             orig_cr = cr_file.read_text(encoding="utf-8")
-            cr_file.write_text(orig_cr.replace("./scripts/report-phase.sh", "./scripts/other-script.sh"), encoding="utf-8")
+            cr_file.write_text(orig_cr.replace("agy-matt report", "other-cli report"), encoding="utf-8")
             _, errs = self.validator.validate_track_32_invariants(tmp_root)
             self.assertTrue(any("TRACK32_CASCADE_VIOLATION" in e.category for e in errs))
 
@@ -8040,7 +8040,7 @@ class TestBifurcatedRecommendAndStop(unittest.TestCase):
         self.assertIn("[BIFUR-02]", agents_content, "rules/AGENTS.md must cite [BIFUR-02]")
         self.assertIn("Session-Scoped Recommend-and-Stop Bifurcation", agents_content)
 
-    def test_bifurcated_recommend_and_stop_edge_cases(self):
+    def test_bifurcated_recommend_and_stop_edge_cases(self) -> None:
         """[BIFUR-01] [BIFUR-02] Verifies mutation failure detection when bifurcated invariants are absent or corrupted."""
         guard_content = (REPO_ROOT / "rules" / "gemini-behavior-guardrails.md").read_text(encoding="utf-8")
 
@@ -8050,7 +8050,7 @@ class TestBifurcatedRecommendAndStop(unittest.TestCase):
         mutated_worker = guard_content.replace("[BIFUR-02]", "[MUTATED]")
         self.assertNotIn("[BIFUR-02]", mutated_worker)
 
-        self.assertIn("worker starter briefs", guard_content)
+        self.assertIn("worker starter commands", guard_content)
         self.assertIn("unblocked frontier tickets", guard_content)
         self.assertIn("2-3 line completion summary", guard_content)
         self.assertIn("Command Center", guard_content)
