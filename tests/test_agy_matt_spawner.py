@@ -936,6 +936,127 @@ class TestMultiWaveLoop(unittest.TestCase):
                 "[PROGRESS] Ticket 01 | stage=STAGE_3_REVIEW | last_tool=5s ago | elapsed=2m",
             )
 
+    def test_wave2_spawn_writes_claim_token_and_rollback_cleans_it(self) -> None:
+        """Wave 2+ claims must emit .spawn_claim_<tid> before spawn and clean it on rollback."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            feature_dir = _setup_feature_workspace(
+                root,
+                "wave-claim-token",
+                [
+                    ("01", "01-first.md", "First", [], "src/first.py#run", "ready-for-agent"),
+                    ("02", "02-second.md", "Second", ["01"], "src/second.py#run", "ready-for-agent"),
+                ],
+            )
+            clock = _FakeClock(20_000.0)
+            observed_token_exists_in_wave2 = False
+
+            def spawn_wave(targets: list[str]) -> dict[str, str]:
+                nonlocal observed_token_exists_in_wave2
+                tid = targets[0]
+                if tid == "02":
+                    observed_token_exists_in_wave2 = (feature_dir / ".spawn_claim_02").is_file()
+                _commit_ticket_change(root, tid, f"src/{tid}.py", f"VAL = {tid!r}\n")
+                return {tid: f"conv-{tid}"}
+
+            outcome = run_multi_wave_loop(
+                feature_dir,
+                spawn_wave_fn=spawn_wave,
+                clock_fn=clock,
+                sleep_fn=lambda s: clock.advance(s),
+                stream=io.StringIO(),
+                app_data_dir=root / "antigravity",
+            )
+            self.assertEqual(outcome.status, "DAG_COMPLETE")
+            self.assertTrue(
+                observed_token_exists_in_wave2,
+                "Expected .spawn_claim_02 to exist when Wave 2 worker tab spawns",
+            )
+
+            # On spawn failure, rollback must also delete .spawn_claim_<tid>
+            fail_root = root / "rollback_ws"
+            fail_feat = _setup_feature_workspace(
+                fail_root,
+                "wave-claim-rollback",
+                [
+                    ("01", "01-first.md", "First", [], "src/first.py#run", "ready-for-agent"),
+                    ("02", "02-second.md", "Second", ["01"], "src/second.py#run", "ready-for-agent"),
+                ],
+            )
+
+            def failing_wave2(targets: list[str]) -> dict[str, str]:
+                if targets == ["01"]:
+                    _commit_ticket_change(fail_root, "01", "src/first.py", "DONE = 1\n")
+                    return {"01": "conv-01"}
+                raise RuntimeError("agentapi down")
+
+            fail_outcome = run_multi_wave_loop(
+                fail_feat,
+                spawn_wave_fn=failing_wave2,
+                clock_fn=clock,
+                sleep_fn=lambda s: clock.advance(s),
+                stream=io.StringIO(),
+                app_data_dir=fail_root / "antigravity",
+            )
+            self.assertEqual(fail_outcome.status, "ERROR")
+            self.assertFalse((fail_feat / ".spawn_claim_02").exists())
+
+    def test_probe_ignores_stale_execution_state_for_different_ticket(self) -> None:
+        """execution-state.json belonging to another ticket must not leak stage or mtime."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            feature_dir = _setup_feature_workspace(
+                root,
+                "exec-filter",
+                [
+                    ("03", "03-prev.md", "Prev", [], "src/prev.py#run", "resolved"),
+                    ("04", "04-curr.md", "Curr", ["03"], "src/curr.py#run", "in-progress"),
+                ],
+                with_git=False,
+            )
+            exec_state = feature_dir / "execution-state.json"
+            exec_state.write_text(
+                json.dumps({"ticket": "03", "activeStage": "STAGE_5_COMMIT_AND_RESOLVE"}) + "\n",
+                encoding="utf-8",
+            )
+
+            now = 1_700_001_000.0
+            os.utime(exec_state, (now - 5.0, now - 5.0))
+            os.utime(feature_dir / "state.json", (now - 60.0, now - 60.0))
+            os.utime(feature_dir / "issues" / "04-curr.md", (now - 120.0, now - 120.0))
+
+            stale_probe = probe_worker_activity(
+                feature_dir,
+                "04",
+                None,
+                started_at=now - 90.0,
+                now=now,
+                app_data_dir=root / "antigravity",
+                workspace_root=root,
+            )
+            self.assertEqual(stale_probe.stage, "unknown")
+            self.assertEqual(stale_probe.source, "state.json")
+            self.assertAlmostEqual(stale_probe.inactivity_seconds, 60.0, places=3)
+
+            exec_state.write_text(
+                json.dumps({"ticketId": "4", "activeStage": "STAGE_2_BUILDER"}) + "\n",
+                encoding="utf-8",
+            )
+            os.utime(exec_state, (now - 5.0, now - 5.0))
+
+            active_probe = probe_worker_activity(
+                feature_dir,
+                "04",
+                None,
+                started_at=now - 90.0,
+                now=now,
+                app_data_dir=root / "antigravity",
+                workspace_root=root,
+            )
+            self.assertEqual(active_probe.stage, "STAGE_2_BUILDER")
+            self.assertEqual(active_probe.source, "execution-state.json")
+            self.assertAlmostEqual(active_probe.inactivity_seconds, 5.0, places=3)
+
 
 if __name__ == "__main__":
     unittest.main()

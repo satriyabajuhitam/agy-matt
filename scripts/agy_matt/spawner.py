@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -207,21 +208,34 @@ def _safe_file_mtime(path: Path) -> float | None:
     return None
 
 
-def _read_execution_stage(exec_state_path: Path) -> str:
+def _read_execution_stage(
+    exec_state_path: Path,
+    tid: str | None = None,
+) -> tuple[str, bool]:
+    """Read active stage from execution-state.json, flagging mismatched ticket ownership."""
     try:
         if not exec_state_path.is_file():
-            return "unknown"
+            return "unknown", False
         raw_obj: object = json.loads(exec_state_path.read_text(encoding="utf-8"))
         if not isinstance(raw_obj, dict):
-            return "unknown"
+            return "unknown", False
+        if tid is not None:
+            raw_ticket: object = raw_obj.get("ticket")
+            if raw_ticket is None or (isinstance(raw_ticket, str) and not raw_ticket.strip()):
+                raw_ticket = raw_obj.get("ticketId")
+            if isinstance(raw_ticket, int) and not isinstance(raw_ticket, bool):
+                raw_ticket = str(raw_ticket)
+            if isinstance(raw_ticket, str) and raw_ticket.strip():
+                if _normalize_ticket_id(raw_ticket) != tid:
+                    return "unknown", True
         raw_stage: object = raw_obj.get("activeStage")
         if not isinstance(raw_stage, str) or not raw_stage.strip():
             raw_stage = raw_obj.get("stage")
         if isinstance(raw_stage, str) and raw_stage.strip():
-            return raw_stage.strip()
+            return raw_stage.strip(), False
     except (PermissionError, OSError, ValueError, json.JSONDecodeError):
-        return "unknown"
-    return "unknown"
+        return "unknown", False
+    return "unknown", False
 
 
 def _find_ticket_mtime(base_dir: Path, tid: str) -> float | None:
@@ -383,7 +397,7 @@ def probe_worker_activity(
 
     transcript_path = resolve_transcript_path(conversation_id, app_data_dir=app_data_dir)
     exec_state_path = base_dir / "execution-state.json"
-    stage = _read_execution_stage(exec_state_path)
+    stage, belongs_to_other_ticket = _read_execution_stage(exec_state_path, tid=tid)
 
     ws_root = _infer_workspace_root(base_dir, workspace_root)
     excluded_app_dir: Path | None = None
@@ -392,7 +406,10 @@ def probe_worker_activity(
 
     raw_candidates: list[tuple[str, float | None]] = [
         ("state.json", _safe_file_mtime(base_dir / "state.json")),
-        ("execution-state.json", _safe_file_mtime(exec_state_path)),
+        (
+            "execution-state.json",
+            None if belongs_to_other_ticket else _safe_file_mtime(exec_state_path),
+        ),
         ("ticket", _find_ticket_mtime(base_dir, tid)),
         ("stage1", _find_stage1_mtime(base_dir, tid)),
         (
@@ -498,8 +515,36 @@ def _get_ticket_seam_file(
     return _extract_seam_file_path(raw_seam, ws_root)
 
 
+def _write_spawn_claim_token(base_dir: Path, tid: str) -> None:
+    """Write single-use .spawn_claim_<tid> authorization token for spawned worker tabs."""
+    token_path = base_dir / f".spawn_claim_{tid}"
+    try:
+        token_path.write_text(
+            json.dumps(
+                {
+                    "ticketId": tid,
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def _unlink_spawn_claim_token(base_dir: Path, tid: str) -> None:
+    """Remove .spawn_claim_<tid> authorization token during claim rollback."""
+    token_path = base_dir / f".spawn_claim_{tid}"
+    try:
+        token_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def _rollback_claims(base_dir: Path, ticket_ids: list[str]) -> None:
     for tid in ticket_ids:
+        _unlink_spawn_claim_token(base_dir, tid)
         try:
             unclaim_ticket(base_dir, tid, target_status="ready-for-agent")
         except (StateError, OSError):
@@ -579,6 +624,7 @@ def _execute_wave_spawn(
     try:
         for tid in to_spawn:
             claim_ticket(base_dir, tid, claimed_by="spawner")
+            _write_spawn_claim_token(base_dir, tid)
             newly_claimed.append(tid)
         if (base_dir / "issues").is_dir():
             write_task_graph(base_dir)
