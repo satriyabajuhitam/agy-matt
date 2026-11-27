@@ -12231,17 +12231,108 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             repo_root=repo_root,
         )
 
+    def _validate_orchestration_file(
+        self,
+        file_path: Path,
+        rel_path: Path,
+        *,
+        require_sandbox_contract: bool = True,
+    ) -> list[ValidationError]:
+        """Validates model-agnostic branding, sandbox fallback, and atomic discipline for one file."""
+        errors: list[ValidationError] = []
+        try:
+            content = file_path.read_text(encoding="utf-8")
+        except Exception as exc:
+            return [
+                ValidationError(
+                    file_path,
+                    "FILE_READ_ERROR",
+                    f"Could not read orchestration file '{rel_path}': {exc}",
+                )
+            ]
+
+        if re.search(r"(?i)gemini\s*&\s*argon", content):
+            errors.append(
+                ValidationError(
+                    file_path,
+                    "ORCHESTRATION_INVARIANT_VIOLATION",
+                    f"'{rel_path}' must not contain legacy 'Gemini & Argon' branding ([ERR-RULES-CAL-01])",
+                )
+            )
+
+        if rel_path == Path("rules/gemini-behavior-guardrails.md") and not re.search(
+            r"(?m)^#\s+Agent Behavior Guardrails\b", content
+        ):
+            errors.append(
+                ValidationError(
+                    file_path,
+                    "ORCHESTRATION_INVARIANT_VIOLATION",
+                    f"'{rel_path}' must use model-agnostic '# Agent Behavior Guardrails' title ([RULES-CAL-01])",
+                )
+            )
+
+        has_unconditional_bypass = bool(
+            re.search(r"(?i)without\s+(?:attempting|trying)\s+`?BypassSandbox:\s*false`?(?:\s+first)?", content)
+            or re.search(r"(?i)first-attempt\s+unsandboxed", content)
+            or re.search(r"(?i)pre-emptive\s+(?:`?BypassSandbox:\s*true`?|bypass)", content)
+        )
+        if has_unconditional_bypass:
+            errors.append(
+                ValidationError(
+                    file_path,
+                    "ORCHESTRATION_INVARIANT_VIOLATION",
+                    f"'{rel_path}' must not mandate unconditional pre-emptive BypassSandbox: true without attempting BypassSandbox: false first ([ERR-RULES-CAL-01])",
+                )
+            )
+
+        if not require_sandbox_contract:
+            return errors
+
+        has_bypass_sandbox = bool(re.search(r"BypassSandbox:\s*true", content))
+        has_bypass_false = bool(re.search(r"BypassSandbox:\s*false", content))
+        has_fallback_phrase = bool(re.search(r"(?i)session-scoped\s+sandbox\s+fallback", content))
+        has_glob_trigger = "readonly /etc/*: globs not supported" in content
+        has_sandbox_tag = "[SANDBOX-01]" in content
+        if not (has_bypass_sandbox and has_bypass_false and has_fallback_phrase and has_glob_trigger and has_sandbox_tag):
+            errors.append(
+                ValidationError(
+                    file_path,
+                    "ORCHESTRATION_INVARIANT_VIOLATION",
+                    f"'{rel_path}' must mandate Session-Scoped Sandbox Fallback ([SANDBOX-01]) attempting 'BypassSandbox: false' first once per session and switching to 'BypassSandbox: true' on 'readonly /etc/*: globs not supported'",
+                )
+            )
+
+        has_edge_sandbox_tag = "[EDGE-SANDBOX-01]" in content or bool(re.search(r"(?i)atomic\s+(?:unsandboxed\s+)?command", content))
+        has_no_wrappers = bool(
+            re.search(r"(?i)without\s+wrapping.*?(?:env|sudo|eval)", content)
+            or (re.search(r"\benv\b", content) and re.search(r"\bsudo\b", content) and re.search(r"\beval\b", content))
+        )
+        if not (has_edge_sandbox_tag and has_no_wrappers):
+            errors.append(
+                ValidationError(
+                    file_path,
+                    "ORCHESTRATION_INVARIANT_VIOLATION",
+                    f"'{rel_path}' must mandate atomic unsandboxed command execution discipline without shell wrapper chaining (env, sudo, eval) ([EDGE-SANDBOX-01])",
+                )
+            )
+
+        return errors
+
     def validate_orchestration_invariants(
         self, root_dir: Path | str = REPO_ROOT
     ) -> tuple[int, list[ValidationError]]:
         """
-        Validates Sandbox Guardrail Integrity and Atomic Unsandboxed Command Discipline ([SANDBOX-01], [ERR-SANDBOX-01], [EDGE-SANDBOX-01]):
+        Validates Model-Agnostic Agent Behavior Guardrails, Session-Scoped Sandbox Fallback,
+        and Atomic Unsandboxed Command Discipline ([RULES-CAL-01], [ERR-RULES-CAL-01], [SANDBOX-01], [ERR-SANDBOX-01], [EDGE-SANDBOX-01]):
         Mechanically verifies that:
         1. skills/implement/SKILL.md
         2. skills/to-spec/SKILL.md
         3. rules/orchestration/trigger-a-spec-and-implementation.md
-        contain:
-        - First-Attempt Unsandboxed Execution directive ('BypassSandbox: true' on first run_command call) ([SANDBOX-01], [ERR-SANDBOX-01]).
+        4. rules/gemini-behavior-guardrails.md
+        (and sibling skills/code-review/SKILL.md, skills/security-audit/SKILL.md, rules/subagent-orchestration.md,
+        rules/AGENTS.md, rules/operational-invariants.md when present) contain:
+        - Model-agnostic '# Agent Behavior Guardrails' heading and zero legacy 'Gemini & Argon' branding.
+        - Session-Scoped Sandbox Fallback directive ('BypassSandbox: false' first once per session; 'BypassSandbox: true' upon 'readonly /etc/*: globs not supported') without unconditional pre-emptive bypass mandates ([SANDBOX-01], [ERR-SANDBOX-01]).
         - Atomic unsandboxed command execution discipline without shell wrapper chaining ('env', 'sudo', 'eval' or pipelines) ([EDGE-SANDBOX-01]).
         """
         errors: list[ValidationError] = []
@@ -12250,6 +12341,7 @@ Upon completing TDD and compiler verification, report back via send_message adhe
             Path("skills/implement/SKILL.md"),
             Path("skills/to-spec/SKILL.md"),
             Path("rules/orchestration/trigger-a-spec-and-implementation.md"),
+            Path("rules/gemini-behavior-guardrails.md"),
         )
         scanned = len(target_rel_paths)
 
@@ -12264,43 +12356,23 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     )
                 )
                 continue
+            errors.extend(self._validate_orchestration_file(file_path, rel_path, require_sandbox_contract=True))
 
-            try:
-                content = file_path.read_text(encoding="utf-8")
-            except Exception as exc:
-                errors.append(
-                    ValidationError(
+        optional_contract_paths: tuple[tuple[Path, bool], ...] = (
+            (Path("skills/code-review/SKILL.md"), True),
+            (Path("skills/security-audit/SKILL.md"), True),
+            (Path("rules/subagent-orchestration.md"), True),
+            (Path("rules/AGENTS.md"), False),
+            (Path("rules/operational-invariants.md"), False),
+        )
+        for rel_path, require_sandbox_contract in optional_contract_paths:
+            file_path = root / rel_path
+            if file_path.is_file():
+                errors.extend(
+                    self._validate_orchestration_file(
                         file_path,
-                        "FILE_READ_ERROR",
-                        f"Could not read orchestration file '{rel_path}': {exc}",
-                    )
-                )
-                continue
-
-            # Invariant 1: First-Attempt Unsandboxed Execution directive (BypassSandbox: true) ([SANDBOX-01], [ERR-SANDBOX-01])
-            has_bypass_sandbox = bool(re.search(r"BypassSandbox:\s*true", content))
-            has_sandbox_tag = "[SANDBOX-01]" in content or bool(re.search(r"(?i)first-attempt\s+unsandboxed", content))
-            if not (has_bypass_sandbox and has_sandbox_tag):
-                errors.append(
-                    ValidationError(
-                        file_path,
-                        "ORCHESTRATION_INVARIANT_VIOLATION",
-                        f"'{rel_path}' must mandate First-Attempt Unsandboxed Execution with 'BypassSandbox: true' directive ([SANDBOX-01])",
-                    )
-                )
-
-            # Invariant 2: Atomic unsandboxed command discipline without wrapper chaining (env, sudo, eval) ([EDGE-SANDBOX-01])
-            has_edge_sandbox_tag = "[EDGE-SANDBOX-01]" in content or bool(re.search(r"(?i)atomic\s+(?:unsandboxed\s+)?command", content))
-            has_no_wrappers = bool(
-                re.search(r"(?i)without\s+wrapping.*?(?:env|sudo|eval)", content)
-                or (re.search(r"\benv\b", content) and re.search(r"\bsudo\b", content) and re.search(r"\beval\b", content))
-            )
-            if not (has_edge_sandbox_tag and has_no_wrappers):
-                errors.append(
-                    ValidationError(
-                        file_path,
-                        "ORCHESTRATION_INVARIANT_VIOLATION",
-                        f"'{rel_path}' must mandate atomic unsandboxed command execution discipline without shell wrapper chaining (env, sudo, eval) ([EDGE-SANDBOX-01])",
+                        rel_path,
+                        require_sandbox_contract=require_sandbox_contract,
                     )
                 )
 

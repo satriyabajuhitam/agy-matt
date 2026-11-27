@@ -3953,6 +3953,7 @@ class TestFirstAttemptUnsandboxedExecutionAndTermination(unittest.TestCase):
     def setUp(self):
         self.orch_trigger_a = REPO_ROOT / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md"
         self.subagent_orch = REPO_ROOT / "rules" / "subagent-orchestration.md"
+        self.guardrails_rule = REPO_ROOT / "rules" / "gemini-behavior-guardrails.md"
         self.implement_skill = REPO_ROOT / "skills" / "implement" / "SKILL.md"
         self.to_spec_skill = REPO_ROOT / "skills" / "to-spec" / "SKILL.md"
         self.code_review_skill = REPO_ROOT / "skills" / "code-review" / "SKILL.md"
@@ -3960,13 +3961,14 @@ class TestFirstAttemptUnsandboxedExecutionAndTermination(unittest.TestCase):
 
     def test_sandbox_01_first_attempt_unsandboxed_execution_in_all_subagent_briefs(self):
         """
-        [SANDBOX-01] Ensure all subagent brief <strict_guardrails> templates across
-        trigger-a-spec-and-implementation.md, subagent-orchestration.md, skills/implement/SKILL.md,
-        skills/to-spec/SKILL.md, skills/code-review/SKILL.md, and skills/security-audit/SKILL.md
-        explicitly mandate passing BypassSandbox: true on the very first run_command call
-        on Linux hosts without attempting BypassSandbox: false first.
+        [SANDBOX-01], [RULES-CAL-01] Ensure rules/gemini-behavior-guardrails.md and all subagent brief
+        <strict_guardrails> templates across trigger-a-spec-and-implementation.md, subagent-orchestration.md,
+        skills/implement/SKILL.md, skills/to-spec/SKILL.md, skills/code-review/SKILL.md, and
+        skills/security-audit/SKILL.md enforce Session-Scoped Sandbox Fallback (attempt BypassSandbox: false
+        first once per session on healthy hosts, switching to direct BypassSandbox: true with atomic commands
+        for the remainder of the session ONLY upon encountering 'readonly /etc/*: globs not supported').
         """
-        target_files = [
+        brief_files = [
             (self.orch_trigger_a, "rules/orchestration/trigger-a-spec-and-implementation.md"),
             (self.subagent_orch, "rules/subagent-orchestration.md"),
             (self.implement_skill, "skills/implement/SKILL.md"),
@@ -3975,26 +3977,37 @@ class TestFirstAttemptUnsandboxedExecutionAndTermination(unittest.TestCase):
             (self.security_audit_skill, "skills/security-audit/SKILL.md"),
         ]
 
-        for file_path, rel_name in target_files:
+        for file_path, rel_name in brief_files + [(self.guardrails_rule, "rules/gemini-behavior-guardrails.md")]:
             self.assertTrue(file_path.is_file(), f"{rel_name} must exist")
             content = file_path.read_text(encoding="utf-8")
 
-            # Must contain <strict_guardrails>
-            self.assertIn("<strict_guardrails>", content, f"{rel_name} must contain <strict_guardrails> block or specification")
+            if rel_name != "rules/gemini-behavior-guardrails.md":
+                self.assertIn("<strict_guardrails>", content, f"{rel_name} must contain <strict_guardrails> block or specification")
 
-            # Must mention BypassSandbox: true
-            self.assertIn("BypassSandbox: true", content, f"{rel_name} must specify BypassSandbox: true")
-
-            # Must mandate first-attempt unsandboxed execution without trying false first
+            self.assertIn("[SANDBOX-01]", content, f"{rel_name} must reference [SANDBOX-01]")
+            self.assertIn("[EDGE-SANDBOX-01]", content, f"{rel_name} must reference [EDGE-SANDBOX-01]")
             self.assertRegex(
                 content,
-                r"(?i)(?:very\s+first|first[\s-]+(?:attempt|call|invocation)).*?BypassSandbox:\s*true",
-                f"{rel_name} must mandate BypassSandbox: true on the very first call",
+                r"(?i)session-scoped\s+sandbox\s+fallback",
+                f"{rel_name} must document Session-Scoped Sandbox Fallback",
             )
-            self.assertRegex(
+            self.assertIn("BypassSandbox: false", content, f"{rel_name} must specify attempting BypassSandbox: false first once per session")
+            self.assertIn("BypassSandbox: true", content, f"{rel_name} must specify BypassSandbox: true fallback on sandbox failure")
+            self.assertIn("readonly /etc/*: globs not supported", content, f"{rel_name} must specify exact glob error trigger")
+            self.assertNotRegex(
                 content,
-                r"(?i)(?:without\s+attempting|without\s+trying).*?BypassSandbox:\s*false",
-                f"{rel_name} must explicitly mandate avoiding BypassSandbox: false on Linux hosts",
+                r"(?i)without\s+attempting\s+`?BypassSandbox:\s*false`?\s+first",
+                f"{rel_name} must not mandate unconditional BypassSandbox: true without attempting BypassSandbox: false first",
+            )
+            self.assertNotRegex(
+                content,
+                r"(?i)first-attempt\s+unsandboxed",
+                f"{rel_name} must not retain legacy First-Attempt Unsandboxed directive",
+            )
+            self.assertNotRegex(
+                content,
+                r"(?i)gemini\s*&\s*argon",
+                f"{rel_name} must not retain legacy Gemini & Argon branding",
             )
 
     def test_term_01_single_ticket_termination_boundary(self):

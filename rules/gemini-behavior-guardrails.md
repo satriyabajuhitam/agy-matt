@@ -1,6 +1,6 @@
-# Gemini & Argon Model Behavior Guardrails
+# Agent Behavior Guardrails
 
-Operational guardrails countering negative behavioral tendencies.
+Operational guardrails countering negative agent behavioral tendencies.
 
 ## 1. Absolute Prohibition of Lazy Truncation (Anti-Ellipsis Invariant)
 - **NEVER** output placeholder comments (`// ... existing code ...`). Edits must contain complete drop-in code.
@@ -24,10 +24,9 @@ Operational guardrails countering negative behavioral tendencies.
 ## 5. Prohibition of Premature Victory ("False Green")
 - Success without tool output is hallucination. Milestones complete ONLY AFTER commands (`tsc --noEmit`, test suites, `./scripts/verify-build.sh`) exit 0.
 
-## 6. Host Sandbox Incompatibility & Execution Protocol ([SANDBOX-RULE-01])
-- **Linux Sandbox Glob Error Protocol**: When a command fails with sandbox configuration error `readonly /etc/*: globs not supported`, immediately retry the command with `BypassSandbox: true` preserving the identical `toolSummary`.
-- **Pre-Emptive Bypass on Linux Hosts**: On Linux hosts where `/etc/*` globs are restricted, all invocations of workspace shell scripts (`./scripts/*.sh`, `./tests/*.sh`, `./hooks/*.sh`) and internal python tools (`python3 scripts/internal/*.py`, `python3 -m unittest`) across Command Center sessions and subagents MUST run with `BypassSandbox: true` directly on the first attempt to avoid aborted tool turns.
-- **Atomic Unsandboxed Execution**: Under `BypassSandbox: true`, run focused, atomic commands (`git branch -f`, `./scripts/implement-spawn.sh`).
+## 6. Host Sandbox Incompatibility & Session-Scoped Sandbox Fallback ([SANDBOX-RULE-01], [SANDBOX-01])
+- **Session-Scoped Sandbox Fallback ([SANDBOX-01])**: Attempt sandboxed execution (`BypassSandbox: false`) first once per session on healthy hosts. ONLY upon encountering `readonly /etc/*: globs not supported`, immediately retry with `BypassSandbox: true` (preserving identical `toolSummary`) and switch to direct `BypassSandbox: true` for the remainder of that session.
+- **Atomic Unsandboxed Execution ([EDGE-SANDBOX-01])**: Under `BypassSandbox: true`, run focused, atomic commands (`git branch -f`, `./scripts/implement-spawn.sh`) without wrapping them in shell wrappers (`env`, `sudo`, `eval`) or multi-stage pipelines.
 
 ## 7. Empirical Question Classification Invariant (Anti-Interrogation Gate)
 - **Empirical Classification Gate**: Before `ask_question`, classify:
@@ -37,7 +36,7 @@ Operational guardrails countering negative behavioral tendencies.
 ## 8. Anti-Scenario-Loss Invariant (Additive Scenario Discipline)
 - **Scenario Omission Trap**: Spec edits must never omit baseline scenarios.
 - **Additive Scenario Discipline**: Never omit baseline in `## MODIFIED Requirements`. Additive; unmentioned preserved; removals under `## REMOVED Requirements`.
-- **Mechanical Reconciliation**: Use `scripts/verify-spec.sh --reconcile` (Additive Scenario Merging via `SpecReconciler`) to merge delta specs into living specs (`docs/specs/<domain>/spec.md`).
+- **Mechanical Reconciliation**: Use `agy-matt spec --reconcile` (Additive Scenario Merging via `SpecReconciler`) to merge delta specs into living specs (`docs/specs/<domain>/spec.md`).
 
 ## 9. Nested Code Block Fencing Invariant (4-Backtick Enclosing Invariant)
 - **Mandatory 4-Backtick Fencing**: Enclosing nested blocks or session briefs **MUST** use at least 4 backticks (` ````markdown ` opening and ` ```` ` closing).

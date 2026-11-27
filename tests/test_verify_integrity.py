@@ -3662,13 +3662,13 @@ class TestSandboxGuardrailIntegrityValidator(unittest.TestCase):
         self.validator = ManifestValidator()
 
     def test_sandbox_01_live_repo_invariants_pass(self) -> None:
-        """[SANDBOX-01] Validates that live repository satisfies orchestration sandbox and atomic command invariants."""
+        """[SANDBOX-01], [RULES-CAL-01] Validates that live repository satisfies orchestration sandbox, atomic command, and model-agnostic guardrail invariants."""
         scanned, errors = self.validator.validate_orchestration_invariants(REPO_ROOT)
-        self.assertEqual(scanned, 3, f"Expected 3 orchestration files scanned, got {scanned}")
+        self.assertEqual(scanned, 4, f"Expected 4 orchestration files scanned, got {scanned}")
         self.assertEqual(errors, [], f"Expected 0 errors on live repo, got: {[e.format(REPO_ROOT) for e in errors]}")
 
     def test_sandbox_err_01_flags_missing_first_attempt_bypass_sandbox(self) -> None:
-        """[ERR-SANDBOX-01] ManifestValidator flags omission of First-Attempt BypassSandbox: true directive."""
+        """[ERR-SANDBOX-01] ManifestValidator flags omission of Session-Scoped Sandbox Fallback BypassSandbox: true directive."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_root = Path(tmpdir)
             (tmp_root / "skills" / "implement").mkdir(parents=True, exist_ok=True)
@@ -3681,11 +3681,16 @@ class TestSandboxGuardrailIntegrityValidator(unittest.TestCase):
                 REPO_ROOT / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md",
                 tmp_root / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md",
             )
+            shutil.copy2(
+                REPO_ROOT / "rules" / "gemini-behavior-guardrails.md",
+                tmp_root / "rules" / "gemini-behavior-guardrails.md",
+            )
 
             target_rel_paths = [
                 Path("skills/implement/SKILL.md"),
                 Path("skills/to-spec/SKILL.md"),
                 Path("rules/orchestration/trigger-a-spec-and-implementation.md"),
+                Path("rules/gemini-behavior-guardrails.md"),
             ]
 
             for rel_path in target_rel_paths:
@@ -3696,7 +3701,7 @@ class TestSandboxGuardrailIntegrityValidator(unittest.TestCase):
                 file_path.write_text(corrupted, encoding="utf-8")
 
                 scanned, errors = self.validator.validate_orchestration_invariants(tmp_root)
-                self.assertEqual(scanned, 3)
+                self.assertEqual(scanned, 4)
                 self.assertTrue(
                     any(e.file_path == file_path and "BypassSandbox: true" in e.message for e in errors),
                     f"Expected validation error on {rel_path} for missing BypassSandbox: true, got: {[e.message for e in errors]}",
@@ -3718,18 +3723,23 @@ class TestSandboxGuardrailIntegrityValidator(unittest.TestCase):
                 REPO_ROOT / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md",
                 tmp_root / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md",
             )
+            shutil.copy2(
+                REPO_ROOT / "rules" / "gemini-behavior-guardrails.md",
+                tmp_root / "rules" / "gemini-behavior-guardrails.md",
+            )
 
             target_rel_paths = [
                 Path("skills/implement/SKILL.md"),
                 Path("skills/to-spec/SKILL.md"),
                 Path("rules/orchestration/trigger-a-spec-and-implementation.md"),
+                Path("rules/gemini-behavior-guardrails.md"),
             ]
 
             for rel_path in target_rel_paths:
                 file_path = tmp_root / rel_path
                 orig_text = file_path.read_text(encoding="utf-8")
                 corrupted = re.sub(r"\[EDGE-SANDBOX-01\]", "", orig_text)
-                corrupted = re.sub(r"atomic\s+commands?", "arbitrary commands", corrupted, flags=re.IGNORECASE)
+                corrupted = re.sub(r"atomic\s+(?:unsandboxed\s+)?commands?", "arbitrary commands", corrupted, flags=re.IGNORECASE)
                 corrupted = re.sub(r"without\s+wrapping.*?(?:env|sudo|eval)", "", corrupted, flags=re.IGNORECASE)
                 file_path.write_text(corrupted, encoding="utf-8")
 
@@ -3767,6 +3777,191 @@ class TestSandboxGuardrailIntegrityValidator(unittest.TestCase):
             self.assertTrue(
                 any(expected_trigger.lower() in r.lower() for r in reasons),
                 f"Expected '{expected_trigger}' in reasons for '{cmd}', got: {reasons}",
+            )
+
+
+class TestModelAgnosticGuardrailsAndSandboxCalibration(unittest.TestCase):
+    """
+    Test suite for Ticket 07: Model-Agnostic Agent Behavior Guardrails, Session-Scoped Sandbox Fallback,
+    and Full Gate Alignment. Verifies scenarios [RULES-CAL-01] and [ERR-RULES-CAL-01].
+    """
+
+    def setUp(self) -> None:
+        self.validator = ManifestValidator()
+
+    def _copy_orchestration_fixtures(self, tmp_root: Path) -> None:
+        (tmp_root / "skills" / "implement").mkdir(parents=True, exist_ok=True)
+        (tmp_root / "skills" / "to-spec").mkdir(parents=True, exist_ok=True)
+        (tmp_root / "skills" / "code-review").mkdir(parents=True, exist_ok=True)
+        (tmp_root / "skills" / "security-audit").mkdir(parents=True, exist_ok=True)
+        (tmp_root / "rules" / "orchestration").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / "skills" / "implement" / "SKILL.md", tmp_root / "skills" / "implement" / "SKILL.md")
+        shutil.copy2(REPO_ROOT / "skills" / "to-spec" / "SKILL.md", tmp_root / "skills" / "to-spec" / "SKILL.md")
+        shutil.copy2(REPO_ROOT / "skills" / "code-review" / "SKILL.md", tmp_root / "skills" / "code-review" / "SKILL.md")
+        shutil.copy2(REPO_ROOT / "skills" / "security-audit" / "SKILL.md", tmp_root / "skills" / "security-audit" / "SKILL.md")
+        shutil.copy2(
+            REPO_ROOT / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md",
+            tmp_root / "rules" / "orchestration" / "trigger-a-spec-and-implementation.md",
+        )
+        shutil.copy2(
+            REPO_ROOT / "rules" / "gemini-behavior-guardrails.md",
+            tmp_root / "rules" / "gemini-behavior-guardrails.md",
+        )
+        shutil.copy2(REPO_ROOT / "rules" / "subagent-orchestration.md", tmp_root / "rules" / "subagent-orchestration.md")
+        shutil.copy2(REPO_ROOT / "rules" / "operational-invariants.md", tmp_root / "rules" / "operational-invariants.md")
+        shutil.copy2(REPO_ROOT / "rules" / "AGENTS.md", tmp_root / "rules" / "AGENTS.md")
+
+    def test_rules_cal_01_model_agnostic_guardrails_and_20kb_ceiling(self) -> None:
+        """
+        [RULES-CAL-01] rules/gemini-behavior-guardrails.md retains filename & Sections 1-10,
+        uses '# Agent Behavior Guardrails' with zero 'Gemini & Argon', specifies Session-Scoped
+        Sandbox Fallback + [EDGE-SANDBOX-01], and expanded rules/AGENTS.md <= 20,000 UTF-8 bytes.
+        """
+        guardrails_path = REPO_ROOT / "rules" / "gemini-behavior-guardrails.md"
+        self.assertTrue(guardrails_path.is_file())
+        content = guardrails_path.read_text(encoding="utf-8")
+
+        self.assertRegex(content, r"(?m)^#\s+Agent Behavior Guardrails\b")
+        self.assertNotRegex(content, r"(?i)gemini\s*&\s*argon")
+        for sec_num in range(1, 11):
+            self.assertRegex(content, rf"(?m)^##\s+{sec_num}\.\s+")
+
+        self.assertIn("Session-Scoped Sandbox Fallback", content)
+        self.assertIn("[EDGE-SANDBOX-01]", content)
+
+        rules_count, rule_errors = self.validator.validate_rules(REPO_ROOT / "rules")
+        self.assertGreater(rules_count, 0)
+        self.assertEqual(rule_errors, [], f"validate_rules failed: {rule_errors}")
+
+        expanded_bytes, size_errors = self.validator.validate_rule_size_limit(REPO_ROOT / "rules")
+        self.assertLessEqual(expanded_bytes, 20000, f"Expanded rules/AGENTS.md must be <= 20,000 bytes, got {expanded_bytes}")
+        self.assertEqual(size_errors, [], f"validate_rule_size_limit failed: {size_errors}")
+
+        scanned, orch_errors = self.validator.validate_orchestration_invariants(REPO_ROOT)
+        self.assertEqual(scanned, 4)
+        self.assertEqual(orch_errors, [], f"validate_orchestration_invariants failed: {orch_errors}")
+
+    def test_err_rules_cal_01a_rejects_legacy_branding_and_unconditional_sandbox_bypass(self) -> None:
+        """
+        [ERR-RULES-CAL-01] (a) ManifestValidator rejects 'Gemini & Argon' branding, missing
+        '# Agent Behavior Guardrails' title, or unconditional 'without attempting BypassSandbox: false first'
+        / 'pre-emptive BypassSandbox: true' regressions across guardrails, rules, and Main Flow skills.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            self._copy_orchestration_fixtures(tmp_root)
+            guardrails = tmp_root / "rules" / "gemini-behavior-guardrails.md"
+            orig = guardrails.read_text(encoding="utf-8")
+
+            # Case 1: Reintroduce legacy 'Gemini & Argon' branding and lose '# Agent Behavior Guardrails'
+            guardrails.write_text(
+                orig.replace("# Agent Behavior Guardrails", "# Gemini & Argon Model Behavior Guardrails"),
+                encoding="utf-8",
+            )
+            _, errs_brand = self.validator.validate_orchestration_invariants(tmp_root)
+            self.assertTrue(
+                any(e.category == "ORCHESTRATION_INVARIANT_VIOLATION" and "Gemini & Argon" in e.message for e in errs_brand),
+                f"Expected ORCHESTRATION_INVARIANT_VIOLATION for Gemini & Argon, got: {errs_brand}",
+            )
+            self.assertTrue(
+                any(e.category == "ORCHESTRATION_INVARIANT_VIOLATION" and "# Agent Behavior Guardrails" in e.message for e in errs_brand),
+                f"Expected ORCHESTRATION_INVARIANT_VIOLATION for missing title, got: {errs_brand}",
+            )
+
+            # Case 2: Reintroduce unconditional pre-emptive bypass ('pre-emptive BypassSandbox: true on all hosts')
+            guardrails.write_text(
+                orig + "\n- **Pre-Emptive BypassSandbox: true on all hosts** without attempting BypassSandbox: false first.\n",
+                encoding="utf-8",
+            )
+            _, errs_bypass = self.validator.validate_orchestration_invariants(tmp_root)
+            self.assertTrue(
+                any(e.category == "ORCHESTRATION_INVARIANT_VIOLATION" and "BypassSandbox: false" in e.message for e in errs_bypass),
+                f"Expected ORCHESTRATION_INVARIANT_VIOLATION for unconditional bypass, got: {errs_bypass}",
+            )
+
+            # Case 3: Reintroduce 'pre-emptive BypassSandbox: true' without 'without attempting BypassSandbox: false first'
+            guardrails.write_text(
+                orig + "\n- Always use pre-emptive BypassSandbox: true on all hosts.\n",
+                encoding="utf-8",
+            )
+            _, errs_preemptive = self.validator.validate_orchestration_invariants(tmp_root)
+            self.assertTrue(
+                any(e.category == "ORCHESTRATION_INVARIANT_VIOLATION" and "BypassSandbox: false" in e.message for e in errs_preemptive),
+                f"Expected ORCHESTRATION_INVARIANT_VIOLATION for pre-emptive BypassSandbox: true, got: {errs_preemptive}",
+            )
+            guardrails.write_text(orig, encoding="utf-8")
+
+            # Case 4: Sibling rules/skills regressions (code-review, security-audit, subagent-orchestration, operational-invariants)
+            for rel_path in (
+                Path("skills/code-review/SKILL.md"),
+                Path("skills/security-audit/SKILL.md"),
+                Path("rules/subagent-orchestration.md"),
+            ):
+                p = tmp_root / rel_path
+                p_orig = p.read_text(encoding="utf-8")
+                p.write_text(
+                    p_orig.replace("readonly /etc/*: globs not supported", "sandbox failure"),
+                    encoding="utf-8",
+                )
+                _, errs_sib = self.validator.validate_orchestration_invariants(tmp_root)
+                self.assertTrue(
+                    any(e.file_path == p and e.category == "ORCHESTRATION_INVARIANT_VIOLATION" for e in errs_sib),
+                    f"Expected ORCHESTRATION_INVARIANT_VIOLATION on {rel_path} when glob trigger removed, got: {errs_sib}",
+                )
+                p.write_text(p_orig, encoding="utf-8")
+
+            op_inv = tmp_root / "rules" / "operational-invariants.md"
+            op_orig = op_inv.read_text(encoding="utf-8")
+            op_inv.write_text(op_orig + "\n- Legacy Gemini & Argon note.\n", encoding="utf-8")
+            _, errs_op = self.validator.validate_orchestration_invariants(tmp_root)
+            self.assertTrue(
+                any(e.file_path == op_inv and "Gemini & Argon" in e.message for e in errs_op),
+                f"Expected ORCHESTRATION_INVARIANT_VIOLATION on operational-invariants.md, got: {errs_op}",
+            )
+
+    def test_err_rules_cal_01b_rejects_multiline_code_review_result_regression(self) -> None:
+        """
+        [ERR-RULES-CAL-01] (b) ManifestValidator.validate_session_anchor_state_invariants rejects
+        multi-line CODE_REVIEW_RESULT chat handoff template or 'strictly prohibits emitting a bare 1-line command'.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / "templates").mkdir(parents=True, exist_ok=True)
+            (tmp_root / "skills" / "to-tickets").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO_ROOT / "templates" / "session-anchor.json", tmp_root / "templates" / "session-anchor.json")
+            orig_skill = (REPO_ROOT / "skills" / "to-tickets" / "SKILL.md").read_text(encoding="utf-8")
+            skill_path = tmp_root / "skills" / "to-tickets" / "SKILL.md"
+
+            skill_path.write_text(orig_skill + "\nCODE_REVIEW_RESULT:\n- verdict: PASS\n", encoding="utf-8")
+            _, errs_dump = self.validator.validate_session_anchor_state_invariants(tmp_root)
+            self.assertTrue(
+                any(e.category == "SESSION_ANCHOR_STATE_VIOLATION" and "CODE_REVIEW_RESULT" in e.message for e in errs_dump),
+                f"Expected SESSION_ANCHOR_STATE_VIOLATION for CODE_REVIEW_RESULT, got: {errs_dump}",
+            )
+
+            skill_path.write_text(orig_skill + "\nstrictly prohibits emitting a bare 1-line command.\n", encoding="utf-8")
+            _, errs_prohibit = self.validator.validate_session_anchor_state_invariants(tmp_root)
+            self.assertTrue(
+                any(e.category == "SESSION_ANCHOR_STATE_VIOLATION" and "1-line" in e.message for e in errs_prohibit),
+                f"Expected SESSION_ANCHOR_STATE_VIOLATION for bare 1-line prohibition, got: {errs_prohibit}",
+            )
+
+    def test_err_rules_cal_01c_rejects_rule_size_above_20000_bytes(self) -> None:
+        """
+        [ERR-RULES-CAL-01] (c) ManifestValidator.validate_rule_size_limit emits RULE_SIZE_LIMIT_EXCEEDED
+        when expanded rules/AGENTS.md exceeds 20,000 UTF-8 bytes.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_rules = Path(tmpdir) / "rules"
+            shutil.copytree(REPO_ROOT / "rules", tmp_rules)
+            guardrails = tmp_rules / "gemini-behavior-guardrails.md"
+            guardrails.write_text(guardrails.read_text(encoding="utf-8") + ("\n" + "x" * 2500), encoding="utf-8")
+
+            expanded_bytes, errs = self.validator.validate_rule_size_limit(tmp_rules)
+            self.assertGreater(expanded_bytes, 20000)
+            self.assertTrue(
+                any(e.category == "RULE_SIZE_LIMIT_EXCEEDED" for e in errs),
+                f"Expected RULE_SIZE_LIMIT_EXCEEDED, got: {errs}",
             )
 
 
