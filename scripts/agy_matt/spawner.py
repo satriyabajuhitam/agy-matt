@@ -42,6 +42,7 @@ __all__ = [
     "ActivityProbeResult",
     "WaveLoopOutcome",
     "format_progress_heartbeat",
+    "is_worker_quiescent",
     "probe_worker_activity",
     "resolve_transcript_path",
     "run_multi_wave_loop",
@@ -74,6 +75,14 @@ _SOURCE_PRIORITY: dict[str, int] = {
     "git": 1,
     "started_at": 0,
 }
+_MID_PIPELINE_STAGES: frozenset[str] = frozenset(
+    {
+        "STAGE_1_PREFLIGHT",
+        "STAGE_2_BUILDER",
+        "STAGE_3_ADAPTIVE_REVIEW",
+        "STAGE_4_DOUBLE_VERIFY",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,34 +217,152 @@ def _safe_file_mtime(path: Path) -> float | None:
     return None
 
 
+def _load_owned_execution_state(
+    exec_state_path: Path,
+    tid: str | None = None,
+) -> tuple[dict[object, object] | None, bool]:
+    """
+    Load `execution-state.json` if valid and owned by `tid` (or omitting ticket fields).
+    Returns `(payload, belongs_to_other_ticket)`.
+    """
+    try:
+        if not exec_state_path.is_file():
+            return None, False
+        raw_obj: object = json.loads(exec_state_path.read_text(encoding="utf-8"))
+    except (PermissionError, OSError, UnicodeDecodeError, ValueError, json.JSONDecodeError):
+        return None, False
+
+    if not isinstance(raw_obj, dict):
+        return None, False
+
+    if tid is not None:
+        raw_ticket: object = raw_obj.get("ticket")
+        if raw_ticket is None or (isinstance(raw_ticket, str) and not raw_ticket.strip()):
+            raw_ticket = raw_obj.get("ticketId")
+        if isinstance(raw_ticket, int) and not isinstance(raw_ticket, bool):
+            raw_ticket = str(raw_ticket)
+        if isinstance(raw_ticket, str) and raw_ticket.strip():
+            if _normalize_ticket_id(raw_ticket) != tid:
+                return None, True
+
+    return raw_obj, False
+
+
 def _read_execution_stage(
     exec_state_path: Path,
     tid: str | None = None,
 ) -> tuple[str, bool]:
     """Read active stage from execution-state.json, flagging mismatched ticket ownership."""
-    try:
-        if not exec_state_path.is_file():
-            return "unknown", False
-        raw_obj: object = json.loads(exec_state_path.read_text(encoding="utf-8"))
-        if not isinstance(raw_obj, dict):
-            return "unknown", False
-        if tid is not None:
-            raw_ticket: object = raw_obj.get("ticket")
-            if raw_ticket is None or (isinstance(raw_ticket, str) and not raw_ticket.strip()):
-                raw_ticket = raw_obj.get("ticketId")
-            if isinstance(raw_ticket, int) and not isinstance(raw_ticket, bool):
-                raw_ticket = str(raw_ticket)
-            if isinstance(raw_ticket, str) and raw_ticket.strip():
-                if _normalize_ticket_id(raw_ticket) != tid:
-                    return "unknown", True
-        raw_stage: object = raw_obj.get("activeStage")
-        if not isinstance(raw_stage, str) or not raw_stage.strip():
-            raw_stage = raw_obj.get("stage")
-        if isinstance(raw_stage, str) and raw_stage.strip():
-            return raw_stage.strip(), False
-    except (PermissionError, OSError, ValueError, json.JSONDecodeError):
-        return "unknown", False
+    raw_obj, belongs_to_other = _load_owned_execution_state(exec_state_path, tid=tid)
+    if raw_obj is None:
+        return "unknown", belongs_to_other
+    raw_stage: object = raw_obj.get("activeStage")
+    if not isinstance(raw_stage, str) or not raw_stage.strip():
+        raw_stage = raw_obj.get("stage")
+    if isinstance(raw_stage, str) and raw_stage.strip():
+        return raw_stage.strip(), False
     return "unknown", False
+
+
+def _inspect_transcript_quiescence(transcript_path: Path | None) -> bool | None:
+    """
+    Inspect the last non-empty JSON record of `transcript.jsonl`.
+    Returns True on final MODEL/PLANNER_RESPONSE/DONE with no tool_calls,
+    False on any other readable JSON object record, or None when absent/corrupt/unreadable.
+    """
+    if transcript_path is None:
+        return None
+    try:
+        if not transcript_path.is_file():
+            return None
+        lines = transcript_path.read_text(encoding="utf-8").splitlines()
+    except (PermissionError, OSError, UnicodeDecodeError):
+        return None
+
+    last_line = ""
+    for line in reversed(lines):
+        stripped = line.strip()
+        if stripped:
+            last_line = stripped
+            break
+    if not last_line:
+        return None
+
+    try:
+        record: object = json.loads(last_line)
+    except (ValueError, json.JSONDecodeError):
+        return None
+
+    if not isinstance(record, dict):
+        return None
+
+    source = record.get("source")
+    rec_type = record.get("type")
+    status = record.get("status")
+    tool_calls: object = record.get("tool_calls")
+
+    has_tool_calls = False
+    if tool_calls is not None:
+        if isinstance(tool_calls, (list, tuple, dict, set, str)):
+            has_tool_calls = len(tool_calls) > 0
+        else:
+            has_tool_calls = bool(tool_calls)
+
+    if (
+        source == "MODEL"
+        and rec_type == "PLANNER_RESPONSE"
+        and status == "DONE"
+        and not has_tool_calls
+    ):
+        return True
+    return False
+
+
+def _is_execution_state_mid_pipeline(exec_state_path: Path, tid: str) -> bool:
+    """
+    Return True when `execution-state.json` exists, is valid JSON, belongs to `tid`
+    (matching "ticket" / "ticketId", or omitting ticket fields), and indicates the
+    pipeline has not yet completed stage 5.
+    """
+    raw_obj, _ = _load_owned_execution_state(exec_state_path, tid=tid)
+    if raw_obj is None:
+        return False
+
+    raw_stage5: object = raw_obj.get("5_commit_and_resolve")
+    if raw_stage5 is None:
+        stages_obj: object = raw_obj.get("stages")
+        if isinstance(stages_obj, dict):
+            raw_stage5 = stages_obj.get("5_commit_and_resolve")
+    stage5_norm = raw_stage5.strip().upper() if isinstance(raw_stage5, str) else ""
+    if stage5_norm == "COMPLETED":
+        return False
+
+    raw_active: object = raw_obj.get("activeStage")
+    active_stage = raw_active.strip() if isinstance(raw_active, str) else ""
+
+    return active_stage in _MID_PIPELINE_STAGES or stage5_norm == "IN_PROGRESS"
+
+
+def is_worker_quiescent(
+    feature_dir: Path | str,
+    ticket_id: str,
+    conversation_id: str | None = None,
+    *,
+    app_data_dir: Path | str | None = None,
+) -> bool:
+    """
+    Return True when a spawned worker tab has genuinely stopped its active turn,
+    or degrade cleanly to True when neither transcript.jsonl nor an owned mid-stage
+    execution-state.json exists.
+    """
+    base_dir = _resolve_feature_base(feature_dir)
+    tid = _normalize_ticket_id(ticket_id)
+    transcript_path = resolve_transcript_path(conversation_id, app_data_dir=app_data_dir)
+    transcript_state = _inspect_transcript_quiescence(transcript_path)
+    if transcript_state is not None:
+        return transcript_state
+
+    return not _is_execution_state_mid_pipeline(base_dir / "execution-state.json", tid)
 
 
 def _find_ticket_mtime(base_dir: Path, tid: str) -> float | None:
@@ -330,6 +457,8 @@ def _collect_git_activity_mtimes(
                     rel_part = line[3:].strip()
                     if " -> " in rel_part:
                         rel_part = rel_part.split(" -> ", 1)[1].strip()
+                    if rel_part == ".scratch" or rel_part.startswith(".scratch/"):
+                        continue
                     target = ws_root / rel_part
                     mtime = _safe_file_mtime(target)
                     if mtime is not None and mtime <= now + 1.0:
@@ -812,6 +941,7 @@ def run_multi_wave_loop(
     waves_completed = 0
     active_started_at: dict[str, float] = {}
     last_heartbeat_at: dict[str, float] = {}
+    pending_quiescence: set[str] = set(spawned_convs.keys())
     if spawned_convs:
         for tid in spawned_convs:
             active_started_at[tid] = loop_started_at
@@ -869,19 +999,37 @@ def run_multi_wave_loop(
         )
         resolved_set = set(resolved_ids)
 
-        for tracked_tid in list(active_started_at.keys()):
-            if tracked_tid in resolved_set or not _is_in_progress(state.tickets[tracked_tid].status):
-                active_started_at.pop(tracked_tid, None)
-                last_heartbeat_at.pop(tracked_tid, None)
-
         in_progress_tids = [
             tid for tid in all_ids if _is_in_progress(state.tickets[tid].status)
         ]
+        in_progress_set = set(in_progress_tids)
 
-        if waves_dispatched > waves_completed and not in_progress_tids:
+        for pq_tid in list(pending_quiescence):
+            if pq_tid not in state.tickets:
+                pending_quiescence.discard(pq_tid)
+                continue
+            if pq_tid in in_progress_set:
+                continue
+            if is_worker_quiescent(
+                base_dir,
+                pq_tid,
+                spawned_convs.get(pq_tid),
+                app_data_dir=app_data_dir,
+            ):
+                pending_quiescence.discard(pq_tid)
+
+        active_wait_tids = sorted(in_progress_set | pending_quiescence, key=_ticket_sort_key)
+        active_wait_set = set(active_wait_tids)
+
+        for tracked_tid in list(active_started_at.keys()):
+            if tracked_tid not in active_wait_set:
+                active_started_at.pop(tracked_tid, None)
+                last_heartbeat_at.pop(tracked_tid, None)
+
+        if waves_dispatched > waves_completed and not active_wait_tids:
             waves_completed = waves_dispatched
 
-        if len(resolved_ids) == len(all_ids):
+        if len(resolved_ids) == len(all_ids) and not pending_quiescence:
             msg = (
                 f"DAG_COMPLETE: All {len(resolved_ids)} ticket(s) resolved "
                 f"({', '.join(resolved_ids)})."
@@ -896,7 +1044,7 @@ def run_multi_wave_loop(
                 diagnostic=msg,
             )
 
-        if single_wave and waves_dispatched >= 1 and not in_progress_tids:
+        if single_wave and waves_dispatched >= 1 and not active_wait_tids:
             msg = (
                 f"SINGLE_WAVE_COMPLETE: Wave 1 completed; resolved ticket(s): "
                 f"{', '.join(resolved_ids) if resolved_ids else 'none'}."
@@ -926,7 +1074,7 @@ def run_multi_wave_loop(
             )
 
         now_ts = float(clock())
-        for tid in in_progress_tids:
+        for tid in active_wait_tids:
             if tid not in active_started_at:
                 active_started_at[tid] = now_ts
                 last_heartbeat_at[tid] = now_ts
@@ -949,14 +1097,18 @@ def run_multi_wave_loop(
             tid for tid in raw_frontier if not _is_non_spawnable(state.tickets[tid].status)
         ]
 
-        allow_spawning = not (single_wave and waves_dispatched >= 1)
-        available_slots = effective_concurrency - len(in_progress_tids)
+        has_resolved_pending_quiescence = bool(pending_quiescence & resolved_set)
+        allow_spawning = (
+            not (single_wave and waves_dispatched >= 1)
+            and not has_resolved_pending_quiescence
+        )
+        available_slots = effective_concurrency - len(active_wait_tids)
         to_spawn = (
             _select_wave_candidates(
                 base_dir,
                 state,
                 ws_root,
-                in_progress_tids,
+                active_wait_tids,
                 frontier_candidates,
                 available_slots,
                 out,
@@ -987,10 +1139,11 @@ def run_multi_wave_loop(
             for tid in succeeded_tids:
                 active_started_at[tid] = spawn_ts
                 last_heartbeat_at[tid] = spawn_ts
+                pending_quiescence.add(tid)
             waves_dispatched += 1
             continue
 
-        if not in_progress_tids:
+        if not active_wait_tids:
             unresolved = [tid for tid in all_ids if tid not in resolved_set]
             msg = (
                 f"🛑 [ERR-WAVE-DEADLOCK] Unresolvable DAG deadlock: active frontier and "
@@ -1026,7 +1179,7 @@ def run_multi_wave_loop(
         stall_msg = _monitor_active_tickets(
             base_dir,
             ws_root,
-            in_progress_tids,
+            active_wait_tids,
             spawned_convs,
             active_started_at,
             last_heartbeat_at,
