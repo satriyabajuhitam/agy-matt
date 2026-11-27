@@ -55,9 +55,9 @@ flowchart TD
 
         subgraph SkillsSuite["Skills Ecosystem (skills/ — 25 Skills)"]
             S_GETTING["Getting Started (2)<br/>setup-matt-pocock-skills, ask-matt"]
-            S_MAIN["Main Flow (6)<br/>grill-with-docs, to-spec, to-tickets, implement, code-review, retro"]
+            S_MAIN["Main Flow (5)<br/>grill-with-docs, to-spec, to-tickets, implement, code-review"]
             S_SHAPING["Shaping (3)<br/>wayfinder, prototype, research"]
-            S_ENG["Engineering (8)<br/>improve-codebase-architecture, diagnosing-bugs, triage, wizard, implement-spawn, codemod, scenario, security-audit"]
+            S_ENG["Engineering (9)<br/>improve-codebase-architecture, diagnosing-bugs, triage, wizard, implement-spawn, codemod, scenario, security-audit, retro"]
             S_REF["Reference Skills (5)<br/>pr, codebase-design, domain-modeling, grilling, tdd"]
             S_PROD["Productivity Skills (1)<br/>writing-for-agents"]
         end

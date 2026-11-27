@@ -26,20 +26,19 @@ This repository houses the official **Antigravity Plugin (`plugin.json`)** porti
 - [`skills/setup-matt-pocock-skills/`](./skills/setup-matt-pocock-skills/): Repo scaffolding for issue trackers and domain docs.
 - [`skills/ask-matt/`](./skills/ask-matt/): Master flow router and phase boundaries guide.
 
-### Main Flow (6)
+### Main Flow (5)
 - [`skills/grill-with-docs/`](./skills/grill-with-docs/): Stateful interview orchestrator.
 - [`skills/to-spec/`](./skills/to-spec/): Technical specification synthesizer with seam verification and user stories.
 - [`skills/to-tickets/`](./skills/to-tickets/): Tracer-bullet DAG deconstructor with blocking edges and Mermaid visualization.
 - [`skills/implement/`](./skills/implement/): Single-ticket execution engine with TDD, continuous typechecking, and code review.
 - [`skills/code-review/`](./skills/code-review/): Two-axis review engine (Standards + Spec) powered by parallel isolated subagents (`agents/code-reviewer.md`).
-- [`skills/retro/`](./skills/retro/): Agent environment auditor with automated check and Antigravity hook synthesis (`hooks.json`).
 
 ### Shaping (3)
 - [`skills/wayfinder/`](./skills/wayfinder/): Decision-mapping engine for massive greenfield / foggy efforts with Mermaid fog DAG artifacts and research subagents.
 - [`skills/prototype/`](./skills/prototype/): Throwaway spike engine settling design questions via Logic Prototypes (shareable HTML demos) or UI Prototypes (3 structural variants with floating switcher).
 - [`skills/research/`](./skills/research/): Delegated background fact-finding engine tracing primary sources into cited Markdown notes with bounded subagents.
 
-### Engineering (8)
+### Engineering (9)
 - [`skills/improve-codebase-architecture/`](./skills/improve-codebase-architecture/): Architectural survey engine proposing deepening opportunities (turning shallow modules into deep modules) via visual Before/After HTML reports.
 - [`skills/diagnosing-bugs/`](./skills/diagnosing-bugs/): Tight feedback loop for hard bugs, flakiness, and regressions with red-capable pass/fail commands and tagged probe instrumentation.
 - [`skills/triage/`](./skills/triage/): Inbound issue and external PR triage engine with 5-state machine, claim verification, redundancy check, .out-of-scope/ knowledge base, and agent briefs.
@@ -48,6 +47,7 @@ This repository houses the official **Antigravity Plugin (`plugin.json`)** porti
 - [`skills/codemod/`](./skills/codemod/): Targeted TypeScript Abstract Syntax Tree (AST) transformer (<2s execution) protected by a deterministic 3-step auto-rollback gate.
 - [`skills/scenario/`](./skills/scenario/): Dual-mode, type-safe fixture and state generator synthesizing TypeScript factory functions from ORM domain models (in-memory mocks and relational DB seeders).
 - [`skills/security-audit/`](./skills/security-audit/): Semantic defense-in-depth security auditor evaluating diffs and attack surfaces against 5 full-stack threat vectors (IDOR/tenancy, unauthenticated server actions, boundary input validation, mass assignment, client secret leaks).
+- [`skills/retro/`](./skills/retro/): On-demand agent environment auditor investigating session friction across 7 categories with deterministic workspace hook synthesis (`.agents/hooks.json`).
 
 ### Reference Skills (5)
 - [`skills/pr/`](./skills/pr/): Evidence-driven pull request generator with visual architecture summaries (pseudocode, trees, diffs), empirical before/after evidence, and merge danger assessments.
