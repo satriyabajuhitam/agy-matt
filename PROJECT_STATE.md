@@ -1228,7 +1228,30 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - [x] **Phase 5: Two-Axis Code Review (`/code-review --fix`)**: PASS — Remediated in `ce06a0f` (`.scratch/orchestration-and-gemini4-calibration/code-review.md`).
 - [x] **Phase 6: Semantic Security Audit (`/security-audit --fix`)**: PASS — 0 Critical, 0 High findings; 1 Medium & 3 Low advisory notes (`.scratch/orchestration-and-gemini4-calibration/security-audit.md`).
 - [x] **Phase 7: Pull Request & Spec Reconciliation (`/pr`)**: Merged into `main` ([#61](https://github.com/satriyabajuhitam/agy-matt/pull/61), `32373d4`, living spec reconciled into `docs/specs/agy-matt/spec.md`).
-- [ ] **Phase 8: Retrospective (`/retro`)**: Ready (`⏳ ready-for-retro`).
+- [x] **Phase 8: Retrospective (`/retro`)**: Superseded by ADR 0057 (Main Flow now terminates cleanly at Phase 7 `/pr`; `/retro` reclassified as an on-demand Engineering Operation).
+
+---
+
+## Track 64: `/retro` Consumer Plugin Boundary Guard & Three-Stage Main Flow Lifecycle (`retro-boundary-and-three-stage-flow`) (Completed 🎉)
+
+- **Living Spec**: [`docs/specs/agy-matt/spec.md`](./docs/specs/agy-matt/spec.md) · Delta Spec: [`.scratch/retro-boundary-and-three-stage-flow/spec.md`](./.scratch/retro-boundary-and-three-stage-flow/spec.md)
+- **ADR**: [`ADR 0057`](./docs/adr/0057-retro-consumer-boundary-guard-and-three-stage-main-flow.md)
+- **Task Graph**: [`.scratch/retro-boundary-and-three-stage-flow/task-graph.md`](./.scratch/retro-boundary-and-three-stage-flow/task-graph.md) (6/6 Tickets Resolved, PR #62 Merged at `99e7a48`, `Stage III — Completed & Shipped`)
+- **Feature Branch**: `feat/retro-boundary-and-three-stage-flow` (Merged & Cleaned Up)
+- **Pull Request**: [#62](https://github.com/satriyabajuhitam/agy-matt/pull/62) (Merged into `main` at `99e7a48`)
+
+### Implementation Progress (6 / 6 Tickets Resolved — 100% Complete 🎉)
+- [x] [**`01-state-phase-renderer-cli-three-stage.md`**](./.scratch/retro-boundary-and-three-stage-flow/issues/01-state-phase-renderer-cli-three-stage.md) *(Resolved in `a8a282c`)*: Narrowed `PHASE_KEYS` (`"1"`..`"7"`) under `schemaVersion: 2`, silent tolerant stripping of legacy Phase `"8"`/`"retro"` in `load_state()`/`migrate_legacy_session()`, strict CLI/phase rejection of `"retro"` as an on-demand Engineering Operation, and 3-stage `task-graph.md` rendering terminating at `Stage III — Completed & Shipped`.
+- [x] [**`02-retro-consumer-boundary-guard-and-templates.md`**](./.scratch/retro-boundary-and-three-stage-flow/issues/02-retro-consumer-boundary-guard-and-templates.md) *(Resolved in `36aa7ee`)*: Added deterministic Authoring vs. Consumer Mode Detection, universal Consumer Plugin Boundary Guard prohibiting `.agents/plugins/agy-matt/**` and `~/.gemini/config/plugins/agy-matt/**` mutations, Two-Bucket chat proposals (`Project Environment Fixes` vs read-only `Upstream agy-matt Friction`) with opt-in `.scratch/retro-upstream-agy-matt.md`, and `.agents/hooks.json`-native `hook-proposal-template.json`.
+- [x] [**`03-ecosystem-repositioning-docs-and-rules.md`**](./.scratch/retro-boundary-and-three-stage-flow/issues/03-ecosystem-repositioning-docs-and-rules.md) *(Resolved in `eba25cf`)*: Reclassified `/retro` from `main-flow` to `engineering` (5 Main Flow skills, 9 Engineering skills; 25 total) and removed Stage IV / Phase 8 references across `skills/`, `rules/`, `AGENTS.md`, `PROJECT_STATE.md`, and `ARCHITECTURE.md`.
+- [x] [**`04-three-stage-template-integrity-gate-and-evals.md`**](./.scratch/retro-boundary-and-three-stage-flow/issues/04-three-stage-template-integrity-gate-and-evals.md) *(Resolved in `eb2cc4e`)*: Excised Stage IV / Phase 8 from `task-graph-template.md` and `DEFAULT_TASK_GRAPH_TEMPLATE`, added `ManifestValidator.validate_retro_boundary_and_three_stage_invariants()`, and hardened `evals/cases/retro.json` (`87/87` Rank-1, `30/30` negative pairs, `0` collisions).
+- [x] [**`05-implement-step4-same-turn-notification-and-stop-gate.md`**](./.scratch/retro-boundary-and-three-stage-flow/issues/05-implement-step4-same-turn-notification-and-stop-gate.md) *(Resolved in `509d837`)*: Enforced same-turn tool-call pairing on `/implement` Step 4 Milestone 3 & Step 3 Milestone 2 notifications and bound `"ticketId"` in `execution-state.json` initialization.
+- [x] [**`06-wait-for-worker-quiescence-before-next-wave.md`**](./.scratch/retro-boundary-and-three-stage-flow/issues/06-wait-for-worker-quiescence-before-next-wave.md) *(Resolved in `e8d383e`)*: Added `is_worker_quiescent()` gating in `scripts/agy_matt/spawner.py` and `scripts/internal/implement_spawn.py` so multi-wave and single-ticket watchers wait until active worker turns finish and stop before advancing waves or waking the Command Center.
+
+### Delivery & Verification Pipeline
+- [x] **Phase 5: Two-Axis Code Review (`/code-review --fix`)**: PASS — Remediated in `95173ed` (`.scratch/retro-boundary-and-three-stage-flow/code-review.md`).
+- [x] **Phase 6: Semantic Security Audit (`/security-audit --fix`)**: PASSED — 0 Critical, 0 High, 0 Medium; 3 Low advisory notes (`.scratch/retro-boundary-and-three-stage-flow/security-audit.md`).
+- [x] **Phase 7: Pull Request & Spec Reconciliation (`/pr`)**: Merged into `main` ([#62](https://github.com/satriyabajuhitam/agy-matt/pull/62), `99e7a48`, living spec reconciled into `docs/specs/agy-matt/spec.md`).
 
 
 
