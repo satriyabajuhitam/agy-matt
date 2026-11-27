@@ -42,6 +42,7 @@ from .state import (
     StateValidationError,
     TicketState,
     claim_ticket,
+    is_legacy_retro_phase,
     load_state,
     normalize_commit_sha,
     resolve_confined_path,
@@ -649,13 +650,13 @@ def _phase_completed(state: FeatureState, key: str) -> bool:
 
 
 def _cmd_validate_phase_prerequisites(args: argparse.Namespace, raw_phase: str) -> int:
-    clean = raw_phase.strip().lstrip("/").strip().lower().replace("_", "-") or "security-audit"
-    if clean in ("retro", "retrospective") or re.fullmatch(r"(?:phase[-\s]*)?8", clean):
+    if is_legacy_retro_phase(raw_phase):
         sys.stderr.write(
             "Error: /retro is an on-demand Engineering Operation outside task-graph.md. "
             "Permitted phases: 'code-review', 'security-audit', 'pr'.\n"
         )
         return 2
+    clean = raw_phase.strip().lstrip("/").strip().lower().replace("_", "-") or "security-audit"
 
     workspace_root, feature_dir = _resolve_feature_context(
         root=args.root,

@@ -8434,6 +8434,64 @@ class TestTicket03SpawnOrchestrationIntegration(unittest.TestCase):
         self.assertIn("[STALL_DETECTED]", msg_c)
         self.assertIn("01", msg_c)
 
+    def test_watch_for_signals_all_done_checks_norm_spawned_convs_keys(self) -> None:
+        """[TYPE-01] [QUIESCE-02] watch_for_signals handles norm_spawned_convs.keys() cleanly on all_done path."""
+        import io
+        from scripts.agy_matt.spawner import resolve_transcript_path
+        from scripts.internal.implement_spawn import watch_for_signals
+
+        root_d = self.temp_dir / "quiesce_all_done"
+        root_d.mkdir()
+        self._init_git(root_d, branch="main")
+        fdir_d = self._seed_feature(
+            root_d,
+            "quiesce-all-done-feat",
+            [("01", "Task 01", "resolved", "None", "src/q1.py")],
+        )
+        app_data_d = self.temp_dir / "app_data_d"
+        t_path_d = resolve_transcript_path("conv-all-done-01", app_data_dir=app_data_d)
+        assert t_path_d is not None
+        t_path_d.parent.mkdir(parents=True, exist_ok=True)
+        # First poll: transcript shows active in-flight work; second poll: quiescent final model response
+        t_path_d.write_text(
+            json.dumps({"source": "SYSTEM", "type": "GENERIC", "status": "DONE"}) + "\n",
+            encoding="utf-8",
+        )
+        poll_count = 0
+
+        def fake_sleep(_secs: float) -> None:
+            nonlocal poll_count
+            poll_count += 1
+            if poll_count >= 1:
+                with t_path_d.open("a", encoding="utf-8") as fh:
+                    fh.write(
+                        json.dumps(
+                            {
+                                "source": "MODEL",
+                                "type": "PLANNER_RESPONSE",
+                                "status": "DONE",
+                                "tool_calls": [],
+                            }
+                        )
+                        + "\n"
+                    )
+
+        with patch("time.sleep", side_effect=fake_sleep):
+            code_d, msg_d = watch_for_signals(
+                root_dir=root_d,
+                feature_dir=fdir_d,
+                timeout=30.0,
+                poll_interval=0.01,
+                stall_timeout=600.0,
+                stream=io.StringIO(),
+                multi_wave=False,
+                initial_spawned_conversations={"1": "conv-all-done-01"},
+                app_data_dir=app_data_d,
+            )
+        self.assertEqual(code_d, 0)
+        self.assertIn("DAG_COMPLETED", msg_d)
+        self.assertGreaterEqual(poll_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -22,6 +22,15 @@ from .dag import strip_fenced_code_blocks
 SCHEMA_VERSION: int = 2
 PHASE_KEYS: tuple[str, ...] = ("1", "2", "3", "4", "5", "6", "7")
 _LEGACY_IGNORED_PHASE_KEYS: frozenset[str] = frozenset({"8", "retro", "retrospective"})
+_LEGACY_PHASE_8_RE = re.compile(r"(?:phase[-\s]*)?8")
+
+
+def is_legacy_retro_phase(raw: str) -> bool:
+    """Return True if raw identifies legacy Phase 8 / retro / retrospective."""
+    if not isinstance(raw, str):
+        return False
+    clean = raw.strip().lstrip("/").strip().lower().replace("_", "-")
+    return clean in _LEGACY_IGNORED_PHASE_KEYS or bool(_LEGACY_PHASE_8_RE.fullmatch(clean))
 
 _HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 _FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -760,16 +769,15 @@ def _read_spec_title(spec_path: Path, fallback: str) -> str:
 
 
 def _normalize_legacy_active_phase(active_phase: str) -> str:
-    clean = active_phase.strip().lstrip("/").strip().lower()
-    if clean in _LEGACY_IGNORED_PHASE_KEYS or re.fullmatch(r"(?:phase[-_\s]*)?8", clean):
+    if is_legacy_retro_phase(active_phase):
         return "pr"
     return active_phase
 
 
 def _map_phase_override_key(raw_key: str, source: Path) -> str | None:
-    clean = raw_key.strip().lstrip("/").strip().lower()
-    if clean in _LEGACY_IGNORED_PHASE_KEYS or re.fullmatch(r"(?:phase[-_\s]*)?8", clean):
+    if is_legacy_retro_phase(raw_key):
         return None
+    clean = raw_key.strip().lstrip("/").strip().lower()
     if clean in _PHASE_NAME_TO_KEY:
         return _PHASE_NAME_TO_KEY[clean]
     m_num = re.fullmatch(r"(?:phase[-_\s]*)?([1-7])", clean)
@@ -842,7 +850,7 @@ def _build_migrated_phases(
             if not audit_bypassed:
                 phases["6"].status = "✅ completed"
             phases["7"].status = "🟡 in-progress"
-        elif active_lower in ("retro", "retrospective") or re.fullmatch(r"(?:phase[-_\s]*)?8", active_lower):
+        elif is_legacy_retro_phase(active_phase):
             phases["5"].status = "✅ completed"
             if not audit_bypassed:
                 phases["6"].status = "✅ completed"
@@ -1329,7 +1337,8 @@ def resolve_feature_dir(
     )
 
 
-def _normalize_ticket_id(ticket_id: str) -> str:
+def normalize_ticket_id(ticket_id: str) -> str:
+    """Canonicalize a ticket identifier (e.g., '#1' -> '01', '02-worker' -> '02')."""
     if not isinstance(ticket_id, str) or not ticket_id.strip():
         raise StateValidationError("Ticket ID must be a non-empty string")
     cleaned = ticket_id.strip().lstrip("#")
@@ -1345,6 +1354,10 @@ def _normalize_ticket_id(ticket_id: str) -> str:
     if re.fullmatch(r"[A-Za-z0-9_-]+", cleaned):
         return cleaned
     raise StateValidationError(f"Invalid ticket ID {ticket_id!r}")
+
+
+def _normalize_ticket_id(ticket_id: str) -> str:
+    return normalize_ticket_id(ticket_id)
 
 
 def _sha_matches(existing: str | None, candidate: str) -> bool:

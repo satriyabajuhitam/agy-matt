@@ -27,6 +27,7 @@ from .state import (
     _sha_matches,
     _update_ticket_frontmatter,
     _utc_now_iso,
+    is_legacy_retro_phase,
     load_state,
     normalize_commit_sha,
     resolve_confined_path,
@@ -142,12 +143,12 @@ def _resolve_base_feature_dir(feature_dir: Path | str) -> Path:
 def _normalize_eval_phase(phase: str) -> tuple[str, str]:
     if not isinstance(phase, str) or not phase.strip():
         raise StateValidationError("Evaluation phase must be a non-empty string")
-    cleaned = phase.strip().lstrip("/").strip().lower()
-    if cleaned in ("retro", "retrospective") or re.fullmatch(r"(?:phase[-_\s]*)?8", cleaned):
+    if is_legacy_retro_phase(phase):
         raise StateValidationError(
             "/retro is an on-demand Engineering Operation outside task-graph.md. "
             "Permitted phases: 'code-review', 'security-audit', 'pr'."
         )
+    cleaned = phase.strip().lstrip("/").strip().lower()
     mapped = _EVAL_PHASE_ALIASES.get(cleaned)
     if mapped is None:
         raise StateValidationError(

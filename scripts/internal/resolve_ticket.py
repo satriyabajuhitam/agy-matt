@@ -2866,9 +2866,10 @@ def validate_task_graph_schema(
 ) -> tuple[bool, list[str]]:
     """
     [ERR-DASH-01] [MOD-COCKPIT-01] Validates task-graph.md schema integrity:
-    1. Modular Four-Stage Cockpit:
+    1. Modular Three-Stage Cockpit:
        - Requires Top-level Mission block ('> **Mission**: <Feature description>')
-       - Requires 4 stage headers (Stage I, Stage II, Stage III, Stage IV)
+       - Requires 3 stage headers (Stage I, Stage II, Stage III) covering Phases 1-7
+       - Explicitly rejects prohibited Stage IV / Phase 8 Retrospective sections
        - Requires valid status progress table with columns: Ticket, Title, Blockers, Status
        - Does NOT require interactive Mermaid DAG blocks ('graph TD')
     2. Table formatting: Must contain valid status progress table header and separator row.
@@ -2916,8 +2917,20 @@ def validate_task_graph_schema(
     has_stage_1 = bool(re.search(r"^##\s*Stage\s+I\s*:", content, re.MULTILINE | re.IGNORECASE))
     has_stage_2 = bool(re.search(r"^##\s*Stage\s+II\s*:", content, re.MULTILINE | re.IGNORECASE))
     has_stage_3 = bool(re.search(r"^##\s*Stage\s+III\s*:", content, re.MULTILINE | re.IGNORECASE))
-    has_stage_4 = bool(re.search(r"^##\s*Stage\s+IV\s*:", content, re.MULTILINE | re.IGNORECASE))
+    has_stage_4 = bool(re.search(r"^#{1,6}\s*Stage\s+IV\b", content, re.MULTILINE | re.IGNORECASE))
+    has_phase_8_retro = bool(
+        re.search(
+            r"^\|\s*(?:\*\*)?8(?:\*\*)?\s*\|\s*(?:Retro\w*|[^\n]*/retro\b)",
+            content,
+            re.MULTILINE | re.IGNORECASE,
+        )
+    )
     has_lifecycle_table = bool(re.search(r"\|\s*#\s*\|\s*Phase\s*\|\s*Status\s*\|\s*Command\s*\|\s*Deliverable\s*\|", content, re.IGNORECASE))
+
+    if has_stage_4 or has_phase_8_retro:
+        errors.append(
+            "Prohibited Stage IV / Phase 8 Retrospective section present (Three-Stage Main Flow allows only Stages I-III, Phases 1-7)"
+        )
 
     if not (has_lifecycle_table and mermaid_match):
         if not re.search(r">\s*\*\*Mission\*\*:", content, re.IGNORECASE):
@@ -2928,8 +2941,6 @@ def validate_task_graph_schema(
             errors.append("Missing Stage II header ('## Stage II: Implementation Swarm')")
         if not has_stage_3:
             errors.append("Missing Stage III header ('## Stage III: Verification & Delivery (Evaluation Pipeline)')")
-        if not has_stage_4:
-            errors.append("Missing Stage IV header ('## Stage IV: Retrospective')")
 
     header_match = re.search(
         r"\|\s*Ticket\s*\|\s*Title\s*\|\s*Blockers\s*\|\s*Status\s*\|",
@@ -2955,7 +2966,7 @@ def validate_task_graph_schema(
     for raw_l in content_lines:
         line_str = raw_l.strip()
         lower_line = line_str.lower()
-        if "main flow lifecycle" in lower_line or "lifecycle tracker" in lower_line or "stage i:" in lower_line or "stage iii:" in lower_line or "stage iv:" in lower_line:
+        if "main flow lifecycle" in lower_line or "lifecycle tracker" in lower_line or "stage i:" in lower_line or "stage iii:" in lower_line:
             in_lifecycle_section = True
             in_status_section = False
             continue
@@ -3631,7 +3642,6 @@ def _render_via_agy_matt(
         "5": f"`.scratch/{slug}/code-review.md`",
         "6": f"`.scratch/{slug}/security-audit.md`",
         "7": "Draft PR & Spec Reconciliation",
-        "8": "Automated Checks & Hooks",
     }
     phases: dict[str, AgyPhaseState] = {
         k: AgyPhaseState(
@@ -3919,7 +3929,7 @@ def render_task_dashboard(
                 recovery_diagnostic = (
                     f"[ERR-DASH-01] Corrupted task-graph schema detected, initiating automatic on-disk recovery. "
                     f"Malformed task graph schema rejected in {tg_display}: {err_summary}. "
-                    f"Actionable Recovery: Regenerated Modular Four-Stage Cockpit from authoritative ticket files in {issues_display}."
+                    f"Actionable Recovery: Regenerated Modular Three-Stage Cockpit from authoritative ticket files in {issues_display}."
                 )
         except DagCycleError:
             raise
@@ -3931,7 +3941,7 @@ def render_task_dashboard(
         recovery_diagnostic = (
             f"[ERR-DASH-01] Missing task-graph file detected, initiating automatic on-disk recovery. "
             f"Malformed task graph schema rejected in {tg_display}: file missing on disk. "
-            f"Actionable Recovery: Regenerated Modular Four-Stage Cockpit from authoritative ticket files in {issues_display}."
+            f"Actionable Recovery: Regenerated Modular Three-Stage Cockpit from authoritative ticket files in {issues_display}."
         )
 
     if not detected_slug and scanned_tickets:
@@ -4043,7 +4053,6 @@ def render_task_dashboard(
                 "code-review": 5, "code_review": 5, "review": 5,
                 "security-audit": 6, "security_audit": 6, "security": 6, "audit": 6,
                 "pr": 7, "pull-request": 7, "pull_request": 7,
-                "retro": 8, "retrospective": 8,
             }
             for p_k, p_v in anc_overrides.items():
                 p_n = None
@@ -4057,7 +4066,7 @@ def render_task_dashboard(
                         m_n = re.search(r"\d+", p_k)
                         if m_n:
                             p_n = int(m_n.group(0))
-                if p_n is not None:
+                if p_n is not None and 1 <= p_n <= 7:
                     merged_phase_overrides[p_n] = str(p_v).strip()
 
     if phase_overrides:
@@ -4175,27 +4184,10 @@ def render_task_dashboard(
                     f"{eval_brief}"
                 )
         elif phase5_passed and phase6_passed and phase7_passed:
-            eval_brief = format_evaluation_brief(
-                "retro",
-                feature_dir_or_target=eval_target,
-                root_dir=base_root,
-                validator=v,
-                include_heading=False if lean else True,
-                lean=lean,
+            chat_stream = (
+                "🎉 Phase 7: Pull Request is complete! "
+                "Three-Stage Main Flow (Stage III — Completed & Shipped) is finished."
             )
-            if lean:
-                chat_stream = eval_brief
-            elif any(err in eval_brief for err in ("[ERR-EVAL-03]", "[ERR-LEAN-EVAL-02]", "[ERR-LEAN-EVAL-01]")):
-                chat_stream = (
-                    "🎉 Phase 7: Pull Request is complete!\n\n"
-                    f"{eval_brief}"
-                )
-            else:
-                chat_stream = (
-                    "🎉 Phase 7: Pull Request is complete!\n\n"
-                    "Proceed to Phase 8: Retrospective.\n\n"
-                    f"{eval_brief}"
-                )
         elif phase5_passed and phase6_passed:
             eval_brief = format_evaluation_brief(
                 "pr",
@@ -4669,8 +4661,6 @@ VALID_EVAL_PHASES: dict[str, str] = {
     "pr": "pr",
     "pull-request": "pr",
     "ship": "pr",
-    "retro": "retro",
-    "retrospective": "retro",
 }
 
 
@@ -5084,8 +5074,6 @@ def format_evaluation_brief(
         cmd_name = "security-audit --fix"
     elif canonical_type == "pr":
         cmd_name = "pr"
-    elif canonical_type in ("retro", "retrospective"):
-        cmd_name = "retro"
     else:
         cmd_name = "code-review --fix"
     return f"````bash\n/{cmd_name}\n````"
@@ -5691,7 +5679,20 @@ def _validate_phase_prerequisites(
     is_security_audit = any(k in clean_phase for k in ("security", "audit"))
     is_pr = clean_phase in ("pr", "pull-request", "ship")
     is_code_review = any(k in clean_phase for k in ("code", "review"))
-    is_retro = any(k in clean_phase for k in ("retro", "retrospective"))
+    is_retro = any(k in clean_phase for k in ("retro", "retrospective")) or clean_phase in ("8", "phase-8")
+
+    if is_retro:
+        diagnostic = (
+            "/retro is an on-demand Engineering Operation outside task-graph.md. "
+            "Permitted phases: 'code-review', 'security-audit', 'pr'."
+        )
+        return PhasePrerequisiteResult(
+            False,
+            diagnostic=diagnostic,
+            phase=clean_phase,
+            missing_prerequisites=["/retro is an on-demand Engineering Operation outside Main Flow"],
+            target_failing=target_tg,
+        )
 
     if is_code_review:
         if not phase4_complete:
@@ -5702,13 +5703,6 @@ def _validate_phase_prerequisites(
         if not phase5_complete:
             missing.append("Phase 5: Two-Axis Code Review")
     elif is_pr:
-        if not phase4_complete:
-            missing.append("Phase 4: Implementation Swarm")
-        if not phase5_complete:
-            missing.append("Phase 5: Two-Axis Code Review")
-        if not phase6_complete:
-            missing.append("Phase 6: Semantic Security Audit")
-    elif is_retro:
         if not phase4_complete:
             missing.append("Phase 4: Implementation Swarm")
         if not phase5_complete:

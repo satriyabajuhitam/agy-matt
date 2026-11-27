@@ -8032,6 +8032,53 @@ class TestTaskGraphSchemaAndTemplateHygiene(unittest.TestCase):
         self.assertFalse(is_valid)
         self.assertTrue(any("prohibited 'Layer 3' handoff section" in e for e in errors))
 
+    def test_validate_task_graph_schema_three_stage_mermaid_free_and_rejects_stage_iv(self):
+        """
+        [MOD-COCKPIT-01] [ERR-DASH-01] Validates that validate_task_graph_schema:
+        - Accepts a Mermaid-free Three-Stage Cockpit (Stages I-III, Phases 1-7, no Stage IV).
+        - Explicitly rejects ## Stage IV and | 8 | Retrospective regressions.
+        """
+        from scripts.internal.resolve_ticket import validate_task_graph_schema
+
+        three_stage_mermaid_free = (
+            "# 🧭 Task Graph: Three-Stage Feature\n\n"
+            "> **Mission**: Ship three-stage cockpit without Stage IV.\n"
+            "> **Current Stage**: Stage II — Implementation Swarm (0/1 resolved)\n\n"
+            "## Stage I: Inception & Architecture (Command Center)\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 1 | Inception & Grilling | ✅ completed | `/grill-with-docs` | `GLOSSARY.md`, `docs/adr/` |\n"
+            "| 2 | Living / Delta Spec | ✅ completed | `/to-spec` | `.scratch/feat/spec.md` |\n"
+            "| 3 | Ticket Decomposition | ✅ completed | `/to-tickets` | `.scratch/feat/issues/*.md` |\n\n"
+            "## Stage II: Implementation Swarm\n"
+            "*Progress: 🟡 0 dari 1 tiket selesai*\n\n"
+            "### 🎯 Active Frontier (Ready to Start)\n"
+            "- [01: Core Slice](issues/01-core.md)\n\n"
+            "### Status Progress Table\n"
+            "| Ticket | Title | Blockers | Status | Verified Commit |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            "| [01](issues/01-core.md) | Core Slice | None (Frontier) | ready-for-agent | - |\n\n"
+            "## Stage III: Verification & Delivery (Evaluation Pipeline)\n"
+            "| # | Phase | Status | Command | Deliverable |\n"
+            "| :-: | :--- | :---: | :--- | :--- |\n"
+            "| 5 | Two-Axis Code Review | ⬜ pending | `/code-review` | `.scratch/feat/code-review.md` |\n"
+            "| 6 | Semantic Security Audit (optional / attack-surface dependent) | ⬜ pending | `/security-audit` | `.scratch/feat/security-audit.md` |\n"
+            "| 7 | Pull Request & Sync | ⬜ pending | `/pr` | Draft PR & Spec Reconciliation |\n"
+        )
+        ok, errs = validate_task_graph_schema(three_stage_mermaid_free)
+        self.assertTrue(ok, f"Expected Mermaid-free 3-stage cockpit to be valid, got errors: {errs}")
+        self.assertEqual(errs, [])
+
+        with_stage_iv = three_stage_mermaid_free + "\n## Stage IV: Retrospective\n| 8 | Retrospective | ⬜ pending | `/retro` | Hooks |\n"
+        ok_iv, errs_iv = validate_task_graph_schema(with_stage_iv)
+        self.assertFalse(ok_iv)
+        self.assertTrue(any("Stage IV" in e for e in errs_iv), errs_iv)
+
+        with_phase_8 = three_stage_mermaid_free + "| 8 | Retrospective | ⬜ pending | `/retro` | Hooks |\n"
+        ok_p8, errs_p8 = validate_task_graph_schema(with_phase_8)
+        self.assertFalse(ok_p8)
+        self.assertTrue(any("Phase 8" in e or "Stage IV" in e for e in errs_p8), errs_p8)
+
     def test_validate_task_graph_schema_content_hygiene_tmpl_01(self):
         """
         [TMPL-01] GIVEN the /to-tickets skill assets and resources,
@@ -12552,6 +12599,24 @@ class TestDashboardAndOperatorHandoffLeanCommandSynchronization(unittest.TestCas
         self.assertNotIn("verdict: PASS)!", dash_p7.chat_stream)
         self.assertNotIn("Proceed to Phase 7", dash_p7.chat_stream)
         self.assertNotIn("Instruksi Pengerjaan", dash_p7.chat_stream)
+
+        # 4. Phase 7 complete terminates Main Flow without Phase 8 / /retro prompt
+        dash_done = render_task_dashboard(
+            self.feature_dir,
+            root_dir=self.test_root,
+            phase_overrides={7: "✅ completed"},
+            lean=True,
+        )
+        self.assertIn("Phase 7: Pull Request is complete", dash_done.chat_stream)
+        self.assertNotIn("/retro", dash_done.chat_stream)
+        self.assertNotIn("Phase 8", dash_done.chat_stream)
+        self.assertNotIn("## Stage IV", dash_done.artifact)
+        self.assertNotIn("ready-for-retro", dash_done.artifact)
+
+        from scripts.internal.resolve_ticket import format_evaluation_brief
+        retro_rejected = format_evaluation_brief("retro", self.feature_dir, root_dir=self.test_root, lean=True)
+        self.assertIn("[ERR-LEAN-EVAL-01]", retro_rejected)
+        self.assertNotIn("````bash\n/retro", retro_rejected)
 
     def test_dashboard_lean_stream_operator_handoff_worker_and_evaluation(self):
         """

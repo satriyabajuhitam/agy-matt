@@ -80,6 +80,7 @@ _pin_plugin_scripts_namespace()
 from agy_matt.renderer import ScaffoldEmptyError, write_task_graph as agy_write_task_graph
 from agy_matt.state import (
     StateError,
+    is_legacy_retro_phase,
     load_state as agy_load_state,
     normalize_commit_sha as agy_normalize_commit_sha,
     save_state as agy_save_state,
@@ -328,7 +329,6 @@ def _load_phase_statuses_from_state(
                 "5": "code-review",
                 "6": "security-audit",
                 "7": "pr",
-                "8": "retro",
             }
             for k, p_state in state.phases.items():
                 statuses[k] = p_state.status
@@ -421,7 +421,7 @@ def _validate_phase_start_prerequisites(
     """
     state_statuses, raw_anchor = _load_phase_statuses_from_state(resolved_feat_dir)
 
-    target_num_map = {"code-review": "5", "security-audit": "6", "pr": "7", "retro": "8", "retrospective": "8"}
+    target_num_map = {"code-review": "5", "security-audit": "6", "pr": "7"}
     target_num = target_num_map.get(clean_phase, "")
     current_target_status = state_statuses.get(clean_phase) or state_statuses.get(target_num, "")
 
@@ -498,22 +498,6 @@ def _validate_phase_start_prerequisites(
 
         return True, ""
 
-    elif clean_phase in ("retro", "retrospective"):
-        p7_stat = state_statuses.get("7", "") or state_statuses.get("pr", "")
-        p7_override = str(overrides.get("7") or overrides.get("pr") or "")
-
-        p7_cleared = (
-            ("completed" in p7_stat.lower() or "✅" in p7_stat)
-            or ("completed" in p7_override.lower() or "✅" in p7_override)
-        )
-        if not p7_cleared:
-            return False, (
-                "Error: Upstream prerequisite not satisfied for 'retro': 'pr' has not cleared with PASS or completed. "
-                "Phase 7 must be completed before starting retrospective."
-            )
-
-        return True, ""
-
     return True, ""
 
 
@@ -554,11 +538,18 @@ def report_phase_atomic(
 
     clean_phase = phase.lstrip("/").strip().lower()
 
+    if is_legacy_retro_phase(phase):
+        return PhaseReportResult(
+            1,
+            "Error: /retro is an on-demand Engineering Operation outside task-graph.md. "
+            "Permitted phases: 'code-review', 'security-audit', 'pr'.",
+        )
+
     if start:
-        if clean_phase not in ("code-review", "security-audit", "pr", "retro", "retrospective"):
+        if clean_phase not in ("code-review", "security-audit", "pr"):
             return PhaseReportResult(
                 1,
-                f"Error: Invalid phase '{phase}'. Permitted phases for --start: 'code-review', 'security-audit', 'pr', 'retro'.",
+                f"Error: Invalid phase '{phase}'. Permitted phases for --start: 'code-review', 'security-audit', 'pr'.",
             )
 
         validator = ManifestValidator()
@@ -603,8 +594,6 @@ def report_phase_atomic(
             "code-review": "5",
             "security-audit": "6",
             "pr": "7",
-            "retro": "8",
-            "retrospective": "8",
         }
         phase_num = phase_num_map.get(clean_phase, "5")
 
@@ -792,9 +781,7 @@ def report_phase_atomic(
             existing_overrides["7"] = "⏳ ready-for-pr"
         elif clean_phase == "pr":
             existing_overrides["7"] = "✅ completed"
-            existing_overrides["8"] = "⏳ ready-for-retro"
-        elif clean_phase in ("retro", "retrospective"):
-            existing_overrides["8"] = "✅ completed"
+            existing_overrides.pop("8", None)
 
     try:
         validator.update_session_anchor(
@@ -842,9 +829,7 @@ def report_phase_atomic(
             elif clean_phase == "security-audit":
                 phase_updates = {"6": "✅ completed", "7": "⏳ ready-for-pr"}
             elif clean_phase == "pr":
-                phase_updates = {"7": "✅ completed", "8": "⏳ ready-for-retro"}
-            elif clean_phase in ("retro", "retrospective"):
-                phase_updates = {"8": "✅ completed"}
+                phase_updates = {"7": "✅ completed"}
         try:
             _sync_phase_state_and_dashboard(
                 resolved_feat_dir,

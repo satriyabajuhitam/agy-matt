@@ -1373,6 +1373,23 @@ class TestFeatureStateStore(unittest.TestCase):
                 finally:
                     os.chmod(scratch_dir, 0o755)
 
+    def test_is_legacy_retro_phase_and_normalize_ticket_id_helpers(self) -> None:
+        """Shared state helpers classify legacy Phase 8 / retro variants and normalize ticket IDs consistently."""
+        from scripts.agy_matt.state import is_legacy_retro_phase, normalize_ticket_id
+
+        for legacy in ("retro", "retrospective", "8", "/retro", " /RETRO ", "phase-8", "phase_8", "phase 8"):
+            with self.subTest(legacy=legacy):
+                self.assertTrue(is_legacy_retro_phase(legacy))
+
+        for non_legacy in ("1", "7", "pr", "code-review", "security-audit", "", "80"):
+            with self.subTest(non_legacy=non_legacy):
+                self.assertFalse(is_legacy_retro_phase(non_legacy))
+
+        self.assertEqual(normalize_ticket_id("#1"), "01")
+        self.assertEqual(normalize_ticket_id("01"), "01")
+        self.assertEqual(normalize_ticket_id("ticket-2"), "02")
+        self.assertEqual(normalize_ticket_id("03-core.md"), "03")
+
 
 if __name__ == "__main__":
     unittest.main()

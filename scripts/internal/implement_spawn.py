@@ -9,7 +9,7 @@ Zero third-party dependencies; implements [FOUNDATION-01], [FOUNDATION-02], [ING
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 import json
 import os
@@ -112,6 +112,12 @@ from scripts.agy_matt.state import (
     resolve_feature_dir as agy_resolve_feature_dir,
     save_state as agy_save_state,
 )
+
+_state_normalize_ticket_id: Callable[[str], str] | None
+try:
+    from scripts.agy_matt.state import normalize_ticket_id as _state_normalize_ticket_id
+except ImportError:
+    _state_normalize_ticket_id = None
 
 for _agy_name, _agy_mod in list(sys.modules.items()):
     if _agy_name == "scripts.agy_matt" or _agy_name.startswith("scripts.agy_matt."):
@@ -3825,6 +3831,13 @@ def watch_for_signals(
 
     def _canon_tid(raw_tid: str) -> str:
         clean = raw_tid.strip().lstrip("#")
+        if not clean:
+            return clean
+        if _state_normalize_ticket_id is not None:
+            try:
+                return _state_normalize_ticket_id(clean)
+            except StateError:
+                return clean
         if clean.isdigit():
             return f"{int(clean):02d}"
         return clean
@@ -3840,7 +3853,7 @@ def watch_for_signals(
     deferred_signals: dict[str, str] = {}
     pending_quiescence_tids: set[str] = set()
 
-    def _non_quiescent_spawned(candidate_tids: Sequence[str] | set[str]) -> list[str]:
+    def _non_quiescent_spawned(candidate_tids: Iterable[str]) -> list[str]:
         blocking: list[str] = []
         for raw_t in candidate_tids:
             c_t = _canon_tid(raw_t)
