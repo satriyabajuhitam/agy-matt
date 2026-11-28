@@ -637,6 +637,112 @@ else
   fail "--update-projects drift detection failed (out: $SCAN_DRIFT_OUT)"
 fi
 
+# Test 22: [SEC-01] Input validation, URL scheme restriction, git clone --, and symlink confinement
+echo "Test 22: [SEC-01] Input validation, URL scheme restriction, git clone --, and symlink confinement"
+SEC01_PROJ="${TEST_TMP_DIR}/sec01_proj"
+mkdir -p "${SEC01_PROJ}"
+REQ_BEFORE_SEC01=$(wc -l < "$MOCK_REQ_LOG")
+SEC01_OK=true
+
+check_sec01_reject() {
+  local label="$1"
+  shift
+  set +e
+  local out
+  out=$("$INSTALL_SCRIPT" "$SEC01_PROJ" "$@" 2>&1)
+  local rc=$?
+  set -e
+  if [[ "$rc" -eq 0 ]]; then
+    fail "[SEC-01] Expected rejection for ${label}, but exited 0 (out: ${out})"
+    SEC01_OK=false
+  fi
+}
+
+check_sec01_reject "repo traversal .." --repo "../evil" --release-url "${BASE_MOCK_URL}/agy-matt.tar.gz"
+check_sec01_reject "repo dot segment" --repo "./evil" --release-url "${BASE_MOCK_URL}/agy-matt.tar.gz"
+check_sec01_reject "repo shell metachar" --repo "owner/repo;id" --release-url "${BASE_MOCK_URL}/agy-matt.tar.gz"
+check_sec01_reject "branch traversal .." --branch "../escape" --release-url "${BASE_MOCK_URL}/agy-matt.tar.gz"
+check_sec01_reject "branch leading dash" --branch "-upload-pack=evil" --release-url "${BASE_MOCK_URL}/agy-matt.tar.gz"
+check_sec01_reject "branch double slash" --branch "main//sub" --release-url "${BASE_MOCK_URL}/agy-matt.tar.gz"
+check_sec01_reject "branch .lock suffix" --branch "main.lock" --release-url "${BASE_MOCK_URL}/agy-matt.tar.gz"
+check_sec01_reject "base-url file://" --base-url "file:///etc/passwd"
+check_sec01_reject "release-url ftp://" --release-url "ftp://example.com/a.tar.gz"
+check_sec01_reject "branch-url javascript:" --branch-url "javascript:alert(1)"
+
+set +e
+ENV_OVERRIDE_ERR=$(AGY_MATT_RELEASE_URL="file:///etc/passwd" "$INSTALL_SCRIPT" "$SEC01_PROJ" 2>&1)
+ENV_OVERRIDE_RC=$?
+set -e
+if [[ "$ENV_OVERRIDE_RC" -eq 0 ]]; then
+  fail "[SEC-01] Expected rejection for AGY_MATT_RELEASE_URL=file:///etc/passwd, got exit 0"
+  SEC01_OK=false
+fi
+
+set +e
+ENV_BRANCH_ERR=$(AGY_MATT_BRANCH_URL="gopher://evil.example/a.tar.gz" "$INSTALL_SCRIPT" "$SEC01_PROJ" 2>&1)
+ENV_BRANCH_RC=$?
+set -e
+if [[ "$ENV_BRANCH_RC" -eq 0 ]]; then
+  fail "[SEC-01] Expected rejection for AGY_MATT_BRANCH_URL=gopher://..., got exit 0"
+  SEC01_OK=false
+fi
+
+REQ_AFTER_SEC01=$(wc -l < "$MOCK_REQ_LOG")
+if [[ "$SEC01_OK" == "true" && "$REQ_BEFORE_SEC01" -eq "$REQ_AFTER_SEC01" ]]; then
+  pass "[SEC-01] Rejected malicious --repo, --branch, --base-url, --release-url, --branch-url, and env overrides with zero network requests"
+else
+  fail "[SEC-01] Input validation failed (reqs_before=${REQ_BEFORE_SEC01}, reqs_after=${REQ_AFTER_SEC01})"
+fi
+
+# Verify git clone fallback passes '--' before repo URL and rejects escaping symlinks
+SEC01_GIT_BIN="${TEST_TMP_DIR}/sec01_git_bin"
+SEC01_GIT_ARGS_LOG="${TEST_TMP_DIR}/sec01_git_args.log"
+SEC01_GIT_SRC="${TEST_TMP_DIR}/sec01_git_src"
+mkdir -p "${SEC01_GIT_BIN}"
+cp -R "${MOCK_BRANCH_DIR}/agy-matt-main" "${SEC01_GIT_SRC}"
+
+cat << 'EOF' > "${SEC01_GIT_BIN}/gh"
+#!/usr/bin/env bash
+exit 1
+EOF
+chmod +x "${SEC01_GIT_BIN}/gh"
+
+cat << EOF > "${SEC01_GIT_BIN}/git"
+#!/usr/bin/env python3
+import shutil, sys
+with open(${SEC01_GIT_ARGS_LOG@Q}, "w", encoding="utf-8") as f:
+    f.write("\n".join(sys.argv[1:]) + "\n")
+if len(sys.argv) >= 2 and sys.argv[1] == "clone":
+    shutil.copytree(${SEC01_GIT_SRC@Q}, sys.argv[-1], symlinks=True)
+    sys.exit(0)
+sys.exit(1)
+EOF
+chmod +x "${SEC01_GIT_BIN}/git"
+
+SEC01_GIT_PROJ="${TEST_TMP_DIR}/sec01_git_proj"
+mkdir -p "${SEC01_GIT_PROJ}"
+PATH="${SEC01_GIT_BIN}:${PATH}" "$INSTALL_SCRIPT" "$SEC01_GIT_PROJ" --base-url "${BASE_MOCK_URL}" >/dev/null
+
+if grep -qx -- "--" "${SEC01_GIT_ARGS_LOG}" && [[ -f "${SEC01_GIT_PROJ}/.agents/plugins/agy-matt/plugin.json" ]]; then
+  pass "[SEC-01] git clone fallback enforces '--' separator before repository URL"
+else
+  fail "[SEC-01] git clone fallback missing '--' separator (args: $(cat "${SEC01_GIT_ARGS_LOG}" 2>/dev/null || true))"
+fi
+
+# Escaping symlink in cloned repository must be rejected before installation
+ln -s "/etc/hosts" "${SEC01_GIT_SRC}/skills/escape_link"
+SEC01_SYM_PROJ="${TEST_TMP_DIR}/sec01_sym_proj"
+mkdir -p "${SEC01_SYM_PROJ}"
+set +e
+SEC01_SYM_OUT=$(PATH="${SEC01_GIT_BIN}:${PATH}" "$INSTALL_SCRIPT" "$SEC01_SYM_PROJ" --base-url "${BASE_MOCK_URL}" 2>&1)
+SEC01_SYM_RC=$?
+set -e
+if [[ "$SEC01_SYM_RC" -ne 0 && ! -e "${SEC01_SYM_PROJ}/.agents/plugins/agy-matt" ]]; then
+  pass "[SEC-01] Rejected escaping symlink in git-clone fallback without installing into target"
+else
+  fail "[SEC-01] Failed to reject escaping symlink in git-clone fallback (rc=${SEC01_SYM_RC}, out=${SEC01_SYM_OUT})"
+fi
+
 echo "============================================================"
 echo "Behavioral Test Summary: ${PASSED_COUNT} passed, ${FAILED_COUNT} failed"
 echo "============================================================"

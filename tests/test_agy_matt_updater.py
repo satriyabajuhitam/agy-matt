@@ -845,6 +845,109 @@ class TestAgyMattUpdater(unittest.TestCase):
             )
             self.assertEqual({p.name for p in plugin.iterdir()}, set(CANONICAL_ASSETS))
 
+    def test_sec_02_symlink_confinement_rejects_escaping_and_allows_internal_symlinks(self) -> None:
+        """
+        [SEC-02]: Escaping relative/absolute symlinks (including symlinks to existing files
+        outside staging_dir, symlinks to staging_root itself, and chained escaping symlinks)
+        are rejected in validate_staged_bundle() and git-clone strategy before atomic swap,
+        while valid internal relative symlinks inside staging_dir remain permitted.
+        """
+        from scripts.agy_matt.updater import (
+            UpdateConfig,
+            UpdateError,
+            UpdateValidationError,
+            run_self_update,
+            validate_staged_bundle,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            outside_file = tmp / "outside_secret.txt"
+            outside_file.write_text("SECRET_TOKEN\n", encoding="utf-8")
+            outside_dir = tmp / "outside_dir"
+            outside_dir.mkdir()
+            (outside_dir / "secret.md").write_text("SECRET_DIR\n", encoding="utf-8")
+            outside_manifest = tmp / "outside_plugin.json"
+            outside_manifest.write_text('{"name":"agy-matt","version":"9.9.9"}\n', encoding="utf-8")
+
+            # (a) validate_staged_bundle rejects escaping symlinks to existing host files/dirs
+            rel_escape_to_outside = os.path.relpath(outside_file, tmp)
+            cases: list[tuple[str, str, str, type[UpdateError]]] = [
+                ("top_asset_abs", "icon.png", str(outside_file), UpdateError),
+                ("nested_file_abs", "skills/tdd/leak.md", str(outside_file), UpdateError),
+                ("nested_file_rel", "skills/tdd/leak_rel.md", f"../../../{rel_escape_to_outside}", UpdateError),
+                ("nested_dir_abs", "skills/ext_dir", str(outside_dir), UpdateError),
+                ("self_staging_root", "skills/self_root", "..", UpdateError),
+                ("manifest_abs", "plugin.json", str(outside_manifest), UpdateValidationError),
+            ]
+            for label, rel_link, target, exc_cls in cases:
+                with self.subTest(case=label):
+                    bundle = _create_11_asset_tree(tmp / f"bundle-{label}")
+                    link_path = bundle / rel_link
+                    if link_path.exists() or link_path.is_symlink():
+                        link_path.unlink()
+                    link_path.symlink_to(target)
+                    with self.assertRaises(exc_cls):
+                        validate_staged_bundle(bundle)
+
+            # Chained relative symlink escaping staging_dir
+            chain_bundle = _create_11_asset_tree(tmp / "bundle-chain")
+            (chain_bundle / "skills" / "hop2").symlink_to(f"../../{rel_escape_to_outside}")
+            (chain_bundle / "skills" / "tdd" / "hop1").symlink_to("../hop2")
+            with self.assertRaises(UpdateError):
+                validate_staged_bundle(chain_bundle)
+
+            # (b) Valid internal relative symlinks inside staging_dir are allowed
+            internal_bundle = _create_11_asset_tree(tmp / "bundle-internal")
+            (internal_bundle / "skills" / "tdd" / "rules_ref.md").symlink_to("../../rules/AGENTS.md")
+            meta = validate_staged_bundle(internal_bundle)
+            self.assertEqual(meta["version"], "1.2.3")
+
+            # (c) git-clone strategy passes '--' and rejects escaping symlinks before atomic_swap_bundle
+            ws = tmp / "ws-git-sec02"
+            plugin = ws / ".agents" / "plugins" / "agy-matt"
+            _create_11_asset_tree(plugin, version="1.0.0")
+            (plugin / "SENTINEL.txt").write_text("intact\n", encoding="utf-8")
+
+            malicious_clone_src = _create_11_asset_tree(tmp / "clone-evil-src", version="2.0.0")
+            (malicious_clone_src / "skills" / "tdd" / "leak.md").symlink_to(str(outside_file))
+
+            bin_dir = tmp / "bin-sec02"
+            bin_dir.mkdir()
+            gh_fail = bin_dir / "gh"
+            gh_fail.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+            os.chmod(gh_fail, 0o755)
+
+            git_args_file = tmp / "git_args.json"
+            git_shim = bin_dir / "git"
+            git_shim.write_text(
+                f"#!/usr/bin/env python3\n"
+                f"import json, shutil, sys\n"
+                f"with open({str(git_args_file)!r}, 'w', encoding='utf-8') as f:\n"
+                f"    json.dump(sys.argv[1:], f)\n"
+                f"if len(sys.argv) >= 2 and sys.argv[1] == 'clone':\n"
+                f"    shutil.copytree({str(malicious_clone_src)!r}, sys.argv[-1], symlinks=True)\n"
+                f"    sys.exit(0)\n"
+                f"sys.exit(1)\n",
+                encoding="utf-8",
+            )
+            os.chmod(git_shim, 0o755)
+
+            with _FixtureHTTPServer({}) as srv:
+                old_path = os.environ.get("PATH", "")
+                with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}:{old_path}"}):
+                    with self.assertRaises(UpdateError):
+                        run_self_update(UpdateConfig(root=ws, base_url=srv.base_url))
+
+            recorded_args = json.loads(git_args_file.read_text(encoding="utf-8"))
+            self.assertIn("--", recorded_args)
+            self.assertEqual(recorded_args[recorded_args.index("--") + 1], f"{srv.base_url}/satriyabajuhitam/agy-matt.git")
+            self.assertEqual((plugin / "SENTINEL.txt").read_text(encoding="utf-8"), "intact\n")
+            self.assertEqual(
+                json.loads((plugin / "plugin.json").read_text(encoding="utf-8"))["version"],
+                "1.0.0",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

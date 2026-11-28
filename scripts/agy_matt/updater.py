@@ -531,6 +531,14 @@ def _copy_unpacked_to_staging(unpacked_root: Path, staging_dir: Path) -> None:
         else:
             shutil.copy2(entry, dest)
 
+    staging_root = staging_dir.resolve()
+    for entry in staging_dir.iterdir():
+        if entry.is_symlink():
+            err_cls = UpdateValidationError if entry.name == "plugin.json" else UpdateError
+            _assert_confined_symlink(entry, staging_root, entry.name, error_cls=err_cls)
+        elif entry.is_dir():
+            _ensure_no_broken_symlinks(entry, entry.name, staging_root=staging_root)
+
 
 def _extract_and_stage_archive(
     archive_path: Path, extract_dir: Path, staging_dir: Path
@@ -605,6 +613,7 @@ def fetch_bundle_to_staging(config: UpdateConfig, staging_dir: Path) -> str:
                             "1",
                             "--branch",
                             branch,
+                            "--",
                             f"{base_url}/{repo}.git",
                             str(clone_dir),
                         ],
@@ -623,15 +632,42 @@ def fetch_bundle_to_staging(config: UpdateConfig, staging_dir: Path) -> str:
     )
 
 
-def _ensure_no_broken_symlinks(directory: Path, asset_name: str) -> None:
+def _assert_confined_symlink(
+    entry: Path,
+    staging_root: Path,
+    asset_name: str,
+    *,
+    error_cls: type[UpdateError] = UpdateError,
+) -> None:
+    raw_target = os.readlink(entry)
+    if "\x00" in raw_target or raw_target.startswith("/") or os.path.isabs(raw_target):
+        raise error_cls(
+            f"Staged runtime asset '{asset_name}' contains an unsafe absolute symlink: {entry} -> {raw_target!r}"
+        )
+    try:
+        resolved_target = entry.resolve(strict=True)
+    except OSError as exc:
+        raise error_cls(
+            f"Staged runtime asset '{asset_name}' contains a broken or cyclic symlink: {entry}"
+        ) from exc
+    if resolved_target == staging_root or not resolved_target.is_relative_to(staging_root):
+        raise error_cls(
+            f"Staged runtime asset '{asset_name}' contains an escaping symlink: {entry} -> {raw_target!r}"
+        )
+
+
+def _ensure_no_broken_symlinks(
+    directory: Path,
+    asset_name: str,
+    staging_root: Path | None = None,
+) -> None:
+    root = staging_root if staging_root is not None else directory.parent.resolve()
     for root_str, dirnames, filenames in os.walk(directory, followlinks=False):
         root_path = Path(root_str)
         for name in (*dirnames, *filenames):
             entry = root_path / name
-            if entry.is_symlink() and not entry.exists():
-                raise UpdateError(
-                    f"Staged runtime asset '{asset_name}' contains a broken or cyclic symlink: {entry}"
-                )
+            if entry.is_symlink():
+                _assert_confined_symlink(entry, root, asset_name)
 
 
 def _purge_caches(staging_dir: Path) -> int:
@@ -684,10 +720,16 @@ def validate_staged_bundle(staging_dir: Path) -> dict[str, object]:
     """
     if not staging_dir.is_dir():
         raise UpdateError(f"Staging directory does not exist: {staging_dir}")
+    staging_root = staging_dir.resolve()
 
     manifest_path = staging_dir / "plugin.json"
-    if manifest_path.is_symlink() and not manifest_path.exists():
-        raise UpdateValidationError("Staged plugin.json is a broken or cyclic symlink.")
+    if manifest_path.is_symlink():
+        _assert_confined_symlink(
+            manifest_path,
+            staging_root,
+            "plugin.json",
+            error_cls=UpdateValidationError,
+        )
     if not manifest_path.is_file():
         raise UpdateValidationError(
             "Invalid agy-matt bundle: required plugin.json manifest is missing."
@@ -714,10 +756,8 @@ def validate_staged_bundle(staging_dir: Path) -> dict[str, object]:
 
     for asset in CANONICAL_RUNTIME_ASSETS:
         asset_path = staging_dir / asset
-        if asset_path.is_symlink() and not asset_path.exists():
-            raise UpdateError(
-                f"Runtime asset '{asset}' is a broken or cyclic symlink: {asset_path}"
-            )
+        if asset_path.is_symlink():
+            _assert_confined_symlink(asset_path, staging_root, asset)
         if not asset_path.exists():
             raise UpdateError(
                 f"Required runtime asset '{asset}' is missing from staged bundle."
@@ -725,7 +765,7 @@ def validate_staged_bundle(staging_dir: Path) -> dict[str, object]:
         if asset_path.is_dir():
             if not os.access(asset_path, os.R_OK | os.X_OK):
                 raise UpdateError(f"Runtime asset directory '{asset}' is not readable.")
-            _ensure_no_broken_symlinks(asset_path, asset)
+            _ensure_no_broken_symlinks(asset_path, asset, staging_root=staging_root)
         elif not os.access(asset_path, os.R_OK):
             raise UpdateError(f"Runtime asset file '{asset}' is not readable.")
 
