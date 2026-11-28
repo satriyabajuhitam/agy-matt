@@ -27,7 +27,12 @@ fail() {
 }
 
 TEST_TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/enable-in-project-test-XXXXXX")
+MOCK_SERVER_PID=""
 cleanup() {
+  if [[ -n "${MOCK_SERVER_PID}" ]] && kill -0 "${MOCK_SERVER_PID}" 2>/dev/null; then
+    kill "${MOCK_SERVER_PID}" 2>/dev/null || true
+    wait "${MOCK_SERVER_PID}" 2>/dev/null || true
+  fi
   rm -rf "${TEST_TMP_DIR}"
 }
 trap cleanup EXIT
@@ -48,10 +53,10 @@ fi
 # Test 2: --help and -h options
 echo "Test 2: --help and -h options"
 HELP_OUT=$("$ENABLE_SCRIPT" --help)
-if echo "$HELP_OUT" | grep -q "Workspace-Level Plugin"; then
-  pass "--help displays usage and workspace-level plugin guidance"
+if echo "$HELP_OUT" | grep -q "Workspace-Level Plugin" && echo "$HELP_OUT" | grep -q -- "--from-local" && ! echo "$HELP_OUT" | grep -qE -- "--dev|--symlink"; then
+  pass "--help displays usage with --from-local and without retired --dev/--symlink"
 else
-  fail "--help did not output expected text"
+  fail "--help did not output expected text or still advertised retired flags"
 fi
 
 # Test 3: Reject non-existent target directory
@@ -206,21 +211,175 @@ else
   pass "Cleanly rejected submodule mode on non-git directory"
 fi
 
-# Test 9: Self-hosting dogfooding symlink
-echo "Test 9: Self-hosting dogfooding symlink"
-SELF_OUT=$("$ENABLE_SCRIPT" "$PLUGIN_ROOT" --path "$PLUGIN_ROOT")
-if echo "$SELF_OUT" | grep -q "self-hosting"; then
-  if [[ -L "${PLUGIN_ROOT}/.agents/plugins/agy-matt" ]]; then
-    pass "Created canonical self-hosting dogfooding symlink in agy-matt"
-  else
-    fail "Self-hosting symlink not present in .agents/plugins/agy-matt"
+# Prepare mock GitHub release tarball + local HTTP server for [SELF-HOST-01] and [ERR-SELF-HOST-02]
+MOCK_DIST="${TEST_TMP_DIR}/mock_dist"
+MOCK_BUNDLE_SRC="${TEST_TMP_DIR}/mock_release_src"
+mkdir -p "${MOCK_DIST}" "${MOCK_BUNDLE_SRC}"
+for asset in "${CANONICAL_11_ASSETS[@]}"; do
+  cp -R "${PLUGIN_ROOT}/${asset}" "${MOCK_BUNDLE_SRC}/${asset}"
+done
+# Strip any dev/pycache before packaging mock release
+find "${MOCK_BUNDLE_SRC}" -depth -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+find "${MOCK_BUNDLE_SRC}" -type f -name "*.pyc" -delete 2>/dev/null || true
+echo "ORIGIN_MAIN_RELEASE_MARKER" > "${MOCK_BUNDLE_SRC}/skills/tdd/release_origin.txt"
+tar -czf "${MOCK_DIST}/agy-matt.tar.gz" -C "${MOCK_BUNDLE_SRC}" .
+
+MOCK_PORT_FILE="${TEST_TMP_DIR}/mock_port.txt"
+python3 -c '
+import http.server
+import socketserver
+import sys
+
+dist_dir = sys.argv[1]
+port_file = sys.argv[2]
+
+class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=dist_dir, **kwargs)
+    def log_message(self, format, *args):
+        pass
+
+with socketserver.TCPServer(("127.0.0.1", 0), QuietHandler) as httpd:
+    port = httpd.server_address[1]
+    with open(port_file, "w", encoding="utf-8") as f:
+        f.write(str(port))
+    httpd.serve_forever()
+' "${MOCK_DIST}" "${MOCK_PORT_FILE}" &
+MOCK_SERVER_PID=$!
+
+for _ in {1..30}; do
+  if [[ -f "${MOCK_PORT_FILE}" ]]; then
+    break
   fi
+  sleep 0.1
+done
+if [[ ! -f "${MOCK_PORT_FILE}" ]]; then
+  fail "Failed to start mock HTTP server for self-hosting tests"
+  exit 1
+fi
+MOCK_PORT=$(cat "${MOCK_PORT_FILE}")
+BASE_MOCK_URL="http://127.0.0.1:${MOCK_PORT}"
+
+# Helper to construct an isolated mock agy-matt authoring repository
+create_mock_authoring_repo() {
+  local dest="$1"
+  mkdir -p "${dest}"
+  for asset in "${CANONICAL_11_ASSETS[@]}"; do
+    cp -R "${PLUGIN_ROOT}/${asset}" "${dest}/${asset}"
+  done
+  mkdir -p "${dest}/tests" "${dest}/evals" "${dest}/docs" "${dest}/.scratch"
+  echo "test" > "${dest}/tests/test_dummy.sh"
+  echo "{}" > "${dest}/evals/eval.json"
+  echo "# doc" > "${dest}/docs/guide.md"
+  echo "# scratch" > "${dest}/.scratch/note.md"
+  cat << 'EOF' > "${dest}/.gitignore"
+.agents/
+.scratch/
+__pycache__/
+*.py[cod]
+EOF
+  git -C "${dest}" init -q -b main
+  git -C "${dest}" config user.name "Test Author"
+  git -C "${dest}" config user.email "author@example.com"
+  git -C "${dest}" add -A
+  git -C "${dest}" commit -m "init authoring repo" -q
+}
+
+# Test 9: [SELF-HOST-01] Self-hosting activation in authoring repository installs isolated physical bundle from GitHub by default
+echo "Test 9: [SELF-HOST-01] Self-hosting default delegates to scripts/install.sh (physical 11-asset bundle)"
+SELFHOST_GH_REPO="${TEST_TMP_DIR}/selfhost_gh_repo"
+create_mock_authoring_repo "${SELFHOST_GH_REPO}"
+git -C "${SELFHOST_GH_REPO}" checkout -q -b feat/test-branch
+echo "FEATURE_BRANCH_ONLY_EDIT" > "${SELFHOST_GH_REPO}/skills/tdd/feature_only.txt"
+git -C "${SELFHOST_GH_REPO}" add skills/tdd/feature_only.txt
+git -C "${SELFHOST_GH_REPO}" commit -m "feature branch edit" -q
+
+set +e
+SELF_GH_OUT=$(
+  cd "${SELFHOST_GH_REPO}" && \
+  AGY_MATT_RELEASE_URL="${BASE_MOCK_URL}/agy-matt.tar.gz" \
+  AGY_MATT_BRANCH_URL="${BASE_MOCK_URL}/missing-branch.tar.gz" \
+  ./scripts/enable-in-project.sh . 2>&1
+)
+SELF_GH_EXIT=$?
+set -e
+
+SELF_GH_TARGET="${SELFHOST_GH_REPO}/.agents/plugins/agy-matt"
+if [[ "$SELF_GH_EXIT" -eq 0 && -d "$SELF_GH_TARGET" && ! -L "$SELF_GH_TARGET" && -f "${SELF_GH_TARGET}/plugin.json" ]]; then
+  pass "[SELF-HOST-01] Default self-hosting installed standalone physical bundle (not a symlink)"
 else
-  fail "Did not output self-hosting dogfooding setup message"
+  fail "[SELF-HOST-01] Default self-hosting failed (exit=${SELF_GH_EXIT}, out=${SELF_GH_OUT})"
 fi
 
-# Test 10: Verification Diagnostic (--verify)
-echo "Test 10: Verification Diagnostic (--verify)"
+SELF_GH_MISSING=()
+for asset in "${CANONICAL_11_ASSETS[@]}"; do
+  if [[ ! -e "${SELF_GH_TARGET}/${asset}" ]]; then
+    SELF_GH_MISSING+=("${asset}")
+  fi
+done
+if [[ ${#SELF_GH_MISSING[@]} -eq 0 && -f "${SELF_GH_TARGET}/skills/tdd/release_origin.txt" && ! -e "${SELF_GH_TARGET}/skills/tdd/feature_only.txt" ]]; then
+  pass "[SELF-HOST-01] Self-hosting bundle installed 11 assets from GitHub release decoupled from feature-branch edits"
+else
+  fail "[SELF-HOST-01] Self-hosting bundle asset or decoupling check failed (missing=${SELF_GH_MISSING[*]})"
+fi
+
+if [[ -z "$(git -C "${SELFHOST_GH_REPO}" status --porcelain)" ]] && (cd "${SELFHOST_GH_REPO}" && ./scripts/enable-in-project.sh . --verify >/dev/null 2>&1); then
+  pass "[SELF-HOST-01] git status clean and --verify exits 0 on physical self-hosting bundle"
+else
+  fail "[SELF-HOST-01] git status dirty or --verify failed"
+fi
+
+# Test 10: [SELF-HOST-02] Explicit --from-local stages externally via mktemp -d without recursive .agents copy
+echo "Test 10: [SELF-HOST-02] Explicit --from-local self-hosting opt-in stages externally via mktemp -d"
+SELFHOST_LOCAL_REPO="${TEST_TMP_DIR}/selfhost_local_repo"
+create_mock_authoring_repo "${SELFHOST_LOCAL_REPO}"
+mkdir -p "${SELFHOST_LOCAL_REPO}/.agents/plugins/agy-matt"
+echo "stale_old_bundle" > "${SELFHOST_LOCAL_REPO}/.agents/plugins/agy-matt/stale.txt"
+echo "keep_other_agent_file" > "${SELFHOST_LOCAL_REPO}/.agents/other.txt"
+echo "UNCOMMITTED_LOCAL_SKILL_EDIT" > "${SELFHOST_LOCAL_REPO}/skills/tdd/local_uncommitted.txt"
+printf '#!/usr/bin/env python3\n# LOCAL_UNCOMMITTED_SCRIPT_EDIT\nprint("local")\n' > "${SELFHOST_LOCAL_REPO}/scripts/agy-matt"
+chmod 644 "${SELFHOST_LOCAL_REPO}/scripts/agy-matt"
+mkdir -p "${SELFHOST_LOCAL_REPO}/scripts/agy_matt/__pycache__"
+touch "${SELFHOST_LOCAL_REPO}/scripts/agy_matt/__pycache__/cached.cpython-312.pyc"
+touch "${SELFHOST_LOCAL_REPO}/scripts/agy_matt/stale.pyc"
+
+LOCAL_CUSTOM_TMP="${TEST_TMP_DIR}/local_custom_tmp"
+mkdir -p "${LOCAL_CUSTOM_TMP}"
+
+set +e
+SELF_LOCAL_OUT=$(
+  cd "${SELFHOST_LOCAL_REPO}" && \
+  TMPDIR="${LOCAL_CUSTOM_TMP}" \
+  ./scripts/enable-in-project.sh . --from-local 2>&1
+)
+SELF_LOCAL_EXIT=$?
+set -e
+
+SELF_LOCAL_TARGET="${SELFHOST_LOCAL_REPO}/.agents/plugins/agy-matt"
+LOCAL_PYCACHE=$(find "${SELF_LOCAL_TARGET}" -type d -name "__pycache__" 2>/dev/null | wc -l)
+LOCAL_PYC=$(find "${SELF_LOCAL_TARGET}" -type f -name "*.pyc" 2>/dev/null | wc -l)
+LEFTOVER_STAGE=$(find "${LOCAL_CUSTOM_TMP}" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)
+
+if [[ "$SELF_LOCAL_EXIT" -eq 0 && -d "$SELF_LOCAL_TARGET" && ! -L "$SELF_LOCAL_TARGET" && \
+      -f "${SELF_LOCAL_TARGET}/skills/tdd/local_uncommitted.txt" && \
+      -x "${SELF_LOCAL_TARGET}/scripts/agy-matt" && -x "${SELF_LOCAL_TARGET}/hooks/research-cache.sh" ]] && \
+   grep -q "LOCAL_UNCOMMITTED_SCRIPT_EDIT" "${SELF_LOCAL_TARGET}/scripts/agy-matt"; then
+  pass "[SELF-HOST-02] --from-local installed uncommitted local changes with +x scripts and hooks"
+else
+  fail "[SELF-HOST-02] --from-local failed (exit=${SELF_LOCAL_EXIT}, out=${SELF_LOCAL_OUT})"
+fi
+
+if [[ ! -e "${SELF_LOCAL_TARGET}/.agents" && ! -e "${SELF_LOCAL_TARGET}/tests" && ! -e "${SELF_LOCAL_TARGET}/evals" && \
+      ! -e "${SELF_LOCAL_TARGET}/docs" && ! -e "${SELF_LOCAL_TARGET}/.git" && ! -e "${SELF_LOCAL_TARGET}/.scratch" && \
+      ! -e "${SELF_LOCAL_TARGET}/stale.txt" && "$LOCAL_PYCACHE" -eq 0 && "$LOCAL_PYC" -eq 0 && \
+      "$LEFTOVER_STAGE" -eq 0 && -f "${SELFHOST_LOCAL_REPO}/.agents/other.txt" ]]; then
+  pass "[SELF-HOST-02] Zero recursive .agents/, zero authoring dirs, zero bytecode caches, and clean mktemp staging"
+else
+  fail "[SELF-HOST-02] Isolation or cleanup assertion failed (pycache=${LOCAL_PYCACHE}, pyc=${LOCAL_PYC}, leftover=${LEFTOVER_STAGE})"
+fi
+
+# Verification Diagnostic (--verify) baseline
+echo "Test 10b: Verification Diagnostic (--verify) missing vs healthy physical directory"
 VERIFY_PROJ="${TEST_TMP_DIR}/verify_project"
 mkdir -p "$VERIFY_PROJ"
 
@@ -231,12 +390,12 @@ else
   pass "--verify cleanly failed on project without agy-matt"
 fi
 
-# Case B: Healthy symlink -> verify must pass (exit code 0)
+# Case B: Healthy physical directory -> verify must pass (exit code 0)
 "$ENABLE_SCRIPT" "$VERIFY_PROJ" --path "$PLUGIN_ROOT" >/dev/null
 if "$ENABLE_SCRIPT" "$VERIFY_PROJ" --verify >/dev/null 2>&1; then
-  pass "--verify cleanly succeeded on healthy symlink"
+  pass "--verify cleanly succeeded on healthy physical directory"
 else
-  fail "--verify failed on healthy symlink"
+  fail "--verify failed on healthy physical directory"
 fi
 
 # Test 11: Uninitialized Submodule Detection (--verify)
@@ -258,8 +417,8 @@ else
   fail "--verify did not provide self-healing command"
 fi
 
-# Test 12: Bi-Directional Transition: Symlink to Submodule
-echo "Test 12: Bi-Directional Transition: Symlink to Submodule"
+# Test 12: [SELF-HOST-03] Consumer --copy default and --submodule initialization + --verify
+echo "Test 12: [SELF-HOST-03] Consumer --copy default and --submodule initialization + --verify"
 TRANS_PROJ="${TEST_TMP_DIR}/trans_project"
 mkdir -p "$TRANS_PROJ"
 git -C "$TRANS_PROJ" init -q -b main
@@ -269,15 +428,17 @@ touch "${TRANS_PROJ}/README.md"
 git -C "$TRANS_PROJ" add README.md
 git -C "$TRANS_PROJ" commit -m "init" -q
 
-# Step A: Enable in symlink mode -> adds to .gitignore
-"$ENABLE_SCRIPT" "$TRANS_PROJ" --dev --path "$PLUGIN_ROOT" >/dev/null
-if grep -Fxq ".agents/plugins/agy-matt" "${TRANS_PROJ}/.gitignore"; then
-  pass "Initial symlink mode added .agents/plugins/agy-matt to .gitignore"
+# Step A: Default --copy installs clean physical bundle without .gitignore pollution and passes --verify
+"$ENABLE_SCRIPT" "$TRANS_PROJ" --path "$PLUGIN_ROOT" >/dev/null
+if [[ -d "${TRANS_PROJ}/.agents/plugins/agy-matt" && ! -L "${TRANS_PROJ}/.agents/plugins/agy-matt" ]] && \
+   [[ ! -f "${TRANS_PROJ}/.gitignore" || ! $(grep -Fxq ".agents/plugins/agy-matt" "${TRANS_PROJ}/.gitignore" 2>/dev/null) ]] && \
+   "$ENABLE_SCRIPT" "$TRANS_PROJ" --verify >/dev/null 2>&1; then
+  pass "[SELF-HOST-03] Consumer default --copy installed physical bundle without .gitignore pollution and passed --verify"
 else
-  fail ".gitignore missing entry before transition"
+  fail "[SELF-HOST-03] Consumer default --copy or --verify failed"
 fi
 
-# Step B: Transition to submodule mode -> auto-prunes .gitignore
+# Step B: Transition to --submodule mode -> initializes submodule cleanly and passes --verify
 DUMMY_REMOTE="${TEST_TMP_DIR}/dummy_remote.git"
 git init --bare -q "$DUMMY_REMOTE"
 git clone -q "$PLUGIN_ROOT" "${TEST_TMP_DIR}/dummy_clone"
@@ -286,80 +447,75 @@ git -C "${TEST_TMP_DIR}/dummy_clone" push -q origin HEAD:main
 
 "$ENABLE_SCRIPT" "$TRANS_PROJ" --submodule --repo "$DUMMY_REMOTE" >/dev/null
 
-if grep -Fxq ".agents/plugins/agy-matt" "${TRANS_PROJ}/.gitignore"; then
-  fail ".agents/plugins/agy-matt still in .gitignore after --submodule transition"
+if [[ -d "${TRANS_PROJ}/.agents/plugins/agy-matt/.git" || -f "${TRANS_PROJ}/.agents/plugins/agy-matt/.git" ]] && \
+   [[ -f "${TRANS_PROJ}/.agents/plugins/agy-matt/plugin.json" ]] && \
+   "$ENABLE_SCRIPT" "$TRANS_PROJ" --verify >/dev/null 2>&1; then
+  pass "[SELF-HOST-03] Consumer --submodule initialized cleanly and passed --verify"
 else
-  pass "Successfully pruned .agents/plugins/agy-matt from .gitignore during --submodule transition"
+  fail "[SELF-HOST-03] Submodule initialization or --verify failed"
 fi
 
-if [[ -d "${TRANS_PROJ}/.agents/plugins/agy-matt/.git" || -f "${TRANS_PROJ}/.agents/plugins/agy-matt/.git" ]]; then
-  pass "Successfully transitioned from symlink to Git submodule"
+# Test 13: Bi-Directional Transition: Submodule back to Copy
+echo "Test 13: Bi-Directional Transition: Submodule back to Copy"
+"$ENABLE_SCRIPT" "$TRANS_PROJ" --copy --path "$PLUGIN_ROOT" >/dev/null
+
+if [[ -d "${TRANS_PROJ}/.agents/plugins/agy-matt" && ! -L "${TRANS_PROJ}/.agents/plugins/agy-matt" && ! -e "${TRANS_PROJ}/.agents/plugins/agy-matt/.git" ]] && \
+   "$ENABLE_SCRIPT" "$TRANS_PROJ" --verify >/dev/null 2>&1; then
+  pass "Successfully transitioned submodule back to clean standalone physical copy"
 else
-  fail "Submodule was not properly added after transition"
+  fail "Submodule was not cleanly converted back to physical copy"
 fi
 
-# Test 13: Bi-Directional Transition: Submodule to Symlink
-echo "Test 13: Bi-Directional Transition: Submodule to Symlink"
-"$ENABLE_SCRIPT" "$TRANS_PROJ" --dev --path "$PLUGIN_ROOT" >/dev/null
+# Test 14: [ERR-SELF-HOST-01] Hard rejection of --dev, --symlink, -s and --verify failure on any symlink
+echo "Test 14: [ERR-SELF-HOST-01] Hard rejection of --dev, --symlink, -s and --verify on symlinks"
+DEV_PROJ="${TEST_TMP_DIR}/dev_reject_project"
+mkdir -p "${DEV_PROJ}/.agents/plugins/agy-matt"
+echo "preserve_me" > "${DEV_PROJ}/.agents/plugins/agy-matt/sentinel.txt"
 
-if [[ -L "${TRANS_PROJ}/.agents/plugins/agy-matt" ]]; then
-  pass "Successfully converted submodule back to symlink"
-else
-  fail "Submodule was not converted to symlink"
-fi
-
-if grep -Fxq ".agents/plugins/agy-matt" "${TRANS_PROJ}/.gitignore"; then
-  pass "Re-added .agents/plugins/agy-matt to .gitignore after converting back to symlink"
-else
-  fail ".gitignore missing entry after converting back to symlink"
-fi
-
-# Test 14: Explicit Developer Symlink Mode (--dev / --symlink) (ADR 0012)
-echo "Test 14: Explicit Developer Symlink Mode (--dev / --symlink) (ADR 0012)"
-DEV_PROJ="${TEST_TMP_DIR}/dev_symlink_project"
-mkdir -p "$DEV_PROJ"
-
-# Case A: --dev flag
-if "$ENABLE_SCRIPT" "$DEV_PROJ" --dev --path "$PLUGIN_ROOT" >/dev/null 2>&1; then
-  if [[ -L "${DEV_PROJ}/.agents/plugins/agy-matt" ]]; then
-    RESOLVED_DEV_LINK="$(readlink "${DEV_PROJ}/.agents/plugins/agy-matt")"
-    if [[ "$RESOLVED_DEV_LINK" == "$PLUGIN_ROOT" ]]; then
-      pass "Explicit --dev created canonical symlink .agents/plugins/agy-matt -> PLUGIN_ROOT"
-    else
-      fail "Symlink target mismatch in --dev mode: $RESOLVED_DEV_LINK != $PLUGIN_ROOT"
-    fi
+for retired_flag in "--dev" "--symlink" "-s"; do
+  set +e
+  RETIRE_OUT=$("$ENABLE_SCRIPT" "$DEV_PROJ" "$retired_flag" --path "$PLUGIN_ROOT" 2>&1)
+  RETIRE_EXIT=$?
+  set -e
+  if [[ "$RETIRE_EXIT" -eq 1 ]] && \
+     echo "$RETIRE_OUT" | grep -qiE "(retired|removed|copy|agy-matt update)" && \
+     [[ -f "${DEV_PROJ}/.agents/plugins/agy-matt/sentinel.txt" && ! -f "${DEV_PROJ}/.gitignore" ]]; then
+    pass "[ERR-SELF-HOST-01] Rejected retired flag ${retired_flag} with exit 1 and zero mutations"
   else
-    fail ".agents/plugins/agy-matt is not a symlink in --dev mode"
+    fail "[ERR-SELF-HOST-01] Flag ${retired_flag} not properly rejected (exit=${RETIRE_EXIT}, out=${RETIRE_OUT})"
   fi
+done
 
-  if [[ -f "${DEV_PROJ}/.gitignore" ]] && grep -Fxq ".agents/plugins/agy-matt" "${DEV_PROJ}/.gitignore"; then
-    pass "--dev mode recorded ignore entry in .gitignore"
+# --verify rejects valid ../.. symlink, valid absolute symlink, and broken symlink
+SYM_DOTDOT_REPO="${TEST_TMP_DIR}/verify_sym_dotdot"
+mkdir -p "${SYM_DOTDOT_REPO}/.agents/plugins"
+echo '{"name": "agy-matt"}' > "${SYM_DOTDOT_REPO}/plugin.json"
+ln -s ../.. "${SYM_DOTDOT_REPO}/.agents/plugins/agy-matt"
+
+SYM_ABS_PROJ="${TEST_TMP_DIR}/verify_sym_abs"
+mkdir -p "${SYM_ABS_PROJ}/.agents/plugins"
+ln -s "${PLUGIN_ROOT}" "${SYM_ABS_PROJ}/.agents/plugins/agy-matt"
+
+SYM_BROKEN_PROJ="${TEST_TMP_DIR}/verify_sym_broken"
+mkdir -p "${SYM_BROKEN_PROJ}/.agents/plugins"
+ln -s "${TEST_TMP_DIR}/does_not_exist_target" "${SYM_BROKEN_PROJ}/.agents/plugins/agy-matt"
+
+for sym_case in "dotdot:${SYM_DOTDOT_REPO}" "absolute:${SYM_ABS_PROJ}" "broken:${SYM_BROKEN_PROJ}"; do
+  case_label="${sym_case%%:*}"
+  case_dir="${sym_case#*:}"
+  set +e
+  SYM_VER_OUT=$("$ENABLE_SCRIPT" "$case_dir" --verify 2>&1)
+  SYM_VER_EXIT=$?
+  set -e
+  if [[ "$SYM_VER_EXIT" -eq 1 ]] && \
+     echo "$SYM_VER_OUT" | grep -qi "UNHEALTHY\|symlink" && \
+     echo "$SYM_VER_OUT" | grep -q "agy-matt update" && \
+     echo "$SYM_VER_OUT" | grep -q "install.sh"; then
+    pass "[ERR-SELF-HOST-01] --verify rejected ${case_label} symlink with exit 1 and migration guidance"
   else
-    fail "--dev mode failed to add .agents/plugins/agy-matt to .gitignore"
+    fail "[ERR-SELF-HOST-01] --verify did not reject ${case_label} symlink properly (exit=${SYM_VER_EXIT}, out=${SYM_VER_OUT})"
   fi
-else
-  fail "--dev mode failed to execute successfully"
-fi
-
-# Case B: --symlink alias
-DEV_PROJ_ALIAS="${TEST_TMP_DIR}/dev_symlink_alias_project"
-mkdir -p "$DEV_PROJ_ALIAS"
-
-if "$ENABLE_SCRIPT" "$DEV_PROJ_ALIAS" --symlink --path "$PLUGIN_ROOT" >/dev/null 2>&1; then
-  if [[ -L "${DEV_PROJ_ALIAS}/.agents/plugins/agy-matt" ]]; then
-    pass "Explicit --symlink created canonical symlink .agents/plugins/agy-matt"
-  else
-    fail ".agents/plugins/agy-matt is not a symlink in --symlink mode"
-  fi
-
-  if [[ -f "${DEV_PROJ_ALIAS}/.gitignore" ]] && grep -Fxq ".agents/plugins/agy-matt" "${DEV_PROJ_ALIAS}/.gitignore"; then
-    pass "--symlink mode recorded ignore entry in .gitignore"
-  else
-    fail "--symlink mode failed to add .agents/plugins/agy-matt to .gitignore"
-  fi
-else
-  fail "--symlink mode failed to execute successfully"
-fi
+done
 
 # Test 15: Copy Mode Idempotency & Legacy Symlink Cleanup (ADR 0012)
 echo "Test 15: Copy Mode Idempotency & Legacy Symlink Cleanup (ADR 0012)"
@@ -552,10 +708,10 @@ fi
 # Test 22: [EDGE-DRIFT-01] Authoring repository and clean consumer workspace emit zero [DRIFT-WARNING]
 echo "Test 22: [EDGE-DRIFT-01] Zero false-positive drift warnings on authoring repo and clean consumer"
 SELFHOST_MOCK="${TEST_TMP_DIR}/selfhost_mock"
-mkdir -p "${SELFHOST_MOCK}/scripts/internal" "${SELFHOST_MOCK}/.agents/plugins"
+mkdir -p "${SELFHOST_MOCK}/scripts/internal" "${SELFHOST_MOCK}/.agents/plugins/agy-matt"
 echo '{"name": "agy-matt"}' > "${SELFHOST_MOCK}/plugin.json"
+echo '{"name": "agy-matt"}' > "${SELFHOST_MOCK}/.agents/plugins/agy-matt/plugin.json"
 echo "# real" > "${SELFHOST_MOCK}/scripts/internal/resolve_ticket.py"
-ln -s ../.. "${SELFHOST_MOCK}/.agents/plugins/agy-matt"
 
 set +e
 SELFHOST_VERIFY_OUT=$("$ENABLE_SCRIPT" "$SELFHOST_MOCK" --verify 2>&1)
@@ -580,6 +736,192 @@ if [[ "$CLEAN_EXIT" -eq 0 ]] && ! echo "$CLEAN_OUT" | grep -q "\[DRIFT-WARNING\]
   pass "--verify emitted zero [DRIFT-WARNING] on clean consumer workspace with unrelated scripts/internal/app_helper.py"
 else
   fail "--verify emitted false-positive drift warning on clean consumer (exit=${CLEAN_EXIT}, out=${CLEAN_OUT})"
+fi
+
+# Test 23: [ERR-SELF-HOST-02] Network or IO failure during self-hosting aborts cleanly without mutating root or existing bundle
+echo "Test 23: [ERR-SELF-HOST-02] Network/IO/missing-asset failure aborts cleanly without mutating root or existing bundle"
+ERR_SELFHOST_A="${TEST_TMP_DIR}/err_selfhost_a"
+create_mock_authoring_repo "${ERR_SELFHOST_A}"
+mkdir -p "${ERR_SELFHOST_A}/.agents/plugins/agy-matt"
+echo "PRE_EXISTING_BUNDLE" > "${ERR_SELFHOST_A}/.agents/plugins/agy-matt/sentinel.txt"
+ERR_TMP_A="${TEST_TMP_DIR}/err_tmp_a"
+mkdir -p "${ERR_TMP_A}"
+
+set +e
+ERR_A_OUT=$(
+  cd "${ERR_SELFHOST_A}" && \
+  TMPDIR="${ERR_TMP_A}" \
+  AGY_MATT_RELEASE_URL="${BASE_MOCK_URL}/nonexistent-404.tar.gz" \
+  AGY_MATT_BRANCH_URL="${BASE_MOCK_URL}/nonexistent-branch-404.tar.gz" \
+  ./scripts/enable-in-project.sh . 2>&1
+)
+ERR_A_EXIT=$?
+set -e
+
+ERR_A_LEFTOVER=$(find "${ERR_TMP_A}" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)
+if [[ "$ERR_A_EXIT" -ne 0 && "$ERR_A_OUT" =~ Error && ! "$ERR_A_OUT" =~ "successfully enabled" && \
+      "$ERR_A_LEFTOVER" -eq 0 && -f "${ERR_SELFHOST_A}/.agents/plugins/agy-matt/sentinel.txt" && \
+      -f "${ERR_SELFHOST_A}/plugin.json" && -d "${ERR_SELFHOST_A}/skills" && -d "${ERR_SELFHOST_A}/scripts" ]]; then
+  pass "[ERR-SELF-HOST-02] Unreachable GitHub URLs aborted cleanly, cleaned temp dir, and preserved root & existing bundle"
+else
+  fail "[ERR-SELF-HOST-02] Case (a) failed (exit=${ERR_A_EXIT}, leftover=${ERR_A_LEFTOVER}, out=${ERR_A_OUT})"
+fi
+
+# Case (b1): .agents/plugins read-only (chmod 555) under --from-local
+ERR_SELFHOST_B1="${TEST_TMP_DIR}/err_selfhost_b1"
+create_mock_authoring_repo "${ERR_SELFHOST_B1}"
+mkdir -p "${ERR_SELFHOST_B1}/.agents/plugins/agy-matt"
+echo "PRE_EXISTING_RO_BUNDLE" > "${ERR_SELFHOST_B1}/.agents/plugins/agy-matt/sentinel.txt"
+ERR_TMP_B1="${TEST_TMP_DIR}/err_tmp_b1"
+mkdir -p "${ERR_TMP_B1}"
+chmod 555 "${ERR_SELFHOST_B1}/.agents/plugins"
+
+set +e
+ERR_B1_OUT=$(
+  cd "${ERR_SELFHOST_B1}" && \
+  TMPDIR="${ERR_TMP_B1}" \
+  ./scripts/enable-in-project.sh . --from-local 2>&1
+)
+ERR_B1_EXIT=$?
+set -e
+chmod 755 "${ERR_SELFHOST_B1}/.agents/plugins"
+
+ERR_B1_LEFTOVER=$(find "${ERR_TMP_B1}" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)
+if [[ "$ERR_B1_EXIT" -ne 0 && "$ERR_B1_OUT" =~ Error && ! "$ERR_B1_OUT" =~ "successfully enabled" && \
+      "$ERR_B1_LEFTOVER" -eq 0 && -f "${ERR_SELFHOST_B1}/.agents/plugins/agy-matt/sentinel.txt" && \
+      -f "${ERR_SELFHOST_B1}/plugin.json" ]]; then
+  pass "[ERR-SELF-HOST-02] Read-only .agents/plugins under --from-local aborted cleanly and preserved existing bundle"
+else
+  fail "[ERR-SELF-HOST-02] Case (b1) failed (exit=${ERR_B1_EXIT}, leftover=${ERR_B1_LEFTOVER}, out=${ERR_B1_OUT})"
+fi
+
+# Case (b2): Missing required runtime asset under --from-local
+ERR_SELFHOST_B2="${TEST_TMP_DIR}/err_selfhost_b2"
+create_mock_authoring_repo "${ERR_SELFHOST_B2}"
+mkdir -p "${ERR_SELFHOST_B2}/.agents/plugins/agy-matt"
+echo "PRE_EXISTING_MISSING_ASSET_BUNDLE" > "${ERR_SELFHOST_B2}/.agents/plugins/agy-matt/sentinel.txt"
+rm -f "${ERR_SELFHOST_B2}/icon.png"
+ERR_TMP_B2="${TEST_TMP_DIR}/err_tmp_b2"
+mkdir -p "${ERR_TMP_B2}"
+
+set +e
+ERR_B2_OUT=$(
+  cd "${ERR_SELFHOST_B2}" && \
+  TMPDIR="${ERR_TMP_B2}" \
+  ./scripts/enable-in-project.sh . --from-local 2>&1
+)
+ERR_B2_EXIT=$?
+set -e
+
+ERR_B2_LEFTOVER=$(find "${ERR_TMP_B2}" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)
+if [[ "$ERR_B2_EXIT" -ne 0 && "$ERR_B2_OUT" =~ Error && ! "$ERR_B2_OUT" =~ "successfully enabled" && \
+      "$ERR_B2_LEFTOVER" -eq 0 && -f "${ERR_SELFHOST_B2}/.agents/plugins/agy-matt/sentinel.txt" && \
+      -f "${ERR_SELFHOST_B2}/plugin.json" && -d "${ERR_SELFHOST_B2}/skills" && -d "${ERR_SELFHOST_B2}/scripts" ]]; then
+  pass "[ERR-SELF-HOST-02] Missing runtime asset under --from-local aborted cleanly and preserved existing bundle"
+else
+  fail "[ERR-SELF-HOST-02] Case (b2) failed (exit=${ERR_B2_EXIT}, leftover=${ERR_B2_LEFTOVER}, out=${ERR_B2_OUT})"
+fi
+
+# Test 24: [EDGE-SELF-HOST-01] Idempotent transition from legacy ../.. symlink to physical bundle
+echo "Test 24: [EDGE-SELF-HOST-01] Idempotent transition from legacy ../.. symlink to physical bundle"
+EDGE_SELFHOST="${TEST_TMP_DIR}/edge_selfhost_transition"
+create_mock_authoring_repo "${EDGE_SELFHOST}"
+mkdir -p "${EDGE_SELFHOST}/.agents/plugins"
+ln -s ../.. "${EDGE_SELFHOST}/.agents/plugins/agy-matt"
+ROOT_MANIFEST_BEFORE="$(cat "${EDGE_SELFHOST}/plugin.json")"
+ROOT_SKILL_COUNT_BEFORE="$(find "${EDGE_SELFHOST}/skills" -type f | wc -l)"
+ROOT_SCRIPT_COUNT_BEFORE="$(find "${EDGE_SELFHOST}/scripts" -type f | wc -l)"
+
+set +e
+EDGE_RUN1_OUT=$(cd "${EDGE_SELFHOST}" && ./scripts/enable-in-project.sh . --from-local 2>&1)
+EDGE_RUN1_EXIT=$?
+EDGE_VERIFY1_OUT=$(cd "${EDGE_SELFHOST}" && ./scripts/enable-in-project.sh . --verify 2>&1)
+EDGE_VERIFY1_EXIT=$?
+EDGE_RUN2_OUT=$(cd "${EDGE_SELFHOST}" && ./scripts/enable-in-project.sh . --from-local 2>&1)
+EDGE_RUN2_EXIT=$?
+EDGE_VERIFY2_OUT=$(cd "${EDGE_SELFHOST}" && ./scripts/enable-in-project.sh . --verify 2>&1)
+EDGE_VERIFY2_EXIT=$?
+set -e
+
+ROOT_MANIFEST_AFTER="$(cat "${EDGE_SELFHOST}/plugin.json" 2>/dev/null || echo "")"
+ROOT_SKILL_COUNT_AFTER="$(find "${EDGE_SELFHOST}/skills" -type f 2>/dev/null | wc -l)"
+ROOT_SCRIPT_COUNT_AFTER="$(find "${EDGE_SELFHOST}/scripts" -type f 2>/dev/null | wc -l)"
+
+if [[ "$EDGE_RUN1_EXIT" -eq 0 && "$EDGE_VERIFY1_EXIT" -eq 0 && "$EDGE_RUN2_EXIT" -eq 0 && "$EDGE_VERIFY2_EXIT" -eq 0 && \
+      -d "${EDGE_SELFHOST}/.agents/plugins/agy-matt" && ! -L "${EDGE_SELFHOST}/.agents/plugins/agy-matt" && \
+      "$ROOT_MANIFEST_BEFORE" == "$ROOT_MANIFEST_AFTER" && \
+      "$ROOT_SKILL_COUNT_BEFORE" == "$ROOT_SKILL_COUNT_AFTER" && \
+      "$ROOT_SCRIPT_COUNT_BEFORE" == "$ROOT_SCRIPT_COUNT_AFTER" ]]; then
+  pass "[EDGE-SELF-HOST-01] Legacy ../.. symlink cleanly replaced across two --from-local runs without mutating root files and passed --verify"
+else
+  fail "[EDGE-SELF-HOST-01] Transition failed (r1=${EDGE_RUN1_EXIT}, v1=${EDGE_VERIFY1_EXIT}, r2=${EDGE_RUN2_EXIT}, v2=${EDGE_VERIFY2_EXIT})"
+fi
+
+# Test 25: CLI argument validation (conflicting flags, missing values, unknown flags)
+echo "Test 25: CLI argument validation (conflicting flags, missing values, unknown flags)"
+CLI_TEST_PROJ="${TEST_TMP_DIR}/cli_test_proj"
+mkdir -p "${CLI_TEST_PROJ}"
+
+for bad_args in \
+  "--from-local --submodule" \
+  "--copy --submodule" \
+  "--submodule --copy" \
+  "--unknown-flag" \
+  "--repo" \
+  "--repo --submodule" \
+  "--path" \
+  "--path --copy"; do
+  set +e
+  # shellcheck disable=SC2086
+  BAD_OUT=$("$ENABLE_SCRIPT" "$CLI_TEST_PROJ" $bad_args 2>&1)
+  BAD_EXIT=$?
+  set -e
+  if [[ "$BAD_EXIT" -ne 0 && "$BAD_OUT" =~ Error ]]; then
+    pass "Rejected invalid CLI combination: ${bad_args}"
+  else
+    fail "Accepted or failed silently on invalid CLI combination '${bad_args}' (exit=${BAD_EXIT}, out=${BAD_OUT})"
+  fi
+done
+
+# Test 26: Resilience edge cases (symlinked target pwd -P, list plugins.json, .gitignore comment precision, atomic stage cleanup)
+echo "Test 26: Resilience edge cases (symlinked self-host target, non-dict plugins.json, .gitignore safety, clean staging)"
+SYMLINK_SELFHOST="${TEST_TMP_DIR}/symlink_to_selfhost"
+ln -s "${SELFHOST_GH_REPO}" "${SYMLINK_SELFHOST}"
+set +e
+SYM_SELFHOST_OUT=$(
+  cd "${SELFHOST_GH_REPO}" && \
+  AGY_MATT_RELEASE_URL="${BASE_MOCK_URL}/agy-matt.tar.gz" \
+  AGY_MATT_BRANCH_URL="${BASE_MOCK_URL}/missing-branch.tar.gz" \
+  ./scripts/enable-in-project.sh "${SYMLINK_SELFHOST}" 2>&1
+)
+SYM_SELFHOST_EXIT=$?
+set -e
+if [[ "$SYM_SELFHOST_EXIT" -eq 0 ]] && echo "$SYM_SELFHOST_OUT" | grep -q "Delegating to scripts/install.sh"; then
+  pass "Symlinked authoring target path resolved canonically (pwd -P) to self-hosting delegation"
+else
+  fail "Symlinked authoring target bypassed self-hosting delegation (exit=${SYM_SELFHOST_EXIT}, out=${SYM_SELFHOST_OUT})"
+fi
+
+RESIL_PROJ="${TEST_TMP_DIR}/resil_proj"
+mkdir -p "${RESIL_PROJ}/.agents"
+echo "[]" > "${RESIL_PROJ}/.agents/plugins.json"
+cat << 'EOF' > "${RESIL_PROJ}/.gitignore"
+my-agy-matt-notes.txt
+# Added by agy-matt
+.agents/plugins/agy-matt
+EOF
+
+if "$ENABLE_SCRIPT" "$RESIL_PROJ" --path "$PLUGIN_ROOT" >/dev/null 2>&1; then
+  STAGE_LEFTOVERS=$(find "${RESIL_PROJ}/.agents/plugins" -maxdepth 1 -name ".agy-matt.*" 2>/dev/null | wc -l)
+  if grep -Fxq "my-agy-matt-notes.txt" "${RESIL_PROJ}/.gitignore" && \
+     ! grep -Fxq ".agents/plugins/agy-matt" "${RESIL_PROJ}/.gitignore" && \
+     [[ "$STAGE_LEFTOVERS" -eq 0 ]]; then
+    pass "Handled non-dict plugins.json, preserved non-comment .gitignore lines, and left zero .agy-matt.* stage/backup artifacts"
+  else
+    fail "Resilience assertion failed on .gitignore or leftover stage files (leftovers=${STAGE_LEFTOVERS})"
+  fi
+else
+  fail "enable-in-project.sh crashed on non-dict plugins.json"
 fi
 
 echo "============================================================"

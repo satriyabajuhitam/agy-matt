@@ -46,7 +46,7 @@ flowchart TD
 
     Auditor -->|Enriched Spec on Disk & Audit Report| Coord
 
-    Coord --> Gate["Double-Verification Gate<br/>- agy-matt spec --validate <spec> --strict<br/>- Seam File Existence Check<br/>- Bounded Output (<= 15 lines in chat)"]
+    Coord --> Gate["Double-Verification Gate<br/>- .agents/plugins/agy-matt/scripts/agy-matt spec --validate &lt;spec&gt; --strict<br/>- Seam File Existence Check<br/>- Bounded Output (<= 15 lines in chat)"]
 
     Gate --> Sync["Task Graph Cockpit Sync<br/>- If task-graph.md exists, mark Phase 2 completed<br/>- Recommend /to-tickets & Stop"]
 ```
@@ -302,7 +302,7 @@ When invoked without flags, the primary orchestrator transitions to the **Pipeli
        1. Physically inspect referenced source files and test suites using `read_file`, confirming public functions, API routes, or CLI flags exist in the physical codebase; if a draft references non-existent files or unexported symbols, refactor the testing seam in-place in `.scratch/<feature-slug>/spec.md` to target the actual public module boundary ([SEAM-01]).
        2. For greenfield modules without existing source files, verify parent package boundaries and declare the seam as a new public interface contract requiring vertical slice scaffolding in Ticket 01; reject private internal helper seams or mocking internal implementation details and rewrite the scenario in-place to exercise the highest public boundary ([SEAM-02]).
        3. Enforce Adversarial Scenario Quota ([QUOTA-01], [QUOTA-02]): verify every requirement contains at least one negative (`[ERR-xx]`) or boundary (`[EDGE-xx]`) scenario, probe across the 3 mandatory failure categories (Boundary & Schema Validation Failure, External Dependency & IO/Network Failure, State Conflicts & Concurrency/Idempotency), and if any category is missing or a requirement contains only happy-path scenarios, actively synthesize missing scenarios and inject the Given/When/Then steps directly into `.scratch/<feature-slug>/spec.md` in-place.
-        4. Enforce Mechanical Baseline Diff Check ([DIFF-01], [DIFF-02]): for brownfield delta specifications (`--delta`), execute the mechanical baseline diff check against `docs/specs/<domain>/spec.md` (`agy-matt spec --diff-check .scratch/<feature-slug>/spec.md` or `.agents/plugins/agy-matt/scripts/agy-matt spec --diff-check .scratch/<feature-slug>/spec.md`). Verify that all baseline scenarios not declared in `## REMOVED Requirements` remain intact, preserving Additive Scenario Discipline ([DIFF-01]). If the delta specification draft silently omits or alters an unmentioned baseline scenario, restore the omitted baseline scenario in-place into the delta specification (`.scratch/<feature-slug>/spec.md`) and append an advisory notice in the audit report confirming mechanical restoration ([DIFF-02]).
+        4. Enforce Mechanical Baseline Diff Check ([DIFF-01], [DIFF-02]): for brownfield delta specifications (`--delta`), execute the mechanical baseline diff check against `docs/specs/<domain>/spec.md` (`.agents/plugins/agy-matt/scripts/agy-matt spec --diff-check .scratch/<feature-slug>/spec.md`). Verify that all baseline scenarios not declared in `## REMOVED Requirements` remain intact, preserving Additive Scenario Discipline ([DIFF-01]). If the delta specification draft silently omits or alters an unmentioned baseline scenario, restore the omitted baseline scenario in-place into the delta specification (`.scratch/<feature-slug>/spec.md`) and append an advisory notice in the audit report confirming mechanical restoration ([DIFF-02]).
      - `<strict_guardrails>`: Session-Scoped Sandbox Fallback ([SANDBOX-01]): attempt `BypassSandbox: false` first once per session on healthy hosts; ONLY upon observing "readonly /etc/*: globs not supported", immediately retry with `BypassSandbox: true` (preserving identical `toolSummary`) and switch to direct `BypassSandbox: true` for the remainder of that session. Atomic Unsandboxed Command Discipline ([EDGE-SANDBOX-01]): invoke focused atomic commands without wrapping in shell wrappers (`env`, `sudo`, `eval`) or multi-stage pipelines.
 2. The auditor refines and enriches `.scratch/<feature-slug>/spec.md` directly on disk and reports audit completion via `send_message`.
 3. Emits milestone notification:
@@ -368,7 +368,7 @@ Follow [Delta Spec Template](./resources/delta-spec-template.md):
   - `## MODIFIED Requirements`: Requirements whose guarantees or scenarios are changing. Under **Additive Scenario Merging**, unmentioned baseline scenarios are automatically preserved.
   - `## REMOVED Requirements`: Requirements deprecated or removed by this feature. Provides deprecation rationale and triggers downstream Ticket 01 `[PRUNE]`.
 - **Prohibition on Omission**: Never silently delete existing scenarios. Deletions must occur explicitly via `## REMOVED Requirements`.
-- **Mechanical Baseline Diff Check & In-Place Restoration ([DIFF-01], [DIFF-02])**: The Stage 2 Adversarial Spec Auditor mechanically compares delta drafts against `docs/specs/<domain>/spec.md` (`agy-matt spec --diff-check`). All baseline scenarios not declared in `## REMOVED Requirements` must remain intact under Additive Scenario Discipline ([DIFF-01]). Silently omitted baseline scenarios are restored in-place with an advisory notice ([DIFF-02]).
+- **Mechanical Baseline Diff Check & In-Place Restoration ([DIFF-01], [DIFF-02])**: The Stage 2 Adversarial Spec Auditor mechanically compares delta drafts against `docs/specs/<domain>/spec.md` (`.agents/plugins/agy-matt/scripts/agy-matt spec --diff-check`). All baseline scenarios not declared in `## REMOVED Requirements` must remain intact under Additive Scenario Discipline ([DIFF-01]). Silently omitted baseline scenarios are restored in-place with an advisory notice ([DIFF-02]).
 
 ### Step 4: Double-Verification Gate & Specification Grammar Validation ([GATE-01])
 Once the Stage 2 Adversarial Spec Auditor reports completion (or directly under `--direct`), the Pipeline Coordinator executes the physical **Double-Verification Gate** in the primary terminal:
@@ -378,9 +378,9 @@ Once the Stage 2 Adversarial Spec Auditor reports completion (or directly under 
    - For greenfield modules, verifies that a public interface contract is declared and routed for vertical slice scaffolding in Ticket 01.
 
 2. **Mechanical Strict Grammar Validation via Spec Engine ([GATE-01])**:
-   - Validates the finalized specification mechanically using the zero-dependency spec engine before publishing, asserting exit code 0 (using `.agents/plugins/agy-matt/scripts/agy-matt` in consumer workspaces if `agy-matt` is not on `PATH`):
+   - Validates the finalized specification mechanically using the zero-dependency workspace-scoped spec engine before publishing, asserting exit code 0:
      ```bash
-     agy-matt spec --validate .scratch/<feature-slug>/spec.md --strict
+     .agents/plugins/agy-matt/scripts/agy-matt spec --validate .scratch/<feature-slug>/spec.md --strict
      ```
    - The validator strictly confirms:
      1. Valid title and metadata headers (`Domain` or `Target Domain`).

@@ -22,7 +22,6 @@ DEFAULT_BASE_URL="https://github.com"
 
 TARGET_DIR=""
 SCAN_ROOT=""
-UPDATE_GLOBAL=false
 HAS_EXPLICIT_TARGET=false
 REPO="${DEFAULT_REPO}"
 BRANCH="${DEFAULT_BRANCH}"
@@ -36,14 +35,13 @@ Usage: install.sh [TARGET_DIR] [OPTIONS]
 
 Zero-dependency remote installer & updater for agy-matt (ADR 0012).
 Installs or updates the clean standalone plugin bundle from GitHub into
-.agents/plugins/agy-matt (and optionally ~/.gemini/config/plugins/agy-matt).
+workspace-scoped .agents/plugins/agy-matt.
 
 Arguments:
   TARGET_DIR              Target project directory (default: current directory .)
 
 Options:
   -t, --target <DIR>      Target project directory
-  -g, --global            Install or update global plugin (~/.gemini/config/plugins/agy-matt) from GitHub
   --update-projects <DIR> Scan workspace root <DIR> and update all projects with .agents/plugins/agy-matt from GitHub
   -r, --repo <OWNER/REPO> GitHub repository (default: satriyabajuhitam/agy-matt)
   -b, --branch <BRANCH>   GitHub branch for archive fallback (default: main)
@@ -56,8 +54,8 @@ Examples:
   # Install or update current project from GitHub
   curl -fsSL https://raw.githubusercontent.com/satriyabajuhitam/agy-matt/main/scripts/install.sh | bash
 
-  # Update global plugin and all workspace projects from GitHub
-  curl -fsSL https://raw.githubusercontent.com/satriyabajuhitam/agy-matt/main/scripts/install.sh | bash -s -- --global --update-projects /srv/agy-workspaces
+  # Update all workspace projects from GitHub
+  curl -fsSL https://raw.githubusercontent.com/satriyabajuhitam/agy-matt/main/scripts/install.sh | bash -s -- --update-projects /srv/agy-workspaces
 
   # Install into specific project directory
   ./scripts/install.sh /srv/workspaces/my-app
@@ -76,8 +74,13 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     -g|--global)
-      UPDATE_GLOBAL=true
-      shift
+      echo "Error: Global installation ($1) is prohibited under workspace-scoped distribution." >&2
+      echo "Install strictly into a project workspace (.agents/plugins/agy-matt) instead:" >&2
+      echo "  ./scripts/install.sh                  # Install into ./.agents/plugins/agy-matt" >&2
+      echo "  ./scripts/install.sh <dir>            # Install into <dir>/.agents/plugins/agy-matt" >&2
+      echo "  ./scripts/install.sh --update-projects <workspace-root>" >&2
+      echo "To remove legacy global artifacts, run: ./uninstall.sh --purge-global" >&2
+      exit 1
       ;;
     --update-projects|--scan)
       if [[ -z "${2:-}" ]]; then
@@ -144,8 +147,50 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+validate_repo_slug() {
+  local val="$1"
+  if [[ ! "$val" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "$val" == *".."* ]]; then
+    echo "Error: Invalid --repo '$val'; expected 'owner/repo' without traversal segments." >&2
+    exit 1
+  fi
+  local owner="${val%%/*}"
+  local name="${val#*/}"
+  if [[ "$owner" == "." || "$name" == "." ]]; then
+    echo "Error: Invalid --repo '$val'; '.' is not permitted as owner or repository name." >&2
+    exit 1
+  fi
+}
+
+validate_branch_name() {
+  local val="$1"
+  if [[ ! "$val" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "$val" == *".."* ]] || [[ "$val" == *"//"* ]] || [[ "$val" == /* ]] || [[ "$val" == .* ]] || [[ "$val" == -* ]] || [[ "$val" == */ ]] || [[ "$val" == *. ]] || [[ "$val" == *.lock ]]; then
+    echo "Error: Invalid --branch '$val'; traversal and leading dash characters are forbidden." >&2
+    exit 1
+  fi
+}
+
+validate_http_url() {
+  local label="$1"
+  local val="$2"
+  if [[ ! "$val" =~ ^https?://[^[:space:]/]+([/?#:][^[:space:]]*)?$ ]]; then
+    echo "Error: Invalid ${label} '${val}'; only http:// and https:// URLs without whitespace are permitted." >&2
+    exit 1
+  fi
+}
+
+validate_repo_slug "${REPO}"
+validate_branch_name "${BRANCH}"
+validate_http_url "--base-url" "${BASE_URL}"
+BASE_URL="${BASE_URL%/}"
+if [[ -n "${RELEASE_URL_OVERRIDE}" ]]; then
+  validate_http_url "--release-url" "${RELEASE_URL_OVERRIDE}"
+fi
+if [[ -n "${BRANCH_URL_OVERRIDE}" ]]; then
+  validate_http_url "--branch-url" "${BRANCH_URL_OVERRIDE}"
+fi
+
 INSTALL_SINGLE_PROJECT=true
-if [[ "$HAS_EXPLICIT_TARGET" == "false" && ( "$UPDATE_GLOBAL" == "true" || -n "$SCAN_ROOT" ) ]]; then
+if [[ "$HAS_EXPLICIT_TARGET" == "false" && -n "$SCAN_ROOT" ]]; then
   INSTALL_SINGLE_PROJECT=false
 fi
 
@@ -180,9 +225,6 @@ if [[ -n "$RESOLVED_TARGET" ]]; then
   echo "Target Project:    ${RESOLVED_TARGET}"
   echo "Plugin Target:     ${RESOLVED_TARGET}/.agents/plugins/agy-matt"
 fi
-if [[ "$UPDATE_GLOBAL" == "true" ]]; then
-  echo "Global Target:     ${HOME}/.gemini/config/plugins/agy-matt"
-fi
 if [[ -n "$SCAN_ROOT" ]]; then
   echo "Projects Scan:     $(cd "$SCAN_ROOT" && pwd)"
 fi
@@ -209,14 +251,22 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Download helper with strict bounded timeouts (connect-timeout 10, max-time 120)
+# Download helper with strict bounded timeouts (connect-timeout 10, max-time 120) and http(s) scheme restriction
 fetch_url() {
   local url="$1"
   local output_file="$2"
+  if [[ ! "$url" =~ ^https?://[^[:space:]/]+([/?#:][^[:space:]]*)?$ ]]; then
+    echo "Error: Invalid URL scheme '${url}'; only http:// and https:// URLs are permitted." >&2
+    return 1
+  fi
   if [[ "$DOWNLOADER" == "curl" ]]; then
-    curl -fsSL --connect-timeout 10 --max-time 120 "$url" -o "$output_file"
+    curl -fsSL --proto '=http,https' --proto-redir '=http,https' --connect-timeout 10 --max-time 120 -o "$output_file" -- "$url"
   else
-    wget -q --timeout 120 "$url" -O "$output_file"
+    if [[ "$url" == https://* ]]; then
+      wget -q --https-only --max-redirect=5 --timeout 120 -O "$output_file" -- "$url"
+    else
+      wget -q --max-redirect=5 --timeout 120 -O "$output_file" -- "$url"
+    fi
   fi
 }
 
@@ -227,6 +277,63 @@ DOWNLOAD_STRATEGY=""
 ARCHIVE_FILE="${TMP_DIR}/bundle.tar.gz"
 STAGING_DIR="${TMP_DIR}/staging"
 mkdir -p "${STAGING_DIR}"
+
+validate_confined_symlinks() {
+  local root_dir="$1"
+  if command -v python3 >/dev/null 2>&1; then
+    if ! python3 -c '
+import os, sys
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve()
+for cur, dirs, files in os.walk(root, followlinks=False):
+    for name in (*dirs, *files):
+        entry = Path(cur) / name
+        if entry.is_symlink():
+            raw = os.readlink(entry)
+            if "\x00" in raw or raw.startswith("/") or os.path.isabs(raw):
+                print(f"Error: Staged bundle contains an unsafe absolute symlink: {entry} -> {raw!r}", file=sys.stderr)
+                sys.exit(1)
+            try:
+                resolved = entry.resolve(strict=True)
+            except OSError:
+                print(f"Error: Staged bundle contains a broken or cyclic symlink: {entry}", file=sys.stderr)
+                sys.exit(1)
+            if resolved == root or not resolved.is_relative_to(root):
+                print(f"Error: Staged bundle contains an escaping symlink: {entry} -> {raw!r}", file=sys.stderr)
+                sys.exit(1)
+' "${root_dir}"; then
+      exit 1
+    fi
+  else
+    local root_real
+    root_real="$(cd -P "${root_dir}" && pwd)"
+    while IFS= read -r -d '' link_path; do
+      local raw_target
+      raw_target="$(readlink "${link_path}" || true)"
+      if [[ "${raw_target}" == /* ]]; then
+        echo "Error: Staged bundle contains an unsafe absolute symlink: ${link_path} -> ${raw_target}" >&2
+        exit 1
+      fi
+      if [[ ! -e "${link_path}" ]]; then
+        echo "Error: Staged bundle contains a broken or cyclic symlink: ${link_path}" >&2
+        exit 1
+      fi
+      local target_real
+      if [[ -d "${link_path}" ]]; then
+        target_real="$(cd -P "${link_path}" && pwd)"
+      else
+        local link_dir
+        link_dir="$(cd -P "$(dirname "${link_path}")" && pwd)"
+        target_real="$(cd -P "$(dirname "${link_dir}/${raw_target}")" && pwd)/$(basename "${raw_target}")"
+      fi
+      if [[ "${target_real}" == "${root_real}" || "${target_real}" != "${root_real}/"* ]]; then
+        echo "Error: Staged bundle contains an escaping symlink: ${link_path} -> ${raw_target}" >&2
+        exit 1
+      fi
+    done < <(find "${root_dir}" -type l -print0)
+  fi
+}
 
 stage_runtime_assets_from_dir() {
   local unpacked_root="$1"
@@ -263,7 +370,7 @@ stage_runtime_assets_from_dir() {
       echo "Error: Branch archive asset '${asset}' is not readable: ${source_path}" >&2
       exit 1
     fi
-    if ! cp -R "${source_path}" "${STAGING_DIR}/${asset}"; then
+    if ! cp -RP "${source_path}" "${STAGING_DIR}/${asset}"; then
       echo "Error: Failed to copy branch archive asset '${asset}' to staging" >&2
       exit 1
     fi
@@ -298,7 +405,7 @@ else
       tar -xzf "${BRANCH_ARCHIVE}" -C "${EXTRACT_TMP}"
       UNPACKED_ROOT=$(find "${EXTRACT_TMP}" -mindepth 1 -maxdepth 1 -type d | head -n 1)
       stage_runtime_assets_from_dir "${UNPACKED_ROOT}"
-    elif command -v git >/dev/null 2>&1 && git clone --depth 1 --branch "${BRANCH}" "${BASE_URL}/${REPO}.git" "${EXTRACT_TMP}/repo" >/dev/null 2>&1; then
+    elif command -v git >/dev/null 2>&1 && git clone --depth 1 --branch "${BRANCH}" -- "${BASE_URL}/${REPO}.git" "${EXTRACT_TMP}/repo" >/dev/null 2>&1; then
       DOWNLOAD_STRATEGY="git-clone"
       echo "✓ Successfully cloned branch archive from GitHub."
       stage_runtime_assets_from_dir "${EXTRACT_TMP}/repo"
@@ -312,18 +419,21 @@ else
   fi
 fi
 
-# Verify plugin manifest exists in staging
-if [[ ! -f "${STAGING_DIR}/plugin.json" ]]; then
-  echo "Error: Extracted archive does not contain plugin.json." >&2
-  exit 1
-fi
-
 # Clean out developer artifacts and caches from staging
 rm -rf "${STAGING_DIR}/.git" "${STAGING_DIR}/evals" "${STAGING_DIR}/tests" "${STAGING_DIR}/docs" \
        "${STAGING_DIR}/PROJECT_STATE.md" "${STAGING_DIR}/ARCHITECTURE.md" "${STAGING_DIR}/.agents" \
        "${STAGING_DIR}/.scratch" "${STAGING_DIR}/CODING_STANDARDS.md" "${STAGING_DIR}/GLOSSARY.md"
 find "${STAGING_DIR}" -depth -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
 find "${STAGING_DIR}" -type f \( -name "*.pyc" -o -name ".DS_Store" -o -name "Thumbs.db" -o -name "*.swp" \) -delete 2>/dev/null || true
+
+# Reject unsafe, broken, or escaping symlinks in staged bundle before manifest inspection
+validate_confined_symlinks "${STAGING_DIR}"
+
+# Verify plugin manifest exists in staging
+if [[ ! -f "${STAGING_DIR}/plugin.json" ]]; then
+  echo "Error: Extracted archive does not contain plugin.json." >&2
+  exit 1
+fi
 
 # Ensure executable permissions on scripts and hooks
 if [[ -d "${STAGING_DIR}/scripts" ]]; then
@@ -494,56 +604,6 @@ check_consumer_script_drift() {
   return 0
 }
 
-link_global_cli() {
-  local global_target="$1"
-  local local_bin_dir="${HOME}/.local/bin"
-  local cli_symlink="${local_bin_dir}/agy-matt"
-  local cli_target="${global_target}/scripts/agy-matt"
-
-  if mkdir -p "${local_bin_dir}" 2>/dev/null && [[ -d "${local_bin_dir}" && -w "${local_bin_dir}" ]] && ln -sfn "${cli_target}" "${cli_symlink}" 2>/dev/null; then
-    echo "Linked global CLI: ${cli_symlink} -> ${cli_target}"
-  else
-    echo "Warning: Unable to create global CLI symlink at ${cli_symlink} (${local_bin_dir} is not writable)." >&2
-    echo "Advisory: Add ${global_target}/scripts to your PATH (e.g. export PATH=\"${global_target}/scripts:\$PATH\") to run 'agy-matt' globally." >&2
-  fi
-  return 0
-}
-
-update_global_plugin() {
-  local global_plugins_dir="${HOME}/.gemini/config/plugins"
-  local global_target="${global_plugins_dir}/agy-matt"
-
-  if [[ -L "${global_target}" ]]; then
-    echo "Notice: Global plugin at ${global_target} is a symlink ($(readlink "${global_target}" || true)); skipping physical overwrite."
-    link_global_cli "${global_target}"
-    return 0
-  fi
-
-  if [[ -d "${global_target}/.git" && -z "${RELEASE_URL_OVERRIDE}" && -z "${BRANCH_URL_OVERRIDE}" ]]; then
-    echo "Updating global GitHub clone at ${global_target}..."
-    if git -C "${global_target}" pull --ff-only origin "${BRANCH}"; then
-      echo "Updated global GitHub clone: ${global_target}"
-      link_global_cli "${global_target}"
-      return 0
-    else
-      echo "Error: Failed to fast-forward global GitHub clone at ${global_target}." >&2
-      return 1
-    fi
-  fi
-
-  if ! mkdir -p "${global_plugins_dir}" 2>/dev/null || [[ ! -w "${global_plugins_dir}" ]]; then
-    echo "Error: Global plugins directory '${global_plugins_dir}' is not writable." >&2
-    exit 1
-  fi
-
-  if [[ -d "${global_target}" ]]; then
-    rm -rf "${global_target}"
-  fi
-  cp -R "${STAGING_DIR}" "${global_target}"
-  echo "Updated global bundle: ${global_target}"
-  link_global_cli "${global_target}"
-}
-
 update_scanned_projects() {
   local scan_dir
   scan_dir="$(cd "$1" && pwd)"
@@ -583,13 +643,6 @@ if [[ -n "$RESOLVED_TARGET" ]]; then
   LAST_PLUGIN_TARGET="${RESOLVED_TARGET}/.agents/plugins/agy-matt"
 fi
 
-if [[ "$UPDATE_GLOBAL" == "true" ]]; then
-  update_global_plugin
-  if [[ -z "$LAST_PLUGIN_TARGET" && -d "${HOME}/.gemini/config/plugins/agy-matt" ]]; then
-    LAST_PLUGIN_TARGET="${HOME}/.gemini/config/plugins/agy-matt"
-  fi
-fi
-
 if [[ -n "$SCAN_ROOT" ]]; then
   update_scanned_projects "$SCAN_ROOT"
 fi
@@ -601,7 +654,7 @@ if [[ -n "$LAST_PLUGIN_TARGET" && -d "$LAST_PLUGIN_TARGET" ]]; then
   SUMMARY_DEST="${LAST_PLUGIN_TARGET}"
   SUMMARY_ASSETS="${SKILLS_COUNT} Skills, ${AGENTS_COUNT} Subagents, ${RULES_COUNT} Rules"
 else
-  SUMMARY_DEST="${SCAN_ROOT:-global}"
+  SUMMARY_DEST="${SCAN_ROOT:-workspace}"
   SUMMARY_ASSETS="Bundle synchronized from GitHub"
 fi
 

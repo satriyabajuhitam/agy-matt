@@ -6,7 +6,7 @@ Public-seam behavioral tests for Ticket 07: Unified Plugin CLI (`scripts/agy-mat
 - [CLI-01] Unified scripts/agy-matt dispatch across all 8 canonical subcommands
 - [CLI-02] Thin backward-compatible shell shims preserve flags, sanitized output, STOP TURN, and full 40-char SHA fidelity
 - [ERR-CLI-01] Invalid subcommands, phases, verdicts, missing args, and mutually exclusive flags fail fast without disk mutations
-- [EDGE-CLI-01] Symlinked agy-matt from nested consumer subdir resolves plugin package & consumer workspace independently
+- [EDGE-CLI-01] Workspace-scoped .agents/plugins/agy-matt/scripts/agy-matt from nested consumer subdir resolves plugin package & consumer workspace cleanly
 """
 
 from __future__ import annotations
@@ -689,21 +689,24 @@ class TestUnifiedCli(unittest.TestCase):
                     self.assertEqual((feat_dir / "state.json").read_bytes(), state_bytes_before)
                     self.assertEqual((feat_dir / "task-graph.md").read_bytes(), tg_bytes_before)
 
-    def test_edge_cli_01_symlinked_binary_from_nested_consumer_subdir(self) -> None:
+    def test_edge_cli_01_workspace_scoped_binary_from_nested_consumer_subdir(self) -> None:
         """
-        [EDGE-CLI-01]: Symlinked ~/.local/bin/agy-matt -> <plugin>/scripts/agy-matt invoked
-        from <consumer>/packages/web/src/ resolves plugin package strictly from <plugin>/scripts/agy_matt/
+        [EDGE-CLI-01]: Workspace-scoped <consumer>/.agents/plugins/agy-matt/scripts/agy-matt invoked
+        from <consumer>/packages/web/src/ (both via relative ../../../.agents/plugins/agy-matt/scripts/agy-matt
+        and absolute path) with zero ~/.local/bin/agy-matt and zero ~/.gemini/config/plugins/agy-matt
+        resolves plugin package strictly from <consumer>/.agents/plugins/agy-matt/scripts/agy_matt/
         (immune to consumer scripts/internal/ poisoning) while discovering <consumer>/.scratch/.
         """
         with tempfile.TemporaryDirectory() as tmpdir:
             base = Path(tmpdir)
-            plugin_root = _install_plugin_copy(base / "global-plugin" / "agy-matt")
-            bin_dir = base / "home" / ".local" / "bin"
-            bin_dir.mkdir(parents=True)
-            symlink_bin = bin_dir / "agy-matt"
-            symlink_bin.symlink_to(plugin_root / "scripts" / "agy-matt")
+            isolated_home = base / "home"
+            isolated_home.mkdir(parents=True)
 
             consumer_root = base / "consumer-project"
+            plugin_root = _install_plugin_copy(consumer_root / ".agents" / "plugins" / "agy-matt")
+            plugin_bin_abs = plugin_root / "scripts" / "agy-matt"
+            plugin_bin_rel = "../../../.agents/plugins/agy-matt/scripts/agy-matt"
+
             nested_cwd = consumer_root / "packages" / "web" / "src"
             nested_cwd.mkdir(parents=True)
             feat_dir, _ = _seed_feature_workspace(consumer_root, with_git=True, with_initial_state=True)
@@ -724,12 +727,16 @@ class TestUnifiedCli(unittest.TestCase):
             (poison_internal / "implement_spawn.py").write_text(poison_code, encoding="utf-8")
             (poison_internal / "execution_state.py").write_text(poison_code, encoding="utf-8")
 
+            self.assertFalse((isolated_home / ".local" / "bin" / "agy-matt").exists())
+            self.assertFalse((isolated_home / ".gemini" / "config" / "plugins" / "agy-matt").exists())
+
             env = dict(os.environ)
+            env["HOME"] = str(isolated_home)
             env["PYTHONPATH"] = str(consumer_root)
 
-            # 1. status --json from nested subdir without --root
+            # 1. status --json from nested subdir via relative workspace-scoped path without --root
             proc_status = subprocess.run(
-                [str(symlink_bin), "status", "--json"],
+                [plugin_bin_rel, "status", "--json"],
                 cwd=str(nested_cwd),
                 env=env,
                 capture_output=True,
@@ -741,9 +748,9 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertEqual(Path(payload["featureDir"]).resolve(), feat_dir.resolve())
             self.assertFalse(poison_sentinel.exists())
 
-            # 2. render from nested subdir without --root
+            # 2. render from nested subdir via absolute workspace-scoped path without --root
             proc_render = subprocess.run(
-                [str(symlink_bin), "render"],
+                [str(plugin_bin_abs), "render"],
                 cwd=str(nested_cwd),
                 env=env,
                 capture_output=True,
@@ -755,7 +762,7 @@ class TestUnifiedCli(unittest.TestCase):
 
             # 3. spawn --help from nested subdir with poisoning PYTHONPATH
             proc_spawn = subprocess.run(
-                [str(symlink_bin), "spawn", "--help"],
+                [plugin_bin_rel, "spawn", "--help"],
                 cwd=str(nested_cwd),
                 env=env,
                 capture_output=True,
@@ -770,7 +777,7 @@ class TestUnifiedCli(unittest.TestCase):
             env_spawn["AGY_TEST_MODE"] = "1"
             env_spawn["AGY_SPAWN_TABS"] = "0"
             proc_spawn_frontier = subprocess.run(
-                [str(symlink_bin), "spawn", "--frontier"],
+                [plugin_bin_rel, "spawn", "--frontier"],
                 cwd=str(nested_cwd),
                 env=env_spawn,
                 capture_output=True,
@@ -780,9 +787,9 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertIn("02", proc_spawn_frontier.stdout)
             self.assertFalse(poison_sentinel.exists())
 
-            # Unclaim 02 via agy-matt spawn --unclaim 02
+            # 5. Unclaim 02 via absolute workspace-scoped agy-matt spawn --unclaim 02
             proc_spawn_unclaim = subprocess.run(
-                [str(symlink_bin), "spawn", "--unclaim", "02", "--root", str(consumer_root)],
+                [str(plugin_bin_abs), "spawn", "--unclaim", "02", "--root", str(consumer_root)],
                 cwd=str(nested_cwd),
                 env=env_spawn,
                 capture_output=True,
@@ -790,6 +797,10 @@ class TestUnifiedCli(unittest.TestCase):
             )
             self.assertEqual(proc_spawn_unclaim.returncode, 0, msg=proc_spawn_unclaim.stderr)
             self.assertFalse(poison_sentinel.exists())
+
+            self.assertFalse((isolated_home / ".local" / "bin" / "agy-matt").exists())
+            self.assertFalse((isolated_home / ".gemini" / "config" / "plugins" / "agy-matt").exists())
+            self.assertEqual(list(isolated_home.iterdir()), [])
 
     def test_cli_02_legacy_flags_reconcile_issues_dir_and_bootstrap_edge_cases(self) -> None:
         """
@@ -1296,6 +1307,111 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertIn("[ERR-SHARED-TREE-CONC]", proc_multi_reject.stderr)
             self.assertIn("**Status:** ready-for-agent", (root / ".scratch" / "alpha-sync" / "issues" / "01-core.md").read_text(encoding="utf-8"))
             self.assertIn("**Status:** ready-for-agent", (root / ".scratch" / "alpha-sync" / "issues" / "02-extra.md").read_text(encoding="utf-8"))
+
+    def test_cli_01_nine_canonical_subcommands_help_and_updater_reexports(self) -> None:
+        """
+        [CLI-01]: scripts/agy-matt --help exposes all 9 canonical subcommands
+        (spawn, claim, resolve, report, render, reconcile, spec, status, update),
+        `update --help` exits 0, and scripts.agy_matt re-exports updater public API.
+        """
+        import scripts.agy_matt as agy_matt
+        from scripts.agy_matt.cli import build_parser
+
+        expected_subcommands = (
+            "spawn",
+            "claim",
+            "resolve",
+            "report",
+            "render",
+            "reconcile",
+            "spec",
+            "status",
+            "update",
+        )
+        parser = build_parser()
+        subparsers_action = next(
+            a for a in parser._actions if isinstance(a, argparse._SubParsersAction)
+        )
+        for cmd in expected_subcommands:
+            self.assertIn(cmd, subparsers_action.choices, f"Missing canonical subcommand: {cmd}")
+
+        proc_help = subprocess.run(
+            [str(AGY_MATT_BIN), "--help"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc_help.returncode, 0, msg=proc_help.stderr)
+        for cmd in expected_subcommands:
+            self.assertIn(cmd, proc_help.stdout)
+
+        proc_upd_help = subprocess.run(
+            [str(AGY_MATT_BIN), "update", "--help"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc_upd_help.returncode, 0, msg=proc_upd_help.stderr)
+        for flag in (
+            "--root",
+            "--branch",
+            "--repo",
+            "--base-url",
+            "--release-url",
+            "--branch-url",
+            "--dry-run",
+            "--json",
+        ):
+            self.assertIn(flag, proc_upd_help.stdout)
+
+        for sym in (
+            "CANONICAL_RUNTIME_ASSETS",
+            "DEFAULT_REPO",
+            "DEFAULT_BRANCH",
+            "DEFAULT_BASE_URL",
+            "UpdateConfig",
+            "UpdateResult",
+            "UpdateError",
+            "UpdateValidationError",
+            "resolve_plugin_target",
+            "fetch_bundle_to_staging",
+            "validate_staged_bundle",
+            "atomic_swap_bundle",
+            "run_self_update",
+        ):
+            self.assertTrue(hasattr(agy_matt, sym), f"Missing re-export {sym} in scripts.agy_matt")
+            self.assertIn(sym, agy_matt.__all__)
+
+    def test_err_cli_04_invalid_update_arguments_fail_fast(self) -> None:
+        """
+        [ERR-CLI-04]: Invalid agy-matt update arguments (--repo, --branch, --base-url,
+        --unknown-flag) fail fast with exit 2, and non-existent --root fails with exit 1,
+        emitting actionable stderr without network calls or filesystem mutations.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            cases: list[tuple[list[str], int]] = [
+                (["update", "--repo", "invalid repo!"], 2),
+                (["update", "--branch", "../escape"], 2),
+                (["update", "--base-url", "file:///etc/passwd"], 2),
+                (["update", "--unknown-flag"], 2),
+                (["update", "--root", str(tmp / "nonexistent" / "xyz")], 1),
+            ]
+            for argv, expected_rc in cases:
+                with self.subTest(argv=argv):
+                    proc = subprocess.run(
+                        [str(AGY_MATT_BIN), *argv],
+                        cwd=str(tmp),
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(
+                        proc.returncode,
+                        expected_rc,
+                        msg=f"argv={argv} rc={proc.returncode} stderr={proc.stderr!r}",
+                    )
+                    self.assertTrue(proc.stderr.strip())
+                    self.assertNotIn("Traceback", proc.stderr)
 
 
 if __name__ == "__main__":

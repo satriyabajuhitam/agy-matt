@@ -89,7 +89,7 @@ When targeted double-verification commands fail during Step 4:
 ## 6. Runbook Resolution Recovery & Idempotency
 
 When executing Step 5 ticket resolution:
-- **Canonical CLI Invocation**: Use `agy-matt resolve <ticket-id> <commit-sha> --feature <feature-slug>` (or `.agents/plugins/agy-matt/scripts/agy-matt resolve <ticket-id> <commit-sha> --feature <feature-slug>` in consumer workspaces without a `PATH` symlink).
+- **Canonical CLI Invocation**: Use `.agents/plugins/agy-matt/scripts/agy-matt resolve <ticket-id> <commit-sha> --feature <feature-slug>`.
 - **Commit-Based Idempotency**: If `commit-sha` is already recorded in `reviewedCommits`, `agy-matt resolve` outputs an idempotent confirmation message with exit code 0.
 - **State Teardown Recovery**: If `execution-state.json` is missing or corrupted, `agy-matt resolve` logs a warning and reconstructs minimal state from git commits.
 

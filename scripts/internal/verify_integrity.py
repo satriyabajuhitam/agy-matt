@@ -11614,6 +11614,65 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     )
                 )
 
+            # [PARITY-04] [ERR-PARITY-04] Reject global scope / global CLI / self-symlink regressions
+            if channel == "install.sh":
+                errors.extend(self._check_forbidden_global_scope(script_path, "Installer 'install.sh'", content))
+
+            if channel in ("install.sh", "scripts/install.sh"):
+                link_cli_re = re.compile(r"\blink_global_cli\b")
+                link_cli_line = self._find_matching_line(content, link_cli_re)
+                if link_cli_line is not None:
+                    errors.append(
+                        ValidationError(
+                            script_path,
+                            "INSTALLER_PARITY_VIOLATION",
+                            f"Installer '{channel}' must not re-introduce 'link_global_cli' global CLI linking ([ERR-PARITY-04])",
+                            line=link_cli_line,
+                        )
+                    )
+                local_bin_re = re.compile(r"\.local/bin/(?:agy-matt|\$\{?PLUGIN_NAME\}?)")
+                local_bin_line = self._find_matching_line(content, local_bin_re)
+                if local_bin_line is not None:
+                    errors.append(
+                        ValidationError(
+                            script_path,
+                            "INSTALLER_PARITY_VIOLATION",
+                            f"Installer '{channel}' must not create '.local/bin/agy-matt' symlinks ([ERR-PARITY-04])",
+                            line=local_bin_line,
+                        )
+                    )
+
+            if channel == "scripts/enable-in-project.sh":
+                self_symlink_re = re.compile(
+                    r"""\bln\s+(?:-[a-zA-Z]+\s+)*-(?:[a-zA-Z]*s[a-zA-Z]*|-symbolic)\b(?:\s+-[a-zA-Z]+)*(?:\s+--)?\s+["']?\.\./\.\.(?:/|["'\s]|$)"""
+                )
+                self_symlink_line = self._find_matching_line(content, self_symlink_re)
+                if self_symlink_line is not None:
+                    errors.append(
+                        ValidationError(
+                            script_path,
+                            "INSTALLER_PARITY_VIOLATION",
+                            "Installer 'scripts/enable-in-project.sh' must not re-introduce self-hosting 'ln -sfn ../..' symlink creation ([ERR-PARITY-04])",
+                            line=self_symlink_line,
+                        )
+                    )
+
+        # [PARITY-04] [ERR-PARITY-04] Reject default SCOPE="global" in uninstall.sh
+        uninstall_sh = root / "uninstall.sh"
+        if uninstall_sh.is_file():
+            try:
+                uninstall_content = uninstall_sh.read_text(encoding="utf-8")
+            except Exception as exc:
+                errors.append(
+                    ValidationError(
+                        uninstall_sh,
+                        "FILE_READ_ERROR",
+                        f"Could not read uninstaller script 'uninstall.sh': {exc}",
+                    )
+                )
+            else:
+                errors.extend(self._check_forbidden_global_scope(uninstall_sh, "Uninstaller 'uninstall.sh'", uninstall_content))
+
         # [ERR-PARITY-03] Verify physical presence & executability of scripts/agy-matt and presence of scripts/agy_matt/__init__.py
         agy_matt_cli = root / "scripts" / "agy-matt"
         if not agy_matt_cli.is_file():
@@ -11642,6 +11701,192 @@ Upon completing TDD and compiler verification, report back via send_message adhe
                     "Missing required Plugin-Private Runtime Namespace package 'scripts/agy_matt/__init__.py' ([ERR-PARITY-03])",
                 )
             )
+
+        # [PARITY-04] [ERR-PARITY-04] Verify updater.py presence and update subcommand registration in cli.py
+        agy_matt_updater = root / "scripts" / "agy_matt" / "updater.py"
+        if not agy_matt_updater.is_file():
+            errors.append(
+                ValidationError(
+                    agy_matt_updater,
+                    "INSTALLER_PARITY_VIOLATION",
+                    "Missing required self-update engine module 'scripts/agy_matt/updater.py' ([ERR-PARITY-04])",
+                )
+            )
+
+        agy_matt_cli_py = root / "scripts" / "agy_matt" / "cli.py"
+        if not agy_matt_cli_py.is_file():
+            errors.append(
+                ValidationError(
+                    agy_matt_cli_py,
+                    "INSTALLER_PARITY_VIOLATION",
+                    "Missing required Unified Plugin CLI module 'scripts/agy_matt/cli.py' ([ERR-PARITY-04])",
+                )
+            )
+        else:
+            try:
+                cli_py_content = agy_matt_cli_py.read_text(encoding="utf-8")
+            except Exception as exc:
+                errors.append(
+                    ValidationError(
+                        agy_matt_cli_py,
+                        "FILE_READ_ERROR",
+                        f"Could not read 'scripts/agy_matt/cli.py': {exc}",
+                    )
+                )
+            else:
+                if not re.search(
+                    r"""(?m)^[ \t]*[^#\n]*\badd_parser\(\s*(?:\n[ \t]*)?(?:name\s*=\s*)?["']update["']""",
+                    cli_py_content,
+                ):
+                    errors.append(
+                        ValidationError(
+                            agy_matt_cli_py,
+                            "INSTALLER_PARITY_VIOLATION",
+                            "Unified Plugin CLI 'scripts/agy_matt/cli.py' is missing 'update' subcommand registration ([ERR-PARITY-04])",
+                        )
+                    )
+
+        return scanned, errors
+
+    @staticmethod
+    def _find_matching_line(content: str, pattern: re.Pattern[str]) -> int | None:
+        """Return the 1-based line number of the first line matching pattern, or None."""
+        for line_no, line_text in enumerate(content.splitlines(), start=1):
+            if pattern.search(line_text):
+                return line_no
+        return None
+
+    def _check_forbidden_global_scope(
+        self,
+        script_path: Path,
+        script_label: str,
+        content: str,
+    ) -> list[ValidationError]:
+        """Return INSTALLER_PARITY_VIOLATION if content declares default SCOPE='global'."""
+        scope_global_re = re.compile(
+            r"""^\s*(?:(?:local|export)\s+)?SCOPE\s*=\s*["']?(?:\$\{?SCOPE:-)?global\}?["']?(?=\s|;|#|$)"""
+        )
+        scope_line = self._find_matching_line(content, scope_global_re)
+        if scope_line is None:
+            return []
+        return [
+            ValidationError(
+                script_path,
+                "INSTALLER_PARITY_VIOLATION",
+                f"{script_label} must not re-introduce default SCOPE=\"global\" ([ERR-PARITY-04])",
+                line=scope_line,
+            )
+        ]
+
+    def _scan_doc_hygiene_content(
+        self,
+        file_path: Path,
+        rel_label: str,
+        content: str,
+    ) -> list[ValidationError]:
+        """Scan documentation content for prohibited global install/CLI patterns."""
+        errors: list[ValidationError] = []
+        prohibited_patterns: tuple[tuple[re.Pattern[str], str], ...] = (
+            (
+                re.compile(r"(?<![\w-])--global(?![\w-])"),
+                "prohibited '--global' installation/usage reference",
+            ),
+            (
+                re.compile(r"git\s+-C\s+\S*\.gemini/config/plugins/agy-matt\S*\s+pull\b"),
+                "prohibited global 'git -C ~/.gemini/config/plugins/agy-matt pull' instruction",
+            ),
+            (
+                re.compile(r"(?<![\w/])(?:(?:~|\$HOME|\$\{HOME\})/)?\.local/bin/agy-matt(?![\w-])"),
+                "prohibited global CLI path '~/.local/bin/agy-matt'",
+            ),
+            (
+                re.compile(r"(?<![\w/])(?:(?:~|\$HOME|\$\{HOME\})/)?\.gemini/config/plugins/agy-matt(?![\w-])"),
+                "prohibited global plugin path '~/.gemini/config/plugins/agy-matt'",
+            ),
+        )
+        for line_no, line_text in enumerate(content.splitlines(), start=1):
+            for pattern, description in prohibited_patterns:
+                if pattern.search(line_text):
+                    errors.append(
+                        ValidationError(
+                            file_path,
+                            "DOC_HYGIENE_VIOLATION",
+                            f"Workspace-scoped documentation violation in '{rel_label}': {description} ([ERR-DOC-HYG-01])",
+                            line=line_no,
+                        )
+                    )
+        return errors
+
+    def _scan_doc_hygiene_file(self, file_path: Path, rel_label: str) -> list[ValidationError]:
+        """Read a UTF-8 markdown file and scan it for prohibited global documentation patterns."""
+        try:
+            content = file_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return [
+                ValidationError(
+                    file_path,
+                    "FILE_READ_ERROR",
+                    f"Could not read '{rel_label}': {exc}",
+                )
+            ]
+        return self._scan_doc_hygiene_content(file_path, rel_label, content)
+
+    def validate_workspace_docs_hygiene(
+        self,
+        root_dir: Path | str = REPO_ROOT,
+    ) -> tuple[int, list[ValidationError]]:
+        """
+        [ERR-DOC-HYG-01] [EDGE-DOC-HYG-01] Validates workspace-scoped documentation hygiene:
+        - Enforces root AGENTS.md byte ceiling (<= 4096 bytes).
+        - Rejects re-introduced '--global', 'git -C ~/.gemini/config/plugins/agy-matt pull',
+          '~/.local/bin/agy-matt', or '~/.gemini/config/plugins/agy-matt' references across
+          AGENTS.md, README.md, and active non-retro skill runbooks (skills/**/*.md).
+        - Explicitly exempts skills/retro/ Consumer Plugin Boundary Guard references.
+        """
+        root = Path(root_dir)
+        errors: list[ValidationError] = []
+        scanned = 0
+        root_agents_max_bytes = 4096
+
+        agents_md = root / "AGENTS.md"
+        if agents_md.is_file():
+            scanned += 1
+            try:
+                raw_bytes = agents_md.read_bytes()
+                if len(raw_bytes) > root_agents_max_bytes:
+                    errors.append(
+                        ValidationError(
+                            agents_md,
+                            "DOC_HYGIENE_VIOLATION",
+                            f"Root 'AGENTS.md' exceeds Authoring-Only Root Manifesto ceiling of {root_agents_max_bytes} bytes (actual: {len(raw_bytes)} bytes) ([ERR-DOC-HYG-01])",
+                        )
+                    )
+                agents_content = raw_bytes.decode("utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(
+                    ValidationError(
+                        agents_md,
+                        "FILE_READ_ERROR",
+                        f"Could not read 'AGENTS.md': {exc}",
+                    )
+                )
+            else:
+                errors.extend(self._scan_doc_hygiene_content(agents_md, "AGENTS.md", agents_content))
+
+        readme_md = root / "README.md"
+        if readme_md.is_file():
+            scanned += 1
+            errors.extend(self._scan_doc_hygiene_file(readme_md, "README.md"))
+
+        skills_dir = root / "skills"
+        if skills_dir.is_dir():
+            for md_file in sorted(skills_dir.rglob("*.md")):
+                rel_to_skills = md_file.relative_to(skills_dir)
+                # [EDGE-DOC-HYG-01] Exempt skills/retro/ defense-in-depth Consumer Plugin Boundary Guard
+                if rel_to_skills.parts and rel_to_skills.parts[0] == "retro":
+                    continue
+                scanned += 1
+                errors.extend(self._scan_doc_hygiene_file(md_file, f"skills/{rel_to_skills.as_posix()}"))
 
         return scanned, errors
 
@@ -13707,11 +13952,17 @@ def run_integrity_check(
     if verbose or not polyglot_errors:
         reporter.report_success("Polyglot Verification Invariant across subagent definitions ([POLY-01])", polyglot_scanned)
 
-    # 3zp. Mechanical 11-asset installer parity gate across all four distribution channels ([PARITY-02], [ERR-PARITY-01])
+    # 3zp. Mechanical 11-asset installer parity gate across all four distribution channels ([PARITY-02], [PARITY-04], [ERR-PARITY-01], [ERR-PARITY-04])
     parity_scanned, parity_errors = manifest_validator.validate_installer_asset_parity(root_dir)
     all_errors.extend(parity_errors)
     if verbose or not parity_errors:
         reporter.report_success("11-asset installer parity & cache hygiene across distribution channels", parity_scanned)
+
+    # 3zp-hyg. Workspace-scoped documentation hygiene & root AGENTS.md ceiling ([ERR-DOC-HYG-01], [EDGE-DOC-HYG-01])
+    doc_hyg_scanned, doc_hyg_errors = manifest_validator.validate_workspace_docs_hygiene(root_dir)
+    all_errors.extend(doc_hyg_errors)
+    if verbose or not doc_hyg_errors:
+        reporter.report_success("workspace-scoped docs hygiene & root AGENTS.md ceiling ([ERR-DOC-HYG-01])", doc_hyg_scanned)
 
     # 3zq. Decommissioned implement-spec & canonical 25-skill suite enforcement ([DECOM-01], [ERR-DECOM-01], ADR 0050)
     decom_scanned, decom_errors = manifest_validator.validate_decommissioned_implement_spec(root_dir)

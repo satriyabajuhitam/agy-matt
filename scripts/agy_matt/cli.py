@@ -2,8 +2,8 @@
 scripts/agy_matt/cli.py
 
 Unified Plugin CLI entrypoint (`main(argv)`) for agy-matt.
-Exposes the 8 canonical subcommands:
-  claim, resolve, report, render, reconcile, spec, status, spawn
+Exposes the 9 canonical subcommands:
+  claim, resolve, report, render, reconcile, spec, status, spawn, update
 
 Operates strictly within the plugin-private scripts/agy_matt/ namespace,
 persisting state atomically via state.json v2 and rendering task-graph.md
@@ -51,6 +51,15 @@ from .state import (
     resolve_workspace_root,
     save_state,
     unclaim_ticket,
+)
+from .updater import (
+    DEFAULT_BASE_URL,
+    DEFAULT_BRANCH,
+    DEFAULT_REPO,
+    UpdateConfig,
+    UpdateError,
+    UpdateValidationError,
+    run_self_update,
 )
 
 __all__ = ["build_parser", "main"]
@@ -942,6 +951,36 @@ def _load_plugin_internal_module(module_filename: str, module_alias: str) -> Mod
     return module
 
 
+def _cmd_update(args: argparse.Namespace) -> int:
+    config = UpdateConfig(
+        root=getattr(args, "root", None),
+        repo=str(getattr(args, "repo", DEFAULT_REPO)),
+        branch=str(getattr(args, "branch", DEFAULT_BRANCH)),
+        base_url=str(getattr(args, "base_url", DEFAULT_BASE_URL)),
+        release_url=getattr(args, "release_url", None),
+        branch_url=getattr(args, "branch_url", None),
+        dry_run=bool(getattr(args, "dry_run", False)),
+        json_output=bool(getattr(args, "json_output", False)),
+    )
+    result = run_self_update(config)
+    if config.json_output:
+        sys.stdout.write(json.dumps(result.to_dict(), indent=2) + "\n")
+    else:
+        mode_label = "Dry-run validated" if result.dry_run else "Updated"
+        sys.stdout.write(
+            f"{mode_label} agy-matt plugin bundle:\n"
+            f"  Target:    {result.plugin_target}\n"
+            f"  Strategy:  {result.strategy}\n"
+            f"  Version:   {result.version or 'unknown'}\n"
+            f"  Assets:    {result.asset_count}/{result.asset_count} canonical runtime assets "
+            f"({result.skills_count} Skills, {result.agents_count} Subagents, {result.rules_count} Rules)\n"
+        )
+        if result.migrated_symlink:
+            sys.stdout.write("  Migration: Replaced legacy symlink with standalone physical directory\n")
+        sys.stdout.write(f"  Status:    {'DRY_RUN_SUCCESS' if result.dry_run else 'SUCCESS'}\n")
+    return 0
+
+
 def _run_spec(argv: Sequence[str]) -> int:
     mod = _load_plugin_internal_module("verify_spec.py", "agy_matt._internal_verify_spec")
     entry: object = getattr(mod, "main", None)
@@ -1097,6 +1136,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_status.add_argument("--json", action="store_true", help="Emit machine-readable JSON status")
     _add_workspace_flags(p_status)
 
+    p_update = subparsers.add_parser("update", help="Atomically update workspace plugin bundle from GitHub")
+    p_update.add_argument("--root", default=None, help="Consumer or repository workspace root")
+    p_update.add_argument("--branch", default=DEFAULT_BRANCH, help=f"GitHub branch for archive fallback (default: {DEFAULT_BRANCH})")
+    p_update.add_argument("--repo", default=DEFAULT_REPO, help=f"GitHub repository owner/name (default: {DEFAULT_REPO})")
+    p_update.add_argument("--base-url", dest="base_url", default=DEFAULT_BASE_URL, help=f"Base GitHub URL (default: {DEFAULT_BASE_URL})")
+    p_update.add_argument("--release-url", dest="release_url", default=None, help="Direct override URL for release tarball")
+    p_update.add_argument("--branch-url", dest="branch_url", default=None, help="Direct override URL for branch archive")
+    p_update.add_argument("--dry-run", dest="dry_run", action="store_true", help="Stage and validate bundle without modifying target")
+    p_update.add_argument("--json", dest="json_output", action="store_true", help="Emit machine-readable JSON output")
+
     # Dispatched directly in main() before argparse; registered here for --help.
     subparsers.add_parser("spec", add_help=False, help="Run living specification validator & delta reconciler")
     p_spawn = subparsers.add_parser("spawn", add_help=False, help="Run multi-wave Command Center tab spawner")
@@ -1161,10 +1210,12 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_reconcile(args)
         if cmd == "status":
             return _cmd_status(args)
-    except (StateValidationError, PathConfinementError) as exc:
+        if cmd == "update":
+            return _cmd_update(args)
+    except (StateValidationError, PathConfinementError, UpdateValidationError) as exc:
         sys.stderr.write(f"Error: {exc}\n")
         return 2
-    except (StateConflictError, StatePersistenceError, StateError, DagCycleError, FileNotFoundError, OSError, ValueError) as exc:
+    except (StateConflictError, StatePersistenceError, StateError, DagCycleError, UpdateError, FileNotFoundError, OSError, ValueError) as exc:
         sys.stderr.write(f"Error: {exc}\n")
         return 1
 

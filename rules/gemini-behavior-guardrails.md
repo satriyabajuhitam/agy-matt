@@ -36,7 +36,7 @@ Operational guardrails countering negative agent behavioral tendencies.
 ## 8. Anti-Scenario-Loss Invariant (Additive Scenario Discipline)
 - **Scenario Omission Trap**: Spec edits must never omit baseline scenarios.
 - **Additive Scenario Discipline**: Never omit baseline in `## MODIFIED Requirements`. Additive; unmentioned preserved; removals under `## REMOVED Requirements`.
-- **Mechanical Reconciliation**: Use `agy-matt spec --reconcile` (Additive Scenario Merging via `SpecReconciler`) to merge delta specs into living specs (`docs/specs/<domain>/spec.md`).
+- **Mechanical Reconciliation**: Use `.agents/plugins/agy-matt/scripts/agy-matt spec --reconcile` (Additive Scenario Merging via `SpecReconciler`) to merge delta specs into living specs (`docs/specs/<domain>/spec.md`).
 
 ## 9. Nested Code Block Fencing Invariant (4-Backtick Enclosing Invariant)
 - **Mandatory 4-Backtick Fencing**: Enclosing nested blocks or session briefs **MUST** use at least 4 backticks (` ````markdown ` opening and ` ```` ` closing).

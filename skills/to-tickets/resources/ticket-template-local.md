@@ -23,6 +23,6 @@
 1. Verify behavior with targeted test suite (`Verification` command above) asserting clean exit code 0.
 2. Verify static typing and compiler integrity with zero errors.
 3. Commit verified slice to Git HEAD (`git commit -m "feat(<scope>): <description>"`).
-4. Resolve ticket on disk by executing: `agy-matt resolve <ticket-id> <commit-sha> --feature <feature-slug>` (or `.agents/plugins/agy-matt/scripts/agy-matt resolve <ticket-id> <commit-sha> --feature <feature-slug>`) (atomically marks ticket as `Status: resolved`, records verified commit, and synchronizes `.scratch/<feature-slug>/task-graph.md` on disk; manual markdown edits strictly prohibited).
+4. Resolve ticket on disk by executing: `.agents/plugins/agy-matt/scripts/agy-matt resolve <ticket-id> <commit-sha> --feature <feature-slug>` (atomically marks ticket as `Status: resolved`, records verified commit, and synchronizes `.scratch/<feature-slug>/task-graph.md` on disk; manual markdown edits strictly prohibited).
 5. Conclude turn with Recommend-and-Stop: emit a concise 2-line completion confirmation and advise the operator to report back to the Command Center (CC). Strictly prohibited from generating downstream ticket starter prompts.
 
