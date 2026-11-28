@@ -1253,6 +1253,29 @@ Following the successful adaptation of Antigravity's native `/boost` engine in `
 - [x] **Phase 6: Semantic Security Audit (`/security-audit --fix`)**: PASSED — 0 Critical, 0 High, 0 Medium; 3 Low advisory notes (`.scratch/retro-boundary-and-three-stage-flow/security-audit.md`).
 - [x] **Phase 7: Pull Request & Spec Reconciliation (`/pr`)**: Merged into `main` ([#62](https://github.com/satriyabajuhitam/agy-matt/pull/62), `99e7a48`, living spec reconciled into `docs/specs/agy-matt/spec.md`).
 
+---
+
+## Track 65: Strict Workspace-Scoped GitHub Distribution, Isolated Physical Self-Hosting, & Atomic Self-Update (`workspace-scoped-github-distribution`) (Completed 🎉)
+
+- **Living Spec**: [`docs/specs/agy-matt/spec.md`](./docs/specs/agy-matt/spec.md) · Delta Spec: [`.scratch/workspace-scoped-github-distribution/spec.md`](./.scratch/workspace-scoped-github-distribution/spec.md)
+- **ADR**: [`ADR 0058`](./docs/adr/0058-strict-workspace-scoped-github-distribution-and-isolated-self-hosting.md)
+- **Task Graph**: [`.scratch/workspace-scoped-github-distribution/task-graph.md`](./.scratch/workspace-scoped-github-distribution/task-graph.md) (6/6 Tickets Resolved, PR #63 Merged at `2fbce1d`, `Stage III — Completed & Shipped`)
+- **Feature Branch**: `feat/workspace-scoped-github-distribution` (Merged & Cleaned Up)
+- **Pull Request**: [#63](https://github.com/satriyabajuhitam/agy-matt/pull/63) (Merged into `main` at `2fbce1d`)
+
+### Implementation Progress (6 / 6 Tickets Resolved — 100% Complete 🎉)
+- [x] [**`01-atomic-self-update-engine-and-cli.md`**](./.scratch/workspace-scoped-github-distribution/issues/01-atomic-self-update-engine-and-cli.md) *(Resolved in `164b870`)*: Added greenfield `scripts/agy_matt/updater.py` and 9th CLI subcommand `agy-matt update` (`--dry-run`, `--json`, `--branch`, `--repo`, `--release-url`, `--branch-url`) with 11-asset validation, 4-tier GitHub download cascade, Authoring-Root Self-Overwrite Guard, atomic sibling swap with rollback, automatic legacy symlink migration, and fail-safe Git submodule rejection.
+- [x] [**`02-prune-global-root-install-and-purge-uninstaller.md`**](./.scratch/workspace-scoped-github-distribution/issues/02-prune-global-root-install-and-purge-uninstaller.md) *(Resolved in `b6799ea`)*: Switched root `install.sh` and `uninstall.sh` to strictly workspace-scoped defaults, hard-rejected `--global`/`-g`/`--symlink`/`-s`/`--dev`, removed `~/.local/bin/agy-matt` linking, and added `uninstall.sh --purge-global`.
+- [x] [**`03-prune-global-remote-installer-and-defense-tests.md`**](./.scratch/workspace-scoped-github-distribution/issues/03-prune-global-remote-installer-and-defense-tests.md) *(Resolved in `124e106`)*: Removed `update_global_plugin()` and `link_global_cli()` from `scripts/install.sh`, enforced exit-1 rejection on `--global`/`-g`, retained `--update-projects <DIR>`, and aligned `tests/test_install.sh` & `tests/test_dual_scope_github.py` while keeping defense-in-depth guards intact.
+- [x] [**`04-isolated-physical-self-hosting-and-symlink-retirement.md`**](./.scratch/workspace-scoped-github-distribution/issues/04-isolated-physical-self-hosting-and-symlink-retirement.md) *(Resolved in `9a0a016`)*: Replaced `../..` self-hosting symlink with GitHub-backed physical isolation (`scripts/install.sh .` default + `--from-local` opt-in), retired `--dev`/`--symlink`/`-s`, and tightened `scripts/enable-in-project.sh --verify` to fail on symlinks.
+- [x] [**`05-authoring-root-manifesto-and-workspace-docs-hygiene.md`**](./.scratch/workspace-scoped-github-distribution/issues/05-authoring-root-manifesto-and-workspace-docs-hygiene.md) *(Resolved in `e318361`)*: Trimmed root `AGENTS.md` to <= 4096 bytes (**Authoring-Only Root Manifesto**), updated Operational Invariant #6, and audited `README.md`, `ARCHITECTURE.md`, skills, and rules to standardize on workspace-scoped `.agents/plugins/agy-matt/scripts/agy-matt`.
+- [x] [**`06-mechanical-parity-and-workspace-hygiene-validator.md`**](./.scratch/workspace-scoped-github-distribution/issues/06-mechanical-parity-and-workspace-hygiene-validator.md) *(Resolved in `12a3bab`)*: Extended `ManifestValidator.validate_installer_asset_parity()` and workspace docs hygiene checks in `scripts/internal/verify_integrity.py` to verify `updater.py`/`update` registration and reject regressions to default `SCOPE="global"`, global CLI linking, self-hosting `../..` symlinks, or `AGENTS.md` bloat.
+
+### Delivery & Verification Pipeline
+- [x] **Phase 5: Two-Axis Code Review (`/code-review --fix`)**: PASS — Remediated in `4210cac` (`.scratch/workspace-scoped-github-distribution/code-review.md`).
+- [x] **Phase 6: Semantic Security Audit (`/security-audit --fix`)**: PASSED — Remediated `SEC-01` & `SEC-02` in `a29691f`; 0 Critical, 0 High (`.scratch/workspace-scoped-github-distribution/security-audit.md`).
+- [x] **Phase 7: Pull Request & Spec Reconciliation (`/pr`)**: Merged into `main` ([#63](https://github.com/satriyabajuhitam/agy-matt/pull/63), `2fbce1d`, living spec reconciled into `docs/specs/agy-matt/spec.md`; Two-Step Safe Cutover completed across all 4 workspaces and legacy global install purged).
+
 
 
 
