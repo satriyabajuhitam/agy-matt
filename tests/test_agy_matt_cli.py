@@ -1297,6 +1297,111 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertIn("**Status:** ready-for-agent", (root / ".scratch" / "alpha-sync" / "issues" / "01-core.md").read_text(encoding="utf-8"))
             self.assertIn("**Status:** ready-for-agent", (root / ".scratch" / "alpha-sync" / "issues" / "02-extra.md").read_text(encoding="utf-8"))
 
+    def test_cli_01_nine_canonical_subcommands_help_and_updater_reexports(self) -> None:
+        """
+        [CLI-01]: scripts/agy-matt --help exposes all 9 canonical subcommands
+        (spawn, claim, resolve, report, render, reconcile, spec, status, update),
+        `update --help` exits 0, and scripts.agy_matt re-exports updater public API.
+        """
+        import scripts.agy_matt as agy_matt
+        from scripts.agy_matt.cli import build_parser
+
+        expected_subcommands = (
+            "spawn",
+            "claim",
+            "resolve",
+            "report",
+            "render",
+            "reconcile",
+            "spec",
+            "status",
+            "update",
+        )
+        parser = build_parser()
+        subparsers_action = next(
+            a for a in parser._actions if isinstance(a, argparse._SubParsersAction)
+        )
+        for cmd in expected_subcommands:
+            self.assertIn(cmd, subparsers_action.choices, f"Missing canonical subcommand: {cmd}")
+
+        proc_help = subprocess.run(
+            [str(AGY_MATT_BIN), "--help"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc_help.returncode, 0, msg=proc_help.stderr)
+        for cmd in expected_subcommands:
+            self.assertIn(cmd, proc_help.stdout)
+
+        proc_upd_help = subprocess.run(
+            [str(AGY_MATT_BIN), "update", "--help"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc_upd_help.returncode, 0, msg=proc_upd_help.stderr)
+        for flag in (
+            "--root",
+            "--branch",
+            "--repo",
+            "--base-url",
+            "--release-url",
+            "--branch-url",
+            "--dry-run",
+            "--json",
+        ):
+            self.assertIn(flag, proc_upd_help.stdout)
+
+        for sym in (
+            "CANONICAL_RUNTIME_ASSETS",
+            "DEFAULT_REPO",
+            "DEFAULT_BRANCH",
+            "DEFAULT_BASE_URL",
+            "UpdateConfig",
+            "UpdateResult",
+            "UpdateError",
+            "UpdateValidationError",
+            "resolve_plugin_target",
+            "fetch_bundle_to_staging",
+            "validate_staged_bundle",
+            "atomic_swap_bundle",
+            "run_self_update",
+        ):
+            self.assertTrue(hasattr(agy_matt, sym), f"Missing re-export {sym} in scripts.agy_matt")
+            self.assertIn(sym, agy_matt.__all__)
+
+    def test_err_cli_04_invalid_update_arguments_fail_fast(self) -> None:
+        """
+        [ERR-CLI-04]: Invalid agy-matt update arguments (--repo, --branch, --base-url,
+        --unknown-flag) fail fast with exit 2, and non-existent --root fails with exit 1,
+        emitting actionable stderr without network calls or filesystem mutations.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            cases: list[tuple[list[str], int]] = [
+                (["update", "--repo", "invalid repo!"], 2),
+                (["update", "--branch", "../escape"], 2),
+                (["update", "--base-url", "file:///etc/passwd"], 2),
+                (["update", "--unknown-flag"], 2),
+                (["update", "--root", str(tmp / "nonexistent" / "xyz")], 1),
+            ]
+            for argv, expected_rc in cases:
+                with self.subTest(argv=argv):
+                    proc = subprocess.run(
+                        [str(AGY_MATT_BIN), *argv],
+                        cwd=str(tmp),
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(
+                        proc.returncode,
+                        expected_rc,
+                        msg=f"argv={argv} rc={proc.returncode} stderr={proc.stderr!r}",
+                    )
+                    self.assertTrue(proc.stderr.strip())
+                    self.assertNotIn("Traceback", proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
