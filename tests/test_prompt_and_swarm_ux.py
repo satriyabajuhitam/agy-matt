@@ -4337,6 +4337,191 @@ class TestWorkerTabFrontierDrainingRejectionAndFinalDagBoundary(unittest.TestCas
         )
 
 
+class TestWorkspaceDocsHygieneAndCliStandardization(unittest.TestCase):
+    """
+    Tests for Ticket 05: Authoring-Only Root AGENTS.md Manifesto & Workspace-Scoped Runbook Hygiene.
+    Covers [DOC-HYG-01], [DOC-HYG-02], [CLI-05], [EDGE-CLI-02], and [EDGE-DOC-HYG-01].
+    """
+
+    MAIN_FLOW_RUNBOOKS: tuple[tuple[str, tuple[str, ...]], ...] = (
+        ("skills/to-spec/SKILL.md", ("spec",)),
+        ("skills/to-tickets/SKILL.md", ("render", "resolve", "report", "spawn")),
+        ("skills/implement/SKILL.md", ("resolve", "claim")),
+        ("skills/implement/references/error-handling-and-recovery.md", ("resolve",)),
+        ("skills/implement-spawn/SKILL.md", ("reconcile", "claim", "resolve", "spawn")),
+        ("skills/code-review/SKILL.md", ("report",)),
+        ("skills/security-audit/SKILL.md", ("resolve", "report")),
+        ("skills/pr/SKILL.md", ("resolve", "spec")),
+    )
+
+    def test_doc_hyg_01_lean_root_agents_manifesto(self) -> None:
+        """[DOC-HYG-01] Root AGENTS.md is <= 4096 bytes, retains Invariants #1-#6 and doc links, and drops duplicated catalogs."""
+        agents_path = REPO_ROOT / "AGENTS.md"
+        self.assertTrue(agents_path.is_file(), "Root AGENTS.md must exist")
+        raw_bytes = agents_path.read_bytes()
+        self.assertLessEqual(
+            len(raw_bytes),
+            4096,
+            f"Root AGENTS.md must be <= 4096 bytes, got {len(raw_bytes)} bytes",
+        )
+        content = raw_bytes.decode("utf-8")
+
+        for invariant_heading in (
+            "1. **Decoupled Plugin Architecture**",
+            "2. **Language Policy**",
+            "3. **Autonomous State Tracking**",
+            "4. **Session Startup Protocol**",
+            "5. **Pure Plugin Layout**",
+            "6. **Mandatory GitHub-First Release",
+        ):
+            self.assertIn(invariant_heading, content, f"AGENTS.md missing {invariant_heading}")
+
+        self.assertIn(".agents/plugins/agy-matt/scripts/agy-matt update", content)
+        self.assertIn("--update-projects", content)
+        self.assertNotIn("--global", content)
+        self.assertNotIn("~/.gemini/config/plugins/agy-matt", content)
+        self.assertNotIn("~/.local/bin/agy-matt", content)
+
+        for required_link in (
+            "ARCHITECTURE.md",
+            "PROJECT_STATE.md",
+            "plugin.json",
+            "docs/agents/issue-tracker.md",
+            "docs/agents/triage-labels.md",
+            "docs/agents/domain.md",
+        ):
+            self.assertIn(required_link, content, f"AGENTS.md must link to {required_link}")
+
+        _, link_errors = LinkIntegrityValidator().validate_file(agents_path, REPO_ROOT)
+        self.assertEqual(link_errors, [], f"AGENTS.md has broken internal links: {link_errors}")
+
+        for forbidden_catalog in (
+            "## Standalone Skills Completed",
+            "## Dedicated Subagents",
+            "## Rules Architecture & Master Composer",
+        ):
+            self.assertNotIn(
+                forbidden_catalog,
+                content,
+                f"Root AGENTS.md must not duplicate catalog section '{forbidden_catalog}'",
+            )
+
+    def test_doc_hyg_02_readme_and_runbook_cli_distribution_hygiene(self) -> None:
+        """[DOC-HYG-02] README.md, ARCHITECTURE.md, non-retro skills, and rules exclude --global/--dev/--symlink and PATH assumptions."""
+        readme_path = REPO_ROOT / "README.md"
+        readme_text = readme_path.read_text(encoding="utf-8")
+
+        self.assertIn("https://raw.githubusercontent.com/satriyabajuhitam/agy-matt/main/scripts/install.sh", readme_text)
+        self.assertIn(".agents/plugins/agy-matt/scripts/agy-matt update", readme_text)
+        self.assertIn("--copy", readme_text)
+        self.assertIn("--submodule", readme_text)
+        self.assertIn("./uninstall.sh --purge-global", readme_text)
+
+        for obsolete_flag in ("--global", "--dev", "--symlink", "~/.local/bin/agy-matt"):
+            self.assertNotIn(
+                obsolete_flag,
+                readme_text,
+                f"README.md must not document obsolete '{obsolete_flag}'",
+            )
+
+        retro_exempt = {
+            (REPO_ROOT / "skills" / "retro" / "SKILL.md").resolve(),
+            (REPO_ROOT / "skills" / "retro" / "resources" / "retro-artifact-template.md").resolve(),
+        }
+        doc_targets: list[Path] = [
+            REPO_ROOT / "README.md",
+            REPO_ROOT / "ARCHITECTURE.md",
+            *sorted((REPO_ROOT / "skills").rglob("*.md")),
+            *sorted((REPO_ROOT / "rules").rglob("*.md")),
+        ]
+        prohibited_patterns = (
+            re.compile(r"--global\b"),
+            re.compile(r"--dev\b"),
+            re.compile(r"--symlink\b"),
+            re.compile(r"~/\.local/bin/agy-matt"),
+            re.compile(r"without\s+(?:a\s+)?`?PATH`?\s+symlink", re.IGNORECASE),
+            re.compile(r"if\s+`?agy-matt`?\s+is\s+not\s+on\s+`?PATH`?", re.IGNORECASE),
+        )
+        for doc_path in doc_targets:
+            if doc_path.resolve() in retro_exempt:
+                continue
+            text = doc_path.read_text(encoding="utf-8")
+            rel = doc_path.relative_to(REPO_ROOT)
+            for pattern in prohibited_patterns:
+                self.assertIsNone(
+                    pattern.search(text),
+                    f"{rel} contains prohibited distribution/PATH pattern: {pattern.pattern}",
+                )
+
+        _, size_errors = ManifestValidator().validate_rule_size_limit(REPO_ROOT / "rules")
+        self.assertEqual(size_errors, [], f"Expanded rules/AGENTS.md exceeded 20,000 byte limit: {size_errors}")
+
+    def test_cli_05_and_edge_cli_02_main_flow_runbooks_workspace_scoped_cli(self) -> None:
+        """[CLI-05] [EDGE-CLI-02] Main Flow runbooks standardize on prefix-approvable .agents/plugins/agy-matt/scripts/agy-matt <subcommand>."""
+        validator = ManifestValidator()
+        legacy_chain_re = re.compile(
+            r'\[\s+-f\s+["\']\./scripts/(?:report-phase|resolve-ticket|claim-ticket|implement-spawn|verify-spec)\.sh["\']\s+\]\s+&&'
+        )
+        bare_cli_line_re = re.compile(
+            r"(?m)^[ \t]*(?:\$ )?agy-matt\s+(?:spec|render|claim|resolve|reconcile|report|spawn|status|update)\b"
+        )
+        bare_cli_inline_re = re.compile(
+            r"(?<!scripts/)`agy-matt\s+(?:spec|render|claim|resolve|reconcile|report|spawn|status|update)\s+(?:--|<|06|\.scratch|\[?TICKETS)"
+        )
+
+        for rel_path, expected_subcommands in self.MAIN_FLOW_RUNBOOKS:
+            full_path = REPO_ROOT / rel_path
+            self.assertTrue(full_path.is_file(), f"Missing Main Flow doc: {rel_path}")
+            content = full_path.read_text(encoding="utf-8")
+
+            self.assertIsNone(
+                legacy_chain_re.search(content),
+                f"{rel_path} still contains legacy shell fallback chain",
+            )
+            self.assertNotIn("~/.local/bin/agy-matt", content, f"{rel_path} must not reference ~/.local/bin/agy-matt")
+
+            for subcmd in expected_subcommands:
+                scoped_cmd_re = re.compile(
+                    rf"\.agents/plugins/agy-matt/scripts/agy-matt\s+{re.escape(subcmd)}\b"
+                )
+                self.assertRegex(
+                    content,
+                    scoped_cmd_re,
+                    f"{rel_path} must use workspace-scoped '.agents/plugins/agy-matt/scripts/agy-matt {subcmd}'",
+                )
+
+            self.assertIsNone(
+                bare_cli_line_re.search(content),
+                f"{rel_path} must not contain bare 'agy-matt <subcommand>' command lines",
+            )
+            self.assertIsNone(
+                bare_cli_inline_re.search(content),
+                f"{rel_path} must not contain bare inline `agy-matt <subcommand>` invocations",
+            )
+
+            for line in content.splitlines():
+                stripped = line.strip()
+                if stripped.startswith(".agents/plugins/agy-matt/scripts/agy-matt "):
+                    is_atomic, atomic_errs = validator.validate_atomic_command_discipline(stripped)
+                    self.assertTrue(
+                        is_atomic,
+                        f"{rel_path} CLI invocation fails atomic command discipline: {stripped} -> {atomic_errs}",
+                    )
+
+    def test_edge_doc_hyg_01_retro_boundary_guard_preserved(self) -> None:
+        """[EDGE-DOC-HYG-01] skills/retro boundary guards for ~/.gemini/config/plugins/agy-matt/** remain intact."""
+        retro_skill = (REPO_ROOT / "skills" / "retro" / "SKILL.md").read_text(encoding="utf-8")
+        retro_tmpl = (REPO_ROOT / "skills" / "retro" / "resources" / "retro-artifact-template.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("Consumer Plugin Boundary Guard", retro_skill)
+        self.assertIn("~/.gemini/config/plugins/agy-matt/**", retro_skill)
+        self.assertIn("~/.gemini/config/plugins/agy-matt/**", retro_tmpl)
+
+        _, errors = ManifestValidator().validate_retro_boundary_and_three_stage_invariants(REPO_ROOT)
+        self.assertEqual(errors, [], f"Retro boundary invariant errors: {errors}")
+
+
 if __name__ == "__main__":
     unittest.main()
 

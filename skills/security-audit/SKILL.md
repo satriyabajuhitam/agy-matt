@@ -137,12 +137,12 @@ When invoking `/security-audit`, developers and agents can invoke without argume
 
 ### Step 1: Scoping, Phase Start Claim & Attack Surface Identification ([PHASE-START-01], [REPT-01])
 1. **Phase Boundary Precondition Validation ([ERR-EXCL-02])**:
-   - When `/security-audit` is invoked in a fresh session tab without prior phase completion recorded in the task graph, the evaluation skill MUST inspect on-disk state (`task-graph.md` and prerequisite phase artifacts) via `agy-matt resolve --validate-phase-prerequisites security-audit --feature <feature-slug>` (or `.agents/plugins/agy-matt/scripts/agy-matt resolve --validate-phase-prerequisites security-audit --feature <feature-slug>`).
+   - When `/security-audit` is invoked in a fresh session tab without prior phase completion recorded in the task graph, the evaluation skill MUST inspect on-disk state (`task-graph.md` and prerequisite phase artifacts) via `.agents/plugins/agy-matt/scripts/agy-matt resolve --validate-phase-prerequisites security-audit --feature <feature-slug>`.
    - If prerequisite phase clearance (prior completion of Implementation Swarm Phase 4 and Two-Axis Code Review Phase 5) is absent, the skill MUST halt execution immediately with an actionable diagnostic notice directing the operator to return to the Command Center to obtain a contextual evaluation brief.
 2. **Phase Start Claim Protocol ([PHASE-START-01], [REPT-01])**:
-   - Claim active execution of the security audit phase to transition the phase status from `⏳ ready-for-audit` to `🟡 in-progress` in `.scratch/<feature-slug>/task-graph.md` on disk (using `.agents/plugins/agy-matt/scripts/agy-matt` in consumer workspaces without `PATH` symlink):
+   - Claim active execution of the security audit phase to transition the phase status from `⏳ ready-for-audit` to `🟡 in-progress` in `.scratch/<feature-slug>/task-graph.md` on disk:
    ```bash
-   agy-matt report security-audit --start --feature <feature-slug>
+   .agents/plugins/agy-matt/scripts/agy-matt report security-audit --start --feature <feature-slug>
    ```
    - *Note*: This validates that Phase 5 (`code-review`) has cleared with `PASS`, atomically updates `.scratch/<feature-slug>/task-graph.md` from `⏳ ready-for-audit` to `🟡 in-progress`, and sets `activePhase: "security-audit"` in `session.json` without network IPC.
 3. **Determine Target Scope ([AUTO-02], [DUDO-01])**:
@@ -261,9 +261,9 @@ After presenting the audit report and remediation diffs:
         git commit -m "fix(security): remediate critical and high security vulnerabilities"
         ```
      3. **Canonical Phase Reporting & Session Anchor Sync ([REMD-02])**:
-        The coordinator executes canonical `agy-matt report` with `--remediated` and `--commit-sha` (or `.agents/plugins/agy-matt/scripts/agy-matt report` in consumer workspaces without `PATH` symlink):
+        The coordinator executes canonical `.agents/plugins/agy-matt/scripts/agy-matt report` with `--remediated` and `--commit-sha`:
         ```bash
-        agy-matt report security-audit PASS --summary "Remediated security vulnerabilities" --remediated --commit-sha "$(git rev-parse --short HEAD)" --feature <feature-slug>
+        .agents/plugins/agy-matt/scripts/agy-matt report security-audit PASS --summary "Remediated security vulnerabilities" --remediated --commit-sha "$(git rev-parse --short HEAD)" --feature <feature-slug>
         ```
         This updates `.scratch/<feature-slug>/session.json` recording `remediated: true`, `commitSha`, and appends the commit to `reviewedCommits`.
      4. **Remediation Circuit Breaker Activation on Persistent Findings ([ERR-EVAL-01])**:
@@ -272,13 +272,13 @@ After presenting the audit report and remediation diffs:
         The coordinator concludes the turn immediately with **Recommend-and-Stop** upon seeing the conspicuous STOP TURN banner without authoring pull request descriptions, creating `.scratch/pr-body.md`, or calling `gh pr create` ([AIRGAP-02]).
 
 2. **Default Canonical Phase Reporting ([REPT-01], [CASC-01])**:
-   When `--fix` is not passed, execute canonical `agy-matt report` (or `.agents/plugins/agy-matt/scripts/agy-matt report` in consumer workspaces) to dispatch the standardized Key-Value signal (`SECURITY_AUDIT_RESULT`) to the Command Center and update `activePhase` in `.scratch/<feature-slug>/session.json`:
+   When `--fix` is not passed, execute canonical `.agents/plugins/agy-matt/scripts/agy-matt report` to dispatch the standardized Key-Value signal (`SECURITY_AUDIT_RESULT`) to the Command Center and update `activePhase` in `.scratch/<feature-slug>/session.json`:
    ```bash
    # If PASSED (clean or advisory only):
-   agy-matt report security-audit PASS --summary "0 Critical, 0 High findings" --feature <feature-slug>
+   .agents/plugins/agy-matt/scripts/agy-matt report security-audit PASS --summary "0 Critical, 0 High findings" --feature <feature-slug>
 
    # If BLOCKED (one or more Critical or High findings):
-   agy-matt report security-audit FAIL --summary "<count> Critical/High findings detected" --feature <feature-slug>
+   .agents/plugins/agy-matt/scripts/agy-matt report security-audit FAIL --summary "<count> Critical/High findings detected" --feature <feature-slug>
    ```
 
 3. **Strict PR Airgap Invariant & Prompt Emission Rejection ([AIRGAP-01], [AIRGAP-02], [ERR-EVAL-02])**:

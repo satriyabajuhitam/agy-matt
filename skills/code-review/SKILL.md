@@ -36,9 +36,9 @@ Conduct a strict, two-axis review of changes between `HEAD` and a specified fixe
    ```
    *If the ref is invalid or diff is empty, halt immediately with an explanatory error.*
 3. **Phase Start Claim Protocol ([PHASE-START-01], [REPT-01])**:
-   Before dispatching subagents, claim active execution of the code review phase to transition the phase status from `⏳ ready-for-review` to `🟡 in-progress` in `.scratch/<feature-slug>/task-graph.md` on disk (using `.agents/plugins/agy-matt/scripts/agy-matt` in consumer workspaces without `PATH` symlink):
+   Before dispatching subagents, claim active execution of the code review phase to transition the phase status from `⏳ ready-for-review` to `🟡 in-progress` in `.scratch/<feature-slug>/task-graph.md` on disk:
    ```bash
-   agy-matt report code-review --start --feature <feature-slug>
+   .agents/plugins/agy-matt/scripts/agy-matt report code-review --start --feature <feature-slug>
    ```
    *Note*: This validates that Phase 4 tickets are 100% resolved, sets `activePhase: "code-review"` in `.scratch/<feature-slug>/session.json`, and atomically updates `.scratch/<feature-slug>/task-graph.md` to `🟡 in-progress` without network IPC.
 
@@ -155,22 +155,22 @@ Upon synthesizing the on-disk review report and rendering verdicts across both a
         git commit -m "fix(review): remediate standards and spec review findings"
         ```
      3. **Canonical Phase Reporting & Session Anchor Sync ([REMD-02])**:
-        The coordinator executes canonical `agy-matt report` with `--remediated` and `--commit-sha` (or `.agents/plugins/agy-matt/scripts/agy-matt report` in consumer workspaces without `PATH` symlink):
+        The coordinator executes canonical `.agents/plugins/agy-matt/scripts/agy-matt report` with `--remediated` and `--commit-sha`:
         ```bash
-        agy-matt report code-review PASS --summary "Remediated review violations" --remediated --commit-sha "$(git rev-parse --short HEAD)" --feature <feature-slug>
+        .agents/plugins/agy-matt/scripts/agy-matt report code-review PASS --summary "Remediated review violations" --remediated --commit-sha "$(git rev-parse --short HEAD)" --feature <feature-slug>
         ```
         This updates `.scratch/<feature-slug>/session.json` recording `remediated: true`, `commitSha`, and appends the commit to `reviewedCommits`.
      4. **Recommend-and-Stop Protocol ([AIRGAP-01], [AIRGAP-02], [REMED-02])**:
         The coordinator concludes the turn immediately with **Recommend-and-Stop** upon seeing the conspicuous STOP TURN banner without authoring pull request descriptions, creating `.scratch/pr-body.md`, or calling `gh pr create` ([AIRGAP-02]). The remediation window immediately seals; the agent outputs the concise 2-line confirmation displaying the verdict and report path, directs the operator to return to the Command Center, and MUST NOT evaluate subsequent attack surfaces or emit downstream Main Flow commands (`/security-audit`, `/pr`) or on-demand `/retro` ([REMED-02]).
 
 3. **Default Canonical Phase Reporting ([CASC-01], [CASC-02])**:
-   When `--fix` is not passed, execute canonical `agy-matt report` (or `.agents/plugins/agy-matt/scripts/agy-matt report` in consumer workspaces) to update `.scratch/<feature-slug>/session.json` (`activePhase: "code-review"`) and output the conspicuous STOP TURN banner, providing prefix-approvable invocation across both plugin checkouts and consumer workspaces:
+   When `--fix` is not passed, execute canonical `.agents/plugins/agy-matt/scripts/agy-matt report` to update `.scratch/<feature-slug>/session.json` (`activePhase: "code-review"`) and output the conspicuous STOP TURN banner, providing prefix-approvable workspace-scoped invocation:
    ```bash
    # If both axes yield PASS / CONFORMANT:
-   agy-matt report code-review PASS --summary "Standards and Spec conformant" --feature <feature-slug>
+   .agents/plugins/agy-matt/scripts/agy-matt report code-review PASS --summary "Standards and Spec conformant" --feature <feature-slug>
 
    # If either axis yields FAIL or blocking non-conformance:
-   agy-matt report code-review FAIL --summary "Violations detected on <Standards/Spec> axis" --feature <feature-slug>
+   .agents/plugins/agy-matt/scripts/agy-matt report code-review FAIL --summary "Violations detected on <Standards/Spec> axis" --feature <feature-slug>
    ```
 
 4. **Strict PR Airgap Invariant ([AIRGAP-01], [AIRGAP-02])**:

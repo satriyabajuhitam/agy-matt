@@ -59,7 +59,7 @@ flowchart LR
 
 ### Method 1: Instant One-Liner (Recommended)
 
-Run this single command from your project root to download and set up the plugin:
+Run this single command from your project root to download and set up the workspace-scoped plugin bundle from GitHub:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/satriyabajuhitam/agy-matt/main/scripts/install.sh | bash
@@ -67,23 +67,18 @@ curl -fsSL https://raw.githubusercontent.com/satriyabajuhitam/agy-matt/main/scri
 
 ---
 
-### Method 2: Local Setup Script (`scripts/enable-in-project.sh`)
+### Method 2: Local Setup Script (`scripts/enable-in-project.sh` / `install.sh`)
 
-If you have cloned this repository locally, you can enable it in any project using the helper script:
+If you have cloned this repository locally, you can enable it in any project using the workspace installer:
 
-#### Standalone Copy (Default)
-Copies the self-contained plugin into your target project. Safe to commit into version control so everyone on your team has access immediately:
+#### Standalone Copy (Default, `--copy`)
+Copies the self-contained 11-asset plugin bundle into your target project's `.agents/plugins/agy-matt` directory without `.gitignore` pollution:
 
 ```bash
 # From within the agy-matt directory:
-./scripts/enable-in-project.sh /path/to/my-project
-```
-
-#### Symlink Mode (`--dev`)
-Creates a local symbolic link that updates in real-time as the source changes (ideal for local multi-repo workflows):
-
-```bash
-./scripts/enable-in-project.sh /path/to/my-project --dev
+./scripts/enable-in-project.sh /path/to/my-project --copy
+# Or via root installer:
+./install.sh --project /path/to/my-project --copy
 ```
 
 #### Git Submodule (`--submodule`)
@@ -107,14 +102,17 @@ Check that the plugin is properly installed and recognized:
 
 ### Updating from GitHub
 
-All installations and updates pull directly from GitHub (`satriyabajuhitam/agy-matt`):
+All installations and updates pull directly from GitHub (`satriyabajuhitam/agy-matt`) into workspace-scoped `.agents/plugins/agy-matt`:
 
 ```bash
-# Update current project from GitHub
+# Built-in atomic per-project self-update (recommended inside any consumer workspace):
+.agents/plugins/agy-matt/scripts/agy-matt update
+
+# Or re-install/update current project directly from GitHub:
 curl -fsSL https://raw.githubusercontent.com/satriyabajuhitam/agy-matt/main/scripts/install.sh | bash
 
-# Update global plugin (~/.gemini/config/plugins/agy-matt) and all projects under a workspace root
-curl -fsSL https://raw.githubusercontent.com/satriyabajuhitam/agy-matt/main/scripts/install.sh | bash -s -- --global --update-projects /path/to/workspaces
+# Update all projects containing .agents/plugins/agy-matt under a workspace root:
+curl -fsSL https://raw.githubusercontent.com/satriyabajuhitam/agy-matt/main/scripts/install.sh | bash -s -- --update-projects /path/to/workspaces
 ```
 
 ---
@@ -128,15 +126,18 @@ curl -fsSL https://raw.githubusercontent.com/satriyabajuhitam/agy-matt/main/scri
 
 ### Uninstallation
 
-To remove `agy-matt` from your project:
+To remove `agy-matt` from your project or clean up legacy global installations:
 
 ```bash
-# For Standalone Copy or Symlink Mode:
-rm -rf .agents/plugins/agy-matt
+# For Standalone Copy:
+./uninstall.sh --project /path/to/my-project
 
 # For Submodule Mode:
 git submodule deinit -f .agents/plugins/agy-matt
 git rm -f .agents/plugins/agy-matt
+
+# Purge legacy global plugin and CLI installation artifacts:
+./uninstall.sh --purge-global
 ```
 
 ---

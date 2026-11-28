@@ -83,9 +83,9 @@ Every ticket produced by `/to-tickets` must declare unambiguous, binding executi
    - **Absolute Ban on Free-Text Markdown Drafting of `task-graph.md` ([DISK-01])**:
      The LLM agent is strictly barred from free-text markdown drafting or manual synthesized editing of `task-graph.md`.
    - **Mandatory CLI Scaffolding Invocation ([DISK-01])**:
-     Immediately upon writing deconstructed ticket files to `.scratch/<feature-slug>/issues/`, the agent MUST invoke `agy-matt render` (or `.agents/plugins/agy-matt/scripts/agy-matt render` in consumer workspaces without `PATH` symlink):
+     Immediately upon writing deconstructed ticket files to `.scratch/<feature-slug>/issues/`, the agent MUST invoke workspace-scoped `.agents/plugins/agy-matt/scripts/agy-matt render`:
      ```bash
-     agy-matt render --feature <feature-slug>
+     .agents/plugins/agy-matt/scripts/agy-matt render --feature <feature-slug>
      ```
      The scaffolding engine scans ticket frontmatter from disk, validates topological acyclicity, and writes the canonical Modular Three-Stage Task Graph Cockpit directly and exclusively to `.scratch/<feature-slug>/task-graph.md` on the workspace filesystem:
      - **Stage I: Inception & Architecture (Command Center)**: Phases 1-3 (`/grill-with-docs`, `/to-spec`, `/to-tickets`) with commands, deliverables, and completion statuses.
@@ -156,7 +156,7 @@ Write each ticket as a separate file under `.scratch/<feature-slug>/issues/<NN>-
     1. Targeted verification asserting clean exit code 0 (`Verification` command).
     2. Static typing and compiler integrity with zero errors.
     3. Commit verified slice to Git HEAD (`git commit -m "feat(<scope>): <description>"`).
-    4. Resolve ticket on disk by executing canonical CLI resolution (`agy-matt resolve <ticket-id> <commit-sha> --feature <feature-slug>`, or `.agents/plugins/agy-matt/scripts/agy-matt resolve <ticket-id> <commit-sha> --feature <feature-slug>`), which atomically updates ticket frontmatter to `Status: resolved`, records verified commit SHA, and synchronizes `.scratch/<feature-slug>/task-graph.md` on disk (manual markdown edits strictly prohibited).
+    4. Resolve ticket on disk by executing canonical workspace-scoped CLI resolution (`.agents/plugins/agy-matt/scripts/agy-matt resolve <ticket-id> <commit-sha> --feature <feature-slug>`), which atomically updates ticket frontmatter to `Status: resolved`, records verified commit SHA, and synchronizes `.scratch/<feature-slug>/task-graph.md` on disk (manual markdown edits strictly prohibited).
     5. Conclude turn with Recommend-and-Stop: emit a concise 2-line completion confirmation and advise the operator to report back to the Command Center (CC).
 - **Prohibition on Legacy Ticket Cloning ([CLONE-01])**:
   - The ticket synthesizer is **strictly prohibited** from reading or copying markdown structures from legacy or arbitrary issue files across `.scratch/`.
@@ -199,7 +199,7 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
       - Whenever the user or worker indicates ticket completion, or when an operator returns to the Command Center session tab after executing a ticket in a worker session and provides input (or sends an update message/prompt), the Command Center agent MUST immediately autonomously re-scan `.scratch/<feature-slug>/task-graph.md` and `.scratch/<feature-slug>/issues/` on disk via `rescan_and_refresh_dashboard` ([REFRESH-01]).
       - The agent updates `.scratch/<feature-slug>/task-graph.md` directly on the workspace filesystem in-place with zero Brain UI Artifact mirroring ([REFRESH-01], [BAN-01]).
       - The refreshed on-disk task graph immediately reflects newly resolved tickets, updated active stage progress, and recalculated unblocked frontier tickets ([REFRESH-01]).
-    - **In-Place Task Dashboard Update ([REACT-01])**: Updates the Task Dashboard file (`task-graph.md`) in place via `rescan_and_refresh_dashboard` (or `agy-matt render --feature <feature-slug>` / `.agents/plugins/agy-matt/scripts/agy-matt render --feature <feature-slug>`):
+    - **In-Place Task Dashboard Update ([REACT-01])**: Updates the Task Dashboard file (`task-graph.md`) in place via `rescan_and_refresh_dashboard` (or `.agents/plugins/agy-matt/scripts/agy-matt render --feature <feature-slug>`):
       - Marks the completed ticket as `✅ resolved` with its verified commit SHA in the status progress table.
       - Updates the active frontier list and active stage indicators.
       - Recalculates the active unblocked frontier tickets based on resolved blockers.
@@ -226,7 +226,7 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
 
   - **Phase Routing State Machine & Dual-Domain Security Audit Gate ([ROUTE-01], [BRIEF-02], [ROUTE-03], [ROUTE-04])**:
     - **Inbound Verdict Signal Ingestion & Explicit Manual Override ([ROUTE-04])**:
-      When the Command Center receives an evaluation report or inspects results from `agy-matt report` (or `.agents/plugins/agy-matt/scripts/agy-matt report`), the Command Center parses the `verdict:` field (`PASS` or `FAIL`).
+      When the Command Center receives an evaluation report or inspects results from `.agents/plugins/agy-matt/scripts/agy-matt report`, the Command Center parses the `verdict:` field (`PASS` or `FAIL`).
       If the inbound review payload specifies `audit_required: true` OR the Command Center is invoked with `--audit` or `--force-audit`, Trigger H evaluation unconditionally sets `trigger_matched = True` regardless of pattern matching.
     - **Dual-Domain Attack Surface Matrix Evaluation ([ROUTE-01])**:
       On `verdict: PASS`, the Command Center evaluates the committed diff against the Dual-Domain Attack Surface Matrix:
@@ -299,7 +299,7 @@ Enforce the **Zero-Click Push Invariant** and ADR 0015 lean flow ergonomics by o
 - **Dual-Engine Multi-Ticket DAG Routing Matrix ([DUAL-ENG-01], [DUAL-ENG-02], [EDGE-DUAL-ENG-01])**:
   - **Frontier Size `1`** (Single Ticket) $\rightarrow$ Route to `/implement <ticket-path>` (1-turn `invoke_subagent` micro-swarm).
   - **Parallel Multi-Ticket Wave (`>= 2` orthogonal tickets)** $\rightarrow$ Route to **Native `/swarm` (`workspace: "share"`)** as the **primary engine** for parallel waves, providing isolated Git worktrees per `@author`, live Swarm UI observability, dynamic model switching, and sibling fault isolation (preserving Lazy Verifier Activation `[SWARM-COMP-01]`: no Turn 1 `swarm{action: "add"}` for `@verifier` wasting ~16,000 tokens; 1 `@verifier` per 2–4 `@author` workers).
-  - **Standalone Sidebar Tabs / Shared Working Tree** $\rightarrow$ Route to hardened [`/implement-spawn`](../implement-spawn/SKILL.md) (`agy-matt spawn --feature <slug> --frontier --auto`) with safe default `concurrency=1` (`--allow-shared-tree` opt-in for `> 1`), in-process multi-wave auto-chaining (`--frontier --auto` / `--native-watch`, `--single-wave` opt-in), and `[PROGRESS]` inactivity observability (`stall_timeout=600s`):
+  - **Standalone Sidebar Tabs / Shared Working Tree** $\rightarrow$ Route to hardened [`/implement-spawn`](../implement-spawn/SKILL.md) (`.agents/plugins/agy-matt/scripts/agy-matt spawn --feature <slug> --frontier --auto`) with safe default `concurrency=1` (`--allow-shared-tree` opt-in for `> 1`), in-process multi-wave auto-chaining (`--frontier --auto` / `--native-watch`, `--single-wave` opt-in), and `[PROGRESS]` inactivity observability (`stall_timeout=600s`):
     ````markdown
     ```bash
     /implement-spawn --feature <feature-slug> --frontier --auto
