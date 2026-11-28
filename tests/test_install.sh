@@ -72,10 +72,10 @@ fi
 echo "Test 2: --help and -h options"
 if [[ -x "$INSTALL_SCRIPT" ]]; then
   HELP_OUT=$("$INSTALL_SCRIPT" --help 2>&1 || true)
-  if echo "$HELP_OUT" | grep -iq "install"; then
-    pass "--help displays usage and installation instructions"
+  if echo "$HELP_OUT" | grep -iq "install" && ! echo "$HELP_OUT" | grep -q -- "--global" && ! echo "$HELP_OUT" | grep -q "\.gemini/config/plugins"; then
+    pass "--help displays workspace-scoped usage without --global or ~/.gemini instructions"
   else
-    fail "--help did not output expected text (got: $HELP_OUT)"
+    fail "--help output unexpected or still advertises --global (got: $HELP_OUT)"
   fi
 
   if "$INSTALL_SCRIPT" -h 2>&1 | grep -iq "Usage"; then
@@ -144,18 +144,24 @@ tar -czf "$BRANCH_TARBALL" -C "$MOCK_BRANCH_DIR" agy-matt-main
 
 # Start Python mock HTTP server
 MOCK_PORT_FILE="${TEST_TMP_DIR}/mock_port.txt"
+MOCK_REQ_LOG="${TEST_TMP_DIR}/mock_requests.log"
+: > "$MOCK_REQ_LOG"
 python3 -c '
 import http.server
 import socketserver
 import sys
-import os
 
 dist_dir = sys.argv[1]
 port_file = sys.argv[2]
+req_log = sys.argv[3]
 
 class CustomHandler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=dist_dir, **kwargs)
+    def do_GET(self):
+        with open(req_log, "a", encoding="utf-8") as lf:
+            lf.write(self.path + "\n")
+        super().do_GET()
     def log_message(self, format, *args):
         pass  # Quiet
 
@@ -164,7 +170,7 @@ with socketserver.TCPServer(("127.0.0.1", 0), CustomHandler) as httpd:
     with open(port_file, "w") as f:
         f.write(str(port))
     httpd.serve_forever()
-' "$MOCK_DIST" "$MOCK_PORT_FILE" &
+' "$MOCK_DIST" "$MOCK_PORT_FILE" "$MOCK_REQ_LOG" &
 MOCK_SERVER_PID=$!
 
 # Wait for mock server to bind port
@@ -441,8 +447,28 @@ else
   fail "scripts/install.sh did not fail as expected on unwritable destination (exit: $ERR_EXIT_17, out: $ERR_OUT_17)"
 fi
 
-# Test 18: --update-projects updates all installed projects under workspace root while skipping symlinks
-echo "Test 18: --update-projects multi-project scan and update"
+# Test 18: [WS-DIST-01] & [CLI-03] Workspace-scoped install & --update-projects with isolated HOME
+echo "Test 18: [WS-DIST-01] & [CLI-03] Workspace-scoped install & --update-projects with zero global writes"
+ISOLATED_HOME_18="${TEST_TMP_DIR}/isolated_home_18"
+mkdir -p "${ISOLATED_HOME_18}"
+
+SINGLE_WS_PROJ="${TEST_TMP_DIR}/ws_dist_single_proj"
+mkdir -p "${SINGLE_WS_PROJ}"
+HOME="$ISOLATED_HOME_18" "$INSTALL_SCRIPT" "$SINGLE_WS_PROJ" --release-url "${BASE_MOCK_URL}/agy-matt.tar.gz" >/dev/null
+
+SINGLE_WS_PLUGIN="${SINGLE_WS_PROJ}/.agents/plugins/agy-matt"
+MISSING_WS_18=()
+for asset in "${ASSETS_REQUIRED[@]}"; do
+  if [[ ! -e "${SINGLE_WS_PLUGIN}/${asset}" ]]; then
+    MISSING_WS_18+=("$asset")
+  fi
+done
+if [[ ${#MISSING_WS_18[@]} -eq 0 && -x "${SINGLE_WS_PLUGIN}/scripts/agy-matt" && -f "${SINGLE_WS_PLUGIN}/scripts/agy_matt/updater.py" && ! -e "${ISOLATED_HOME_18}/.gemini" && ! -e "${ISOLATED_HOME_18}/.local/bin" ]]; then
+  pass "[WS-DIST-01] & [CLI-03] Single-project install deployed 11-asset bundle (+x scripts/agy-matt, updater.py) with zero global writes"
+else
+  fail "[WS-DIST-01] Single-project install check failed (missing=${MISSING_WS_18[*]:-none}, home_gemini=$(ls -la "${ISOLATED_HOME_18}/.gemini" 2>/dev/null || echo absent))"
+fi
+
 SCAN_WORKSPACE="${TEST_TMP_DIR}/scan_ws"
 PROJ_A="${SCAN_WORKSPACE}/app-a"
 PROJ_B="${SCAN_WORKSPACE}/nested/app-b"
@@ -453,43 +479,74 @@ echo '{"stale":true}' > "${PROJ_A}/.agents/plugins/agy-matt/plugin.json"
 echo '{"stale":true}' > "${PROJ_B}/.agents/plugins/agy-matt/plugin.json"
 ln -s "/tmp/dev-agy-matt" "${PROJ_SYM}/.agents/plugins/agy-matt"
 
-SCAN_OUT=$("$INSTALL_SCRIPT" --update-projects "$SCAN_WORKSPACE" --release-url "${BASE_MOCK_URL}/agy-matt.tar.gz")
-if [[ -f "${PROJ_A}/.agents/plugins/agy-matt/hooks.json" && -f "${PROJ_B}/.agents/plugins/agy-matt/hooks.json" && -L "${PROJ_SYM}/.agents/plugins/agy-matt" && ! -d "${PROJ_NONE}/.agents/plugins/agy-matt" ]]; then
-  pass "--update-projects updated all physical project installs, skipped symlink, and ignored unrelated projects"
+SCAN_OUT=$(HOME="$ISOLATED_HOME_18" "$INSTALL_SCRIPT" --update-projects "$SCAN_WORKSPACE" --release-url "${BASE_MOCK_URL}/agy-matt.tar.gz")
+if [[ -f "${PROJ_A}/.agents/plugins/agy-matt/hooks.json" && -x "${PROJ_A}/.agents/plugins/agy-matt/scripts/agy-matt" && -f "${PROJ_A}/.agents/plugins/agy-matt/scripts/agy_matt/updater.py" && \
+      -f "${PROJ_B}/.agents/plugins/agy-matt/hooks.json" && -x "${PROJ_B}/.agents/plugins/agy-matt/scripts/agy-matt" && -f "${PROJ_B}/.agents/plugins/agy-matt/scripts/agy_matt/updater.py" && \
+      -L "${PROJ_SYM}/.agents/plugins/agy-matt" && ! -d "${PROJ_NONE}/.agents/plugins/agy-matt" && \
+      ! -e "${ISOLATED_HOME_18}/.gemini" && ! -e "${ISOLATED_HOME_18}/.local/bin" ]]; then
+  pass "[WS-DIST-01] --update-projects updated all physical project installs, skipped symlink, ignored unrelated projects, and created zero global artifacts"
 else
   fail "--update-projects failed (out: $SCAN_OUT)"
 fi
 
-# Test 19: --global updates ~/.gemini/config/plugins/agy-matt and creates ~/.local/bin/agy-matt symlink
-echo "Test 19: --global plugin installation, symlink, and read-only fallback ([CLI-03])"
-MOCK_HOME="${TEST_TMP_DIR}/mock_home"
-mkdir -p "${MOCK_HOME}/.gemini/config/plugins/agy-matt"
-echo '{"stale":true}' > "${MOCK_HOME}/.gemini/config/plugins/agy-matt/plugin.json"
-HOME="$MOCK_HOME" "$INSTALL_SCRIPT" --global --release-url "${BASE_MOCK_URL}/agy-matt.tar.gz" >/dev/null
-EXPECTED_GLOBAL_CLI="${MOCK_HOME}/.gemini/config/plugins/agy-matt/scripts/agy-matt"
-if [[ -f "${MOCK_HOME}/.gemini/config/plugins/agy-matt/hooks.json" && -L "${MOCK_HOME}/.local/bin/agy-matt" && "$(readlink "${MOCK_HOME}/.local/bin/agy-matt")" == "${EXPECTED_GLOBAL_CLI}" && -x "${MOCK_HOME}/.local/bin/agy-matt" ]]; then
-  pass "--global updated ~/.gemini/config/plugins/agy-matt and created executable ~/.local/bin/agy-matt symlink"
+# Test 19: [ERR-WS-DIST-01] Fail-fast rejection of --global / -g with zero network fetches or FS mutations
+echo "Test 19: [ERR-WS-DIST-01] Hard exit-1 rejection of --global and -g"
+ERR_HOME_19="${TEST_TMP_DIR}/err_home_19"
+ERR_PROJ_19="${TEST_TMP_DIR}/err_proj_19"
+ERR_SCAN_19="${TEST_TMP_DIR}/err_scan_19"
+mkdir -p "${ERR_HOME_19}" "${ERR_PROJ_19}" "${ERR_SCAN_19}/app/.agents/plugins/agy-matt"
+echo '{"stale":true}' > "${ERR_SCAN_19}/app/.agents/plugins/agy-matt/plugin.json"
+
+REQ_COUNT_BEFORE=$(wc -l < "$MOCK_REQ_LOG")
+ERR_19_ALL_OK=true
+
+for flag_case in "long:--global" "short:-g" "combo:-g --update-projects ${ERR_SCAN_19}" "target:${ERR_PROJ_19} --global"; do
+  case_label="${flag_case%%:*}"
+  case_args="${flag_case#*:}"
+  set +e
+  # shellcheck disable=SC2086
+  ERR_19_STDERR=$(HOME="$ERR_HOME_19" "$INSTALL_SCRIPT" $case_args --release-url "${BASE_MOCK_URL}/agy-matt.tar.gz" 2>&1 >/dev/null)
+  ERR_19_CODE=$?
+  set -e
+  if [[ "$ERR_19_CODE" -ne 1 ]]; then
+    fail "[ERR-WS-DIST-01] Case '${case_label}' expected exit 1, got ${ERR_19_CODE}"
+    ERR_19_ALL_OK=false
+  elif [[ ! "$ERR_19_STDERR" =~ (Error|prohibited|Global|global) || ! "$ERR_19_STDERR" =~ (\.agents/plugins/agy-matt|workspace|uninstall\.sh) ]]; then
+    fail "[ERR-WS-DIST-01] Case '${case_label}' stderr lacked actionable workspace remediation (got: ${ERR_19_STDERR})"
+    ERR_19_ALL_OK=false
+  fi
+done
+
+REQ_COUNT_AFTER=$(wc -l < "$MOCK_REQ_LOG")
+if [[ "$ERR_19_ALL_OK" == "true" && "$REQ_COUNT_BEFORE" -eq "$REQ_COUNT_AFTER" && \
+      ! -e "${ERR_HOME_19}/.gemini" && ! -e "${ERR_HOME_19}/.local/bin" && \
+      ! -e "${ERR_PROJ_19}/.agents" && ! -e "${ERR_SCAN_19}/app/.agents/plugins/agy-matt/hooks.json" ]]; then
+  pass "[ERR-WS-DIST-01] Rejected --global, -g, and -g --update-projects with exit 1, actionable stderr, zero network fetches, and zero filesystem mutations"
 else
-  fail "--global failed to update global plugin directory or ~/.local/bin/agy-matt symlink"
+  fail "[ERR-WS-DIST-01] Failed isolation check (reqs_before=${REQ_COUNT_BEFORE}, reqs_after=${REQ_COUNT_AFTER})"
 fi
 
-# [CLI-03] Read-only ~/.local/bin emits non-fatal stderr PATH advisory and exits 0
-MOCK_HOME_RO="${TEST_TMP_DIR}/mock_home_ro"
-mkdir -p "${MOCK_HOME_RO}/.local/bin"
-chmod 555 "${MOCK_HOME_RO}/.local/bin"
-set +e
-RO_STDERR=$(HOME="$MOCK_HOME_RO" "$INSTALL_SCRIPT" --global --release-url "${BASE_MOCK_URL}/agy-matt.tar.gz" 2>&1 >/dev/null)
-RO_EXIT=$?
-set -e
-chmod 755 "${MOCK_HOME_RO}/.local/bin"
-if [[ "$RO_EXIT" -eq 0 && -f "${MOCK_HOME_RO}/.gemini/config/plugins/agy-matt/plugin.json" && "$RO_STDERR" =~ PATH ]]; then
-  pass "--global with read-only ~/.local/bin emitted stderr PATH advisory and exited 0"
+# Test 19b: [EDGE-WS-DIST-01] --update-projects on empty scan root & legacy-symlink-only scan root
+echo "Test 19b: [EDGE-WS-DIST-01] --update-projects boundary handling on empty and symlink-only scan roots"
+EDGE_HOME_19B="${TEST_TMP_DIR}/edge_home_19b"
+EMPTY_SCAN_19B="${TEST_TMP_DIR}/empty_scan_19b"
+SYM_SCAN_19B="${TEST_TMP_DIR}/sym_scan_19b"
+mkdir -p "${EDGE_HOME_19B}" "${EMPTY_SCAN_19B}" "${SYM_SCAN_19B}/legacy-app/.agents/plugins"
+ln -s "/tmp/nonexistent-legacy-agy-matt" "${SYM_SCAN_19B}/legacy-app/.agents/plugins/agy-matt"
+
+EMPTY_SCAN_OUT=$(HOME="$EDGE_HOME_19B" "$INSTALL_SCRIPT" --update-projects "$EMPTY_SCAN_19B" --release-url "${BASE_MOCK_URL}/agy-matt.tar.gz")
+SYM_SCAN_OUT=$(HOME="$EDGE_HOME_19B" "$INSTALL_SCRIPT" --update-projects "$SYM_SCAN_19B" --release-url "${BASE_MOCK_URL}/agy-matt.tar.gz")
+
+if echo "$EMPTY_SCAN_OUT" | grep -q "Projects Scan Summary: 0 updated, 0 skipped." && \
+   echo "$SYM_SCAN_OUT" | grep -q "Projects Scan Summary: 0 updated, 1 skipped." && \
+   [[ -L "${SYM_SCAN_19B}/legacy-app/.agents/plugins/agy-matt" && ! -e "${EDGE_HOME_19B}/.gemini" && ! -e "${EDGE_HOME_19B}/.local/bin" ]]; then
+  pass "[EDGE-WS-DIST-01] --update-projects exited 0 with accurate Projects Scan Summary on empty and symlink-only roots and zero global touches"
 else
-  fail "--global read-only ~/.local/bin fallback failed (exit=${RO_EXIT}, stderr=${RO_STDERR})"
+  fail "[EDGE-WS-DIST-01] Boundary scan failed (empty_out=${EMPTY_SCAN_OUT}, sym_out=${SYM_SCAN_OUT})"
 fi
 
-# Test 20: [PARITY-03] & [EDGE-PARITY-02] Branch fallback deploys executable agy-matt, strips agy_matt/__pycache__, and cleans obsolete modules
-echo "Test 20: [PARITY-03] & [EDGE-PARITY-02] Branch fallback agy-matt parity, recursive bytecode purge, and upgrade cleanup"
+# Test 20: [PARITY-01] & [PARITY-03] & [EDGE-PARITY-02] Branch fallback deploys executable agy-matt, strips agy_matt/__pycache__, and cleans obsolete modules
+echo "Test 20: [PARITY-01] & [PARITY-03] & [EDGE-PARITY-02] Branch fallback 11-asset parity, recursive bytecode purge, and upgrade cleanup"
 MOCK_P3_BRANCH="${TEST_TMP_DIR}/mock_p3_branch"
 mkdir -p "${MOCK_P3_BRANCH}/agy-matt-main"
 cp -R "${PLUGIN_ROOT}/plugin.json" "${MOCK_P3_BRANCH}/agy-matt-main/"
@@ -522,10 +579,16 @@ touch "${PROJ_EDGE_UPGRADE}/.agents/plugins/agy-matt/scripts/agy_matt/__pycache_
 UPGRADED_PLUGIN="${PROJ_EDGE_UPGRADE}/.agents/plugins/agy-matt"
 UPG_PYCACHE=$(find "${UPGRADED_PLUGIN}/scripts" -type d -name "__pycache__" | wc -l)
 UPG_PYC=$(find "${UPGRADED_PLUGIN}/scripts" -type f -name "*.pyc" | wc -l)
-if [[ -x "${UPGRADED_PLUGIN}/scripts/agy-matt" && -f "${UPGRADED_PLUGIN}/scripts/agy_matt/__init__.py" && ! -e "${UPGRADED_PLUGIN}/scripts/agy_matt/obsolete_module.py" && "$UPG_PYCACHE" -eq 0 && "$UPG_PYC" -eq 0 ]]; then
-  pass "Branch fallback & upgrade deployed +x scripts/agy-matt, purged all __pycache__/*.pyc, and removed obsolete_module.py"
+UPG_MISSING=()
+for asset in "${ASSETS_REQUIRED[@]}"; do
+  if [[ ! -e "${UPGRADED_PLUGIN}/${asset}" ]]; then
+    UPG_MISSING+=("$asset")
+  fi
+done
+if [[ ${#UPG_MISSING[@]} -eq 0 && -x "${UPGRADED_PLUGIN}/scripts/agy-matt" && -x "${UPGRADED_PLUGIN}/scripts/adaptive-gate.sh" && -x "${UPGRADED_PLUGIN}/hooks/research-cache.sh" && -f "${UPGRADED_PLUGIN}/scripts/agy_matt/__init__.py" && -f "${UPGRADED_PLUGIN}/scripts/agy_matt/updater.py" && ! -e "${UPGRADED_PLUGIN}/scripts/agy_matt/obsolete_module.py" && "$UPG_PYCACHE" -eq 0 && "$UPG_PYC" -eq 0 ]]; then
+  pass "Branch fallback & upgrade deployed 11 assets, +x scripts/hooks, purged all __pycache__/*.pyc, and removed obsolete_module.py"
 else
-  fail "Upgrade/parity check failed (pycache=${UPG_PYCACHE}, pyc=${UPG_PYC}, obsolete=$(ls -la "${UPGRADED_PLUGIN}/scripts/agy_matt/obsolete_module.py" 2>/dev/null || echo gone))"
+  fail "Upgrade/parity check failed (missing=${UPG_MISSING[*]:-none}, pycache=${UPG_PYCACHE}, pyc=${UPG_PYC}, obsolete=$(ls -la "${UPGRADED_PLUGIN}/scripts/agy_matt/obsolete_module.py" 2>/dev/null || echo gone))"
 fi
 
 # Test 21: [DRIFT-01] & [EDGE-DRIFT-01] Consumer script-drift detection in single-project and --update-projects

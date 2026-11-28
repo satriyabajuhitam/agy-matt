@@ -1,17 +1,20 @@
 """
-Dual-Scope GitHub Installation Compatibility Integration Test Suite.
-Tests global GitHub clones (~/.gemini/config/plugins/agy-matt) and
-workspace-scoped installations (<project>/.agents/plugins/agy-matt)
+Dual-Scope & Defense-in-Depth GitHub Compatibility Integration Test Suite.
+Tests manually placed global GitHub clones/copies (~/.gemini/config/plugins/agy-matt)
+and workspace-scoped installations (<project>/.agents/plugins/agy-matt)
 under isolated temporary directory fixtures ([TEST-ISO-02]).
 
-Validates Acceptance Criteria for Ticket 06:
+Validates Acceptance Criteria for [DUAL-01], [DUAL-02], [ERR-DUAL-01], [EDGE-DUAL-01], and [WS-DIST-03]:
 - [DUAL-01]: Fresh GitHub clone lacking .scratch, .worktrees, and .agents
              passes verify-plugin-integrity.sh with exit code 0 and zero
              BROKEN_INTERNAL_LINK errors, and disarms adaptive-gate.sh
              in no-project sessions ({}).
-- [DUAL-02]: Global, workspace-scoped, and concurrent dual installations
+- [DUAL-02]: Manually placed global, workspace-scoped, and concurrent installations
              gate active project workspaces normally via workspacePaths[0]
              when projects have failing Tier 1-3 verification checks.
+- [WS-DIST-03]: Defense-in-depth No-Project Gate Bypass and Plugin Self-Target Guard
+                protect sessions when a user manually copies or clones agy-matt
+                into ~/.gemini/config/plugins/agy-matt outside supported installers.
 """
 
 from __future__ import annotations
@@ -749,11 +752,13 @@ class TestDualScopeGitHubCompatibility(unittest.TestCase):
 
 class TestDualScopeCoexistenceAndBoundaries(unittest.TestCase):
     """
-    Acceptance tests for Ticket 07:
-    - [ERR-DUAL-01]: Corrupt, missing, or dangling-symlink workspacePaths payloads under global
-                     installs (git clone or ./install.sh --global --copy) fail safe without self-gating.
-    - [EDGE-DUAL-01]: Symlinked global installation and dual-scope coexistence preserve source
+    Acceptance tests for [ERR-DUAL-01], [EDGE-DUAL-01], and [WS-DIST-03]:
+    - [ERR-DUAL-01]: Corrupt, missing, or dangling-symlink workspacePaths payloads under manually
+                     placed global copies or clones fail safe without self-gating.
+    - [EDGE-DUAL-01]: Symlinked global placement and dual-scope coexistence preserve source
                       and project gating while guarding plugin paths and no-project sessions.
+    - [WS-DIST-03]: Defense-in-depth No-Project Gate Bypass and Plugin Self-Target Guard
+                    remain active against manually copied or cloned ~/.gemini/config/plugins/agy-matt.
     """
 
     def _create_github_clone(self, target_dir: Path) -> Path:
@@ -796,23 +801,37 @@ class TestDualScopeCoexistenceAndBoundaries(unittest.TestCase):
 
         return target_dir
 
-    def _create_copy_install(self, home_dir: Path) -> Path:
+    def _create_manual_global_copy_install(self, home_dir: Path) -> Path:
         """
-        Execute ./install.sh --global --copy with HOME=home_dir in isolation.
-        Returns the installed plugin root at <HOME>/.gemini/config/plugins/agy-matt.
+        Simulate a user manually copying a workspace-installed agy-matt bundle into
+        <HOME>/.gemini/config/plugins/agy-matt outside supported installers ([WS-DIST-03]).
+        First installs into a temporary workspace via ./install.sh --project ... --copy,
+        verifies zero writes under home_dir, then manually copies the bundle into
+        <HOME>/.gemini/config/plugins/agy-matt.
         """
         home_dir.mkdir(parents=True, exist_ok=True)
+        stage_workspace = home_dir.parent / f"_stage_ws_{home_dir.name}"
+        stage_workspace.mkdir(parents=True, exist_ok=True)
         env = {**os.environ, "HOME": str(home_dir)}
         proc = subprocess.run(
-            [str(REPO_ROOT / "install.sh"), "--global", "--copy"],
+            [str(REPO_ROOT / "install.sh"), "--project", str(stage_workspace), "--copy"],
             env=env,
             cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,
             check=True,
         )
-        self.assertEqual(proc.returncode, 0, f"install.sh --global --copy failed: {proc.stderr}")
+        self.assertEqual(proc.returncode, 0, f"install.sh --project --copy failed: {proc.stderr}")
+        self.assertFalse(
+            (home_dir / ".gemini").exists(),
+            "install.sh must not create ~/.gemini under Workspace-Level Plugin Invariant",
+        )
+        staged_bundle = stage_workspace / ".agents" / "plugins" / "agy-matt"
+        self.assertTrue(staged_bundle.is_dir(), f"Staged bundle missing at {staged_bundle}")
+
         installed_plugin = home_dir / ".gemini" / "config" / "plugins" / "agy-matt"
+        installed_plugin.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(staged_bundle, installed_plugin)
         self.assertTrue(installed_plugin.is_dir(), f"Copied plugin dir missing at {installed_plugin}")
         return installed_plugin
 
@@ -842,14 +861,14 @@ class TestDualScopeCoexistenceAndBoundaries(unittest.TestCase):
 
     def test_err_dual_01_global_copy_boundary_payload_failures_disarm_cleanly(self) -> None:
         """
-        [ERR-DUAL-01] Global copy install (./install.sh --global --copy) disarms to {} with exit 0
-        when hook stdin payload is empty, malformed, omits workspacePaths, contains non-strings,
-        or references missing dirs or dangling symlinks, never falling back to REPO_ROOT or cwd.
+        [ERR-DUAL-01] Manually copied global bundle (<HOME>/.gemini/config/plugins/agy-matt)
+        disarms to {} with exit 0 when hook stdin payload is empty, malformed, omits workspacePaths,
+        contains non-strings, or references missing dirs or dangling symlinks, never falling back to REPO_ROOT or cwd.
         """
         with tempfile.TemporaryDirectory() as tmpdir:
             temp_root = Path(tmpdir).resolve()
             home_dir = temp_root / "userhome"
-            global_plugin = self._create_copy_install(home_dir)
+            global_plugin = self._create_manual_global_copy_install(home_dir)
 
             # Equip global plugin with a failing Tier 1 check to verify zero fallback to self/cwd
             scripts_dir = global_plugin / "scripts"
@@ -994,7 +1013,7 @@ class TestDualScopeCoexistenceAndBoundaries(unittest.TestCase):
 
     def test_edge_dual_01_symlinked_global_and_workspace_coexistence_gating_and_disarm(self) -> None:
         """
-        [EDGE-DUAL-01] GIVEN ./install.sh --global has symlinked ~/.gemini/config/plugins/agy-matt
+        [EDGE-DUAL-01] GIVEN a user manually symlinked ~/.gemini/config/plugins/agy-matt
         to an isolated source checkout /path/to/src/agy-matt alongside an open consumer project
         <project> containing <project>/.agents/plugins/agy-matt:
         WHEN ./scripts/adaptive-gate.sh runs with workspacePaths: ["/path/to/src/agy-matt"] or
@@ -1228,6 +1247,86 @@ class TestDualScopeCoexistenceAndBoundaries(unittest.TestCase):
             )
             self.assertEqual(proc_proj.returncode, 0)
             self.assertEqual(proc_proj.stdout.strip(), "{}")
+
+    def test_ws_dist_03_manual_global_copy_and_clone_self_target_guard_and_no_project_bypass(self) -> None:
+        """
+        [WS-DIST-03] Defense-in-depth runtime guards remain active when a user manually copies
+        or clones agy-matt into ~/.gemini/config/plugins/agy-matt outside supported installers:
+        - No-Project Gate Bypass: workspacePaths: [] disarms immediately to {}.
+        - Plugin Self-Target Guard: workspacePaths targeting ~/.gemini/config/plugins/agy-matt
+          (absolute or tilde-expanded) disarms immediately to {} even when CONSTRAINTS.md and
+          failing verify-build.sh exist inside the global plugin directory.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            temp_root = Path(tmpdir).resolve()
+
+            copy_home = temp_root / "copy_home"
+            manual_copy = self._create_manual_global_copy_install(copy_home)
+            (manual_copy / "CONSTRAINTS.md").write_text("# Guard Sentinel\n", encoding="utf-8")
+            self._create_failing_project(manual_copy, failure_msg="WS-DIST-03 copy self-target leak")
+
+            clone_home = temp_root / "clone_home"
+            manual_clone = clone_home / ".gemini" / "config" / "plugins" / "agy-matt"
+            self._create_github_clone(manual_clone)
+            (manual_clone / "CONSTRAINTS.md").write_text("# Guard Sentinel\n", encoding="utf-8")
+            self._create_failing_project(manual_clone, failure_msg="WS-DIST-03 clone self-target leak")
+
+            for home_root, plugin_dir, label in (
+                (copy_home, manual_copy, "manual_copy"),
+                (clone_home, manual_clone, "manual_clone"),
+            ):
+                gate_sh = plugin_dir / "scripts" / "adaptive-gate.sh"
+                self.assertTrue(gate_sh.is_file(), f"adaptive-gate.sh missing for {label}")
+
+                no_project_payload: Dict[str, Any] = {
+                    "terminationReason": "NO_TOOL_CALL",
+                    "workspacePaths": [],
+                }
+                abs_self_payload: Dict[str, Any] = {
+                    "terminationReason": "NO_TOOL_CALL",
+                    "workspacePaths": [str(plugin_dir)],
+                }
+                tilde_self_payload: Dict[str, Any] = {
+                    "terminationReason": "NO_TOOL_CALL",
+                    "workspacePaths": ["~/.gemini/config/plugins/agy-matt"],
+                }
+
+                orig_home = os.environ.get("HOME")
+                try:
+                    os.environ["HOME"] = str(home_root)
+                    for case_name, payload in (
+                        ("no_project", no_project_payload),
+                        ("abs_self_target", abs_self_payload),
+                        ("tilde_self_target", tilde_self_payload),
+                    ):
+                        self.assertIsNone(
+                            resolve_target_repo(None, payload),
+                            f"{label}/{case_name}: resolve_target_repo must disarm to None",
+                        )
+                        self.assertEqual(
+                            run_adaptive_gate(None, json.dumps(payload)),
+                            {},
+                            f"{label}/{case_name}: run_adaptive_gate must disarm to {{}}",
+                        )
+                        proc = subprocess.run(
+                            [str(gate_sh)],
+                            input=json.dumps(payload),
+                            cwd=str(plugin_dir),
+                            env={**os.environ, "HOME": str(home_root)},
+                            capture_output=True,
+                            text=True,
+                        )
+                        self.assertEqual(proc.returncode, 0, f"{label}/{case_name} exit != 0: {proc.stderr}")
+                        self.assertEqual(
+                            proc.stdout.strip(),
+                            "{}",
+                            f"{label}/{case_name}: adaptive-gate.sh must output {{}}",
+                        )
+                finally:
+                    if orig_home is None:
+                        os.environ.pop("HOME", None)
+                    else:
+                        os.environ["HOME"] = orig_home
 
 
 if __name__ == "__main__":
