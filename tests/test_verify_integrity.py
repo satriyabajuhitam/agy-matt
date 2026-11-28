@@ -2696,6 +2696,12 @@ class TestInstallerAssetParityGate(unittest.TestCase):
         agy_matt_pkg = scripts_dir / "agy_matt"
         agy_matt_pkg.mkdir(parents=True, exist_ok=True)
         (agy_matt_pkg / "__init__.py").write_text("", encoding="utf-8")
+        (agy_matt_pkg / "updater.py").write_text("# updater\n", encoding="utf-8")
+        (agy_matt_pkg / "cli.py").write_text('subparsers.add_parser("update")\n', encoding="utf-8")
+
+        uninstall_sh = base_path / "uninstall.sh"
+        uninstall_sh.write_text('#!/usr/bin/env bash\nSCOPE="project"\n', encoding="utf-8")
+        uninstall_sh.chmod(0o755)
 
         return install_sh, scripts_install, scripts_enable, scripts_package
 
@@ -2860,6 +2866,327 @@ class TestInstallerAssetParityGate(unittest.TestCase):
             scanned, errors = self.validator.validate_installer_asset_parity(tmppath)
             self.assertEqual(scanned, 4)
             self.assertTrue(any(e.category == "INSTALLER_NOT_FOUND" and "install.sh" in e.message for e in errors))
+
+    def test_parity_04_live_repo_and_clean_fixture(self):
+        """[PARITY-04] Live repo and clean fixture verify updater.py, update subcommand, and zero global/symlink regressions."""
+        scanned, errors = self.validator.validate_installer_asset_parity(REPO_ROOT)
+        self.assertEqual(scanned, 4)
+        self.assertEqual(errors, [], f"Expected 0 errors on live repo, got: {[e.format() for e in errors]}")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            self._create_mock_distribution_env(tmppath)
+            mock_scanned, mock_errors = self.validator.validate_installer_asset_parity(tmppath)
+            self.assertEqual(mock_scanned, 4)
+            self.assertEqual(mock_errors, [])
+
+    def test_err_parity_04_rejects_global_scope_symlink_and_missing_updater_seams(self):
+        """[ERR-PARITY-04] Rejects SCOPE='global', link_global_cli, .local/bin/agy-matt, ln -sfn ../.., and missing updater seams."""
+        import subprocess
+
+        # 1. SCOPE="global" in install.sh
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            install_sh, _, _, _ = self._create_mock_distribution_env(tmppath)
+            install_sh.write_text(install_sh.read_text(encoding="utf-8") + '\nSCOPE="global"\n', encoding="utf-8")
+            _, errors = self.validator.validate_installer_asset_parity(tmppath)
+            self.assertTrue(
+                any(
+                    e.category == "INSTALLER_PARITY_VIOLATION"
+                    and e.file_path == install_sh
+                    and 'SCOPE="global"' in e.message
+                    for e in errors
+                ),
+                f"Expected INSTALLER_PARITY_VIOLATION for SCOPE='global' in install.sh, got: {errors}",
+            )
+
+        # 2. SCOPE="global" in uninstall.sh
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            self._create_mock_distribution_env(tmppath)
+            uninstall_sh = tmppath / "uninstall.sh"
+            uninstall_sh.write_text('#!/usr/bin/env bash\nSCOPE="global"\n', encoding="utf-8")
+            _, errors = self.validator.validate_installer_asset_parity(tmppath)
+            self.assertTrue(
+                any(
+                    e.category == "INSTALLER_PARITY_VIOLATION"
+                    and e.file_path == uninstall_sh
+                    and 'SCOPE="global"' in e.message
+                    for e in errors
+                ),
+                f"Expected INSTALLER_PARITY_VIOLATION for SCOPE='global' in uninstall.sh, got: {errors}",
+            )
+
+        # 3. link_global_cli in install.sh
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            install_sh, _, _, _ = self._create_mock_distribution_env(tmppath)
+            install_sh.write_text(
+                install_sh.read_text(encoding="utf-8") + "\nlink_global_cli() { :; }\n",
+                encoding="utf-8",
+            )
+            _, errors = self.validator.validate_installer_asset_parity(tmppath)
+            self.assertTrue(
+                any(
+                    e.category == "INSTALLER_PARITY_VIOLATION"
+                    and e.file_path == install_sh
+                    and "link_global_cli" in e.message
+                    for e in errors
+                ),
+                f"Expected INSTALLER_PARITY_VIOLATION for link_global_cli in install.sh, got: {errors}",
+            )
+
+        # 4. .local/bin/agy-matt symlink creation in scripts/install.sh
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            _, scripts_install, _, _ = self._create_mock_distribution_env(tmppath)
+            scripts_install.write_text(
+                scripts_install.read_text(encoding="utf-8")
+                + '\nln -sfn "${TARGET_DIR}/scripts/agy-matt" "${HOME}/.local/bin/agy-matt"\n',
+                encoding="utf-8",
+            )
+            _, errors = self.validator.validate_installer_asset_parity(tmppath)
+            self.assertTrue(
+                any(
+                    e.category == "INSTALLER_PARITY_VIOLATION"
+                    and e.file_path == scripts_install
+                    and ".local/bin/agy-matt" in e.message
+                    for e in errors
+                ),
+                f"Expected INSTALLER_PARITY_VIOLATION for .local/bin/agy-matt in scripts/install.sh, got: {errors}",
+            )
+
+        # 5. ln -sfn ../.. in scripts/enable-in-project.sh (including quoted and flag-separated forms)
+        for ln_variant in (
+            '\nln -sfn ../.. "${TARGET_DIR}"\n',
+            '\nln -sfn "../.." "${TARGET_DIR}"\n',
+            '\nln -s -f -n ../.. "${TARGET_DIR}"\n',
+        ):
+            with tempfile.TemporaryDirectory() as tmpdir:
+                tmppath = Path(tmpdir)
+                _, _, scripts_enable, _ = self._create_mock_distribution_env(tmppath)
+                scripts_enable.write_text(
+                    scripts_enable.read_text(encoding="utf-8") + ln_variant,
+                    encoding="utf-8",
+                )
+                _, errors = self.validator.validate_installer_asset_parity(tmppath)
+                self.assertTrue(
+                    any(
+                        e.category == "INSTALLER_PARITY_VIOLATION"
+                        and e.file_path == scripts_enable
+                        and "ln -sfn ../.." in e.message
+                        for e in errors
+                    ),
+                    f"Expected INSTALLER_PARITY_VIOLATION for {ln_variant.strip()!r} in scripts/enable-in-project.sh, got: {errors}",
+                )
+
+        # 5b. Single-quoted SCOPE='global' in install.sh and .local/bin/${PLUGIN_NAME} in install.sh
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            install_sh, _, _, _ = self._create_mock_distribution_env(tmppath)
+            install_sh.write_text(
+                install_sh.read_text(encoding="utf-8")
+                + "\nSCOPE='global'\nln -sfn \"${TARGET_DIR}/scripts/agy-matt\" \"${HOME}/.local/bin/${PLUGIN_NAME}\"\n",
+                encoding="utf-8",
+            )
+            _, errors = self.validator.validate_installer_asset_parity(tmppath)
+            self.assertTrue(
+                any(e.category == "INSTALLER_PARITY_VIOLATION" and e.file_path == install_sh and 'SCOPE="global"' in e.message for e in errors),
+                f"Expected INSTALLER_PARITY_VIOLATION for SCOPE='global' in install.sh, got: {errors}",
+            )
+            self.assertTrue(
+                any(e.category == "INSTALLER_PARITY_VIOLATION" and e.file_path == install_sh and ".local/bin/agy-matt" in e.message for e in errors),
+                f"Expected INSTALLER_PARITY_VIOLATION for .local/bin/${{PLUGIN_NAME}} in install.sh, got: {errors}",
+            )
+
+        # 6. Missing scripts/agy_matt/updater.py
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            self._create_mock_distribution_env(tmppath)
+            updater_py = tmppath / "scripts" / "agy_matt" / "updater.py"
+            updater_py.unlink()
+            _, errors = self.validator.validate_installer_asset_parity(tmppath)
+            self.assertTrue(
+                any(
+                    e.category == "INSTALLER_PARITY_VIOLATION"
+                    and e.file_path == updater_py
+                    and "updater.py" in e.message
+                    for e in errors
+                ),
+                f"Expected INSTALLER_PARITY_VIOLATION for missing updater.py, got: {errors}",
+            )
+
+        # 7. Unregistered or commented-out update subcommand in scripts/agy_matt/cli.py (plus exit code 1 check)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            self._create_mock_distribution_env(tmppath)
+            cli_py = tmppath / "scripts" / "agy_matt" / "cli.py"
+            cli_py.write_text('subparsers.add_parser("status")\n# subparsers.add_parser("update")\n', encoding="utf-8")
+            _, errors = self.validator.validate_installer_asset_parity(tmppath)
+            self.assertTrue(
+                any(
+                    e.category == "INSTALLER_PARITY_VIOLATION"
+                    and e.file_path == cli_py
+                    and "update" in e.message
+                    for e in errors
+                ),
+                f"Expected INSTALLER_PARITY_VIOLATION for commented/unregistered update subcommand, got: {errors}",
+            )
+            verify_py = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
+            proc = subprocess.run(
+                [sys.executable, str(verify_py), "--root", str(tmppath)],
+                capture_output=True,
+                text=True,
+                timeout=10.0,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("INSTALLER_PARITY_VIOLATION", proc.stdout + proc.stderr)
+
+            # Multi-line add_parser(\n "update") passes cleanly
+            cli_py.write_text('subparsers.add_parser(\n    "update",\n    help="Self-update",\n)\n', encoding="utf-8")
+            _, multiline_errors = self.validator.validate_installer_asset_parity(tmppath)
+            self.assertEqual(multiline_errors, [], f"Expected multiline add_parser('update') to pass, got: {multiline_errors}")
+
+    def test_err_doc_hyg_01_rejects_agents_bloat_and_global_usage_instructions(self):
+        """[ERR-DOC-HYG-01] Rejects root AGENTS.md > 4096 bytes and re-introduced global usage docs."""
+        import contextlib
+        import io
+        import shutil
+
+        # 1. Root AGENTS.md byte ceiling boundary: 4096 passes, 4097 fails
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            agents_md = tmppath / "AGENTS.md"
+            agents_md.write_text("x" * 4096, encoding="utf-8")
+            _, ok_errors = self.validator.validate_workspace_docs_hygiene(tmppath)
+            self.assertEqual(ok_errors, [], f"Expected exact 4096-byte AGENTS.md to pass, got: {ok_errors}")
+
+            agents_md.write_text("x" * 4097, encoding="utf-8")
+            _, errors = self.validator.validate_workspace_docs_hygiene(tmppath)
+            self.assertTrue(
+                any(e.category == "DOC_HYGIENE_VIOLATION" and e.file_path == agents_md and "4096" in e.message for e in errors),
+                f"Expected DOC_HYGIENE_VIOLATION for AGENTS.md > 4096 bytes, got: {errors}",
+            )
+
+        # 2. Root AGENTS.md re-introducing --global
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            agents_md = tmppath / "AGENTS.md"
+            agents_md.write_text("# Root\nRun `./install.sh --global`.\n", encoding="utf-8")
+            _, errors = self.validator.validate_workspace_docs_hygiene(tmppath)
+            self.assertTrue(
+                any(e.category == "DOC_HYGIENE_VIOLATION" and e.file_path == agents_md and "--global" in e.message for e in errors),
+                f"Expected DOC_HYGIENE_VIOLATION for --global in AGENTS.md, got: {errors}",
+            )
+
+        # 3. README.md allows ./uninstall.sh --purge-global, rejects git -C ~/.gemini/config/plugins/agy-matt pull and bare .local/bin/agy-matt
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            readme_md = tmppath / "README.md"
+            readme_md.write_text("# README\nRun `./uninstall.sh --purge-global`.\n", encoding="utf-8")
+            _, purge_errors = self.validator.validate_workspace_docs_hygiene(tmppath)
+            self.assertEqual(purge_errors, [], f"Expected --purge-global to produce 0 errors, got: {purge_errors}")
+
+            readme_md.write_text(
+                "# README\nUpdate via `git -C ~/.gemini/config/plugins/agy-matt pull` or `.local/bin/agy-matt`.\n",
+                encoding="utf-8",
+            )
+            _, errors = self.validator.validate_workspace_docs_hygiene(tmppath)
+            self.assertTrue(
+                any(e.category == "DOC_HYGIENE_VIOLATION" and e.file_path == readme_md and ".gemini/config/plugins/agy-matt" in e.message for e in errors),
+                f"Expected DOC_HYGIENE_VIOLATION for git -C ~/.gemini/config/plugins/agy-matt pull in README.md, got: {errors}",
+            )
+            self.assertTrue(
+                any(e.category == "DOC_HYGIENE_VIOLATION" and e.file_path == readme_md and ".local/bin/agy-matt" in e.message for e in errors),
+                f"Expected DOC_HYGIENE_VIOLATION for bare .local/bin/agy-matt in README.md, got: {errors}",
+            )
+
+        # 3b. Skill directory prefixed 'retro-' (not 'skills/retro/') is NOT exempted
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            non_retro_skill = tmppath / "skills" / "retro-helper" / "SKILL.md"
+            non_retro_skill.parent.mkdir(parents=True, exist_ok=True)
+            non_retro_skill.write_text("# Helper\nDo not touch `.gemini/config/plugins/agy-matt`.\n", encoding="utf-8")
+            _, errors = self.validator.validate_workspace_docs_hygiene(tmppath)
+            self.assertTrue(
+                any(e.category == "DOC_HYGIENE_VIOLATION" and e.file_path == non_retro_skill for e in errors),
+                f"Expected skills/retro-helper/ not to be exempted, got: {errors}",
+            )
+
+        # 4. Active non-retro skill runbook re-introducing ~/.local/bin/agy-matt & full run_integrity_check wiring
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            for item in REPO_ROOT.iterdir():
+                if item.name in (".git", "__pycache__", ".worktrees", ".scratch", ".mypy_cache"):
+                    continue
+                dst = tmppath / item.name
+                if item.name == ".agents":
+                    dst.mkdir(parents=True, exist_ok=True)
+                    matt_gate = item / "matt-gate.json"
+                    if matt_gate.is_file():
+                        shutil.copy2(matt_gate, dst / "matt-gate.json")
+                    continue
+                if item.is_dir():
+                    shutil.copytree(item, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+                elif item.is_file():
+                    shutil.copy2(item, dst)
+
+            baseline_buf = io.StringIO()
+            with contextlib.redirect_stdout(baseline_buf):
+                baseline_code = run_integrity_check(tmppath, verbose=False, no_color=True, check_collisions=False)
+            self.assertEqual(baseline_code, 0, f"Expected clean baseline run_integrity_check == 0, got:\n{baseline_buf.getvalue()}")
+
+            impl_skill = tmppath / "skills" / "implement" / "SKILL.md"
+            orig_impl = impl_skill.read_text(encoding="utf-8")
+            impl_skill.write_text(
+                orig_impl + "\nRun `~/.local/bin/agy-matt resolve 01 abc`.\n",
+                encoding="utf-8",
+            )
+            _, errors = self.validator.validate_workspace_docs_hygiene(tmppath)
+            self.assertTrue(
+                any(e.category == "DOC_HYGIENE_VIOLATION" and e.file_path == impl_skill and ".local/bin/agy-matt" in e.message for e in errors),
+                f"Expected DOC_HYGIENE_VIOLATION for ~/.local/bin/agy-matt in non-retro skill, got: {errors}",
+            )
+            fail_buf = io.StringIO()
+            with contextlib.redirect_stdout(fail_buf):
+                exit_code = run_integrity_check(tmppath, verbose=False, no_color=True, check_collisions=False)
+            self.assertEqual(exit_code, 1)
+            self.assertIn("DOC_HYGIENE_VIOLATION", fail_buf.getvalue())
+
+            impl_skill.write_text(orig_impl, encoding="utf-8")
+            bloat_agents = tmppath / "AGENTS.md"
+            bloat_agents.write_text("# Root\n" + ("x" * 4100), encoding="utf-8")
+            bloat_buf = io.StringIO()
+            with contextlib.redirect_stdout(bloat_buf):
+                bloat_code = run_integrity_check(tmppath, verbose=False, no_color=True, check_collisions=False)
+            self.assertEqual(bloat_code, 1)
+            self.assertIn("DOC_HYGIENE_VIOLATION", bloat_buf.getvalue())
+
+    def test_edge_doc_hyg_01_exempts_retro_consumer_plugin_boundary_guard(self):
+        """[EDGE-DOC-HYG-01] Exempts skills/retro/ Consumer Plugin Boundary Guard references to ~/.gemini/config/plugins/agy-matt/**."""
+        agents_md = REPO_ROOT / "AGENTS.md"
+        self.assertLessEqual(agents_md.stat().st_size, 4096)
+
+        scanned, errors = self.validator.validate_workspace_docs_hygiene(REPO_ROOT)
+        self.assertGreaterEqual(scanned, 2)
+        self.assertEqual(errors, [], f"Expected 0 doc hygiene errors on live repo, got: {[e.format() for e in errors]}")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            retro_skill = tmppath / "skills" / "retro" / "SKILL.md"
+            retro_tmpl = tmppath / "skills" / "retro" / "resources" / "retro-artifact-template.md"
+            retro_skill.parent.mkdir(parents=True, exist_ok=True)
+            retro_tmpl.parent.mkdir(parents=True, exist_ok=True)
+            retro_skill.write_text((REPO_ROOT / "skills" / "retro" / "SKILL.md").read_text(encoding="utf-8"), encoding="utf-8")
+            retro_tmpl.write_text(
+                (REPO_ROOT / "skills" / "retro" / "resources" / "retro-artifact-template.md").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            (tmppath / "AGENTS.md").write_text((REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8"), encoding="utf-8")
+            (tmppath / "README.md").write_text((REPO_ROOT / "README.md").read_text(encoding="utf-8"), encoding="utf-8")
+
+            _, fixture_errors = self.validator.validate_workspace_docs_hygiene(tmppath)
+            self.assertEqual(fixture_errors, [], f"Expected 0 errors when skills/retro/ guard is present, got: {fixture_errors}")
 
 
 class TestModularSubagentOrchestrationRules(unittest.TestCase):
@@ -4897,6 +5224,11 @@ class TestModularRuntimeIntegrityDecoupling(unittest.TestCase):
         cli.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
         cli.chmod(0o755)
         (root / "scripts" / "agy_matt" / "__init__.py").write_text("", encoding="utf-8")
+        (root / "scripts" / "agy_matt" / "updater.py").write_text("# updater\n", encoding="utf-8")
+        (root / "scripts" / "agy_matt" / "cli.py").write_text('subparsers.add_parser("update")\n', encoding="utf-8")
+        uninstall_sh = root / "uninstall.sh"
+        uninstall_sh.write_text('#!/usr/bin/env bash\nSCOPE="project"\n', encoding="utf-8")
+        uninstall_sh.chmod(0o755)
 
     def test_err_parity_03_rejects_missing_or_non_executable_agy_matt_or_package(self) -> None:
         import subprocess
