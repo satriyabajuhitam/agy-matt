@@ -870,13 +870,23 @@ _Avoid_: Root skill catalog duplication, bloated root `AGENTS.md`, stale rule mi
 The Expand-Contract sequencing invariant for modifying `agy-matt`'s own distribution and runtime infrastructure without interrupting active dogfooding workflows: isolating `.agents/plugins/agy-matt/` to a physical GitHub snapshot first, expanding replacement tooling before contracting legacy flags, updating validators and tests in atomic lockstep per slice, and purging global installations only after post-merge verification.
 _Avoid_: Big-bang global deletion mid-flight, live symlink self-mutation, unsynchronized parity removals
 
+**Native-First Platform Alignment**:
+The architectural evaluation policy benchmarking custom plugin components against current Google Antigravity native primitives and specifications, deprecating or simplifying custom layers whenever native capabilities match or exceed them and retaining custom logic solely for demonstrable unique value.
+_Avoid_: Custom wrapper loyalty, blind native duplication, platform-blind maintenance
 
+**Audit Ledger**:
+The persistent, cross-phase registry (`AUDIT-LEDGER.md`) recording immutable finding IDs, four-quadrant verdicts (`KEEP`, `SYNC`, `DEPRECATE`, `ADD`), evidence, and cross-file conflict links so multi-session repository audits remain synchronized across context boundaries.
+_Avoid_: Chat-only audit notes, single-turn review dump
 
+**Cross-Phase Inbox**:
+The persistent handoff queue (`cross-phase-inbox.md`) capturing verification checks discovered during one audit phase that must be empirically resolved in a downstream phase prior to final synthesis.
+_Avoid_: Implicit follow-up, cross-session mental todo
 
+**Structural vs. Prose Validation**:
+The mechanical integrity philosophy prioritizing machine-verifiable structural and behavioral contracts (manifest schemas, internal link integrity, frontmatter, static typing, routing evals, and CLI/state tests) over brittle regex assertions on markdown prose, enabling rule and skill simplification without cascading false test failures.
+_Avoid_: Prose-regex policing, markdown phrase locking, brittle doc assertions
 
-
-
-
-
-
+**Clean-Cut Migration Posture**:
+The maintenance policy favoring decisive retirement of obsolete legacy shims, deprecated state formats, and redundant wrappers in a single coordinated `agy-matt update` release rather than maintaining indefinite backward-compatibility layers across consumer workspaces.
+_Avoid_: Indefinite shim retention, permanent dual-layer legacy
 
