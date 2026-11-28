@@ -532,6 +532,15 @@ def _copy_unpacked_to_staging(unpacked_root: Path, staging_dir: Path) -> None:
             shutil.copy2(entry, dest)
 
 
+def _extract_and_stage_archive(
+    archive_path: Path, extract_dir: Path, staging_dir: Path
+) -> None:
+    """Safely extract a downloaded tarball and copy the plugin root into staging_dir."""
+    extract_dir.mkdir()
+    _safe_extract_tar_gz(archive_path, extract_dir)
+    _copy_unpacked_to_staging(_locate_unpacked_root(extract_dir), staging_dir)
+
+
 def fetch_bundle_to_staging(config: UpdateConfig, staging_dir: Path) -> str:
     """
     Download and extract the agy-matt plugin bundle into staging_dir using the
@@ -546,7 +555,6 @@ def fetch_bundle_to_staging(config: UpdateConfig, staging_dir: Path) -> str:
     with tempfile.TemporaryDirectory(prefix="agy-matt-fetch-") as tmp_str:
         tmp_dir = Path(tmp_str)
 
-        # Strategy 1: Official release tarball
         release_archive = tmp_dir / "release.tar.gz"
         if _download_url(
             release_url,
@@ -554,13 +562,9 @@ def fetch_bundle_to_staging(config: UpdateConfig, staging_dir: Path) -> str:
             connect_timeout=config.connect_timeout,
             max_time=config.max_time,
         ):
-            extract_dir = tmp_dir / "release_extract"
-            extract_dir.mkdir()
-            _safe_extract_tar_gz(release_archive, extract_dir)
-            _copy_unpacked_to_staging(_locate_unpacked_root(extract_dir), staging_dir)
+            _extract_and_stage_archive(release_archive, tmp_dir / "release_extract", staging_dir)
             return "release"
 
-        # Strategy 2: Branch source archive
         branch_archive = tmp_dir / "branch.tar.gz"
         if _download_url(
             branch_url,
@@ -568,10 +572,7 @@ def fetch_bundle_to_staging(config: UpdateConfig, staging_dir: Path) -> str:
             connect_timeout=config.connect_timeout,
             max_time=config.max_time,
         ):
-            extract_dir = tmp_dir / "branch_extract"
-            extract_dir.mkdir()
-            _safe_extract_tar_gz(branch_archive, extract_dir)
-            _copy_unpacked_to_staging(_locate_unpacked_root(extract_dir), staging_dir)
+            _extract_and_stage_archive(branch_archive, tmp_dir / "branch_extract", staging_dir)
             return "branch"
 
         # Strategies 3 & 4 run only when no explicit URL override was provided
@@ -589,10 +590,7 @@ def fetch_bundle_to_staging(config: UpdateConfig, staging_dir: Path) -> str:
                     proc_gh = None
                 if proc_gh is not None and proc_gh.returncode == 0 and proc_gh.stdout:
                     gh_archive.write_bytes(proc_gh.stdout)
-                    extract_dir = tmp_dir / "gh_extract"
-                    extract_dir.mkdir()
-                    _safe_extract_tar_gz(gh_archive, extract_dir)
-                    _copy_unpacked_to_staging(_locate_unpacked_root(extract_dir), staging_dir)
+                    _extract_and_stage_archive(gh_archive, tmp_dir / "gh_extract", staging_dir)
                     return "gh-api"
 
             git_bin = shutil.which("git")

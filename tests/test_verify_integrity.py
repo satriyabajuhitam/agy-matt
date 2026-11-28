@@ -2867,7 +2867,7 @@ class TestInstallerAssetParityGate(unittest.TestCase):
             self.assertEqual(scanned, 4)
             self.assertTrue(any(e.category == "INSTALLER_NOT_FOUND" and "install.sh" in e.message for e in errors))
 
-    def test_parity_04_live_repo_and_clean_fixture(self):
+    def test_parity_04_live_repo_and_clean_fixture(self) -> None:
         """[PARITY-04] Live repo and clean fixture verify updater.py, update subcommand, and zero global/symlink regressions."""
         scanned, errors = self.validator.validate_installer_asset_parity(REPO_ROOT)
         self.assertEqual(scanned, 4)
@@ -2880,7 +2880,7 @@ class TestInstallerAssetParityGate(unittest.TestCase):
             self.assertEqual(mock_scanned, 4)
             self.assertEqual(mock_errors, [])
 
-    def test_err_parity_04_rejects_global_scope_symlink_and_missing_updater_seams(self):
+    def test_err_parity_04_rejects_global_scope_symlink_and_missing_updater_seams(self) -> None:
         """[ERR-PARITY-04] Rejects SCOPE='global', link_global_cli, .local/bin/agy-matt, ln -sfn ../.., and missing updater seams."""
         import subprocess
 
@@ -3047,7 +3047,7 @@ class TestInstallerAssetParityGate(unittest.TestCase):
             _, multiline_errors = self.validator.validate_installer_asset_parity(tmppath)
             self.assertEqual(multiline_errors, [], f"Expected multiline add_parser('update') to pass, got: {multiline_errors}")
 
-    def test_err_doc_hyg_01_rejects_agents_bloat_and_global_usage_instructions(self):
+    def test_err_doc_hyg_01_rejects_agents_bloat_and_global_usage_instructions(self) -> None:
         """[ERR-DOC-HYG-01] Rejects root AGENTS.md > 4096 bytes and re-introduced global usage docs."""
         import contextlib
         import io
@@ -3162,7 +3162,7 @@ class TestInstallerAssetParityGate(unittest.TestCase):
             self.assertEqual(bloat_code, 1)
             self.assertIn("DOC_HYGIENE_VIOLATION", bloat_buf.getvalue())
 
-    def test_edge_doc_hyg_01_exempts_retro_consumer_plugin_boundary_guard(self):
+    def test_edge_doc_hyg_01_exempts_retro_consumer_plugin_boundary_guard(self) -> None:
         """[EDGE-DOC-HYG-01] Exempts skills/retro/ Consumer Plugin Boundary Guard references to ~/.gemini/config/plugins/agy-matt/**."""
         agents_md = REPO_ROOT / "AGENTS.md"
         self.assertLessEqual(agents_md.stat().st_size, 4096)

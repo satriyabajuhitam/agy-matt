@@ -397,7 +397,6 @@ stage_and_install_local_bundle() {
   find "${stage_bundle}" -depth -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
   find "${stage_bundle}" -type f \( -name "*.pyc" -o -name ".DS_Store" -o -name "Thumbs.db" -o -name "*.swp" \) -delete 2>/dev/null || true
 
-  # Ensure executable permissions on runtime scripts and hooks
   if [[ -d "${stage_bundle}/scripts" ]]; then
     if ! chmod -R +x "${stage_bundle}/scripts"; then
       echo "Error: Failed to set executable permissions on ${stage_bundle}/scripts" >&2

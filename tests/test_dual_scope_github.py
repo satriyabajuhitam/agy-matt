@@ -28,7 +28,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
@@ -1278,15 +1278,15 @@ class TestDualScopeCoexistenceAndBoundaries(unittest.TestCase):
                 gate_sh = plugin_dir / "scripts" / "adaptive-gate.sh"
                 self.assertTrue(gate_sh.is_file(), f"adaptive-gate.sh missing for {label}")
 
-                no_project_payload: Dict[str, Any] = {
+                no_project_payload = {
                     "terminationReason": "NO_TOOL_CALL",
                     "workspacePaths": [],
                 }
-                abs_self_payload: Dict[str, Any] = {
+                abs_self_payload = {
                     "terminationReason": "NO_TOOL_CALL",
                     "workspacePaths": [str(plugin_dir)],
                 }
-                tilde_self_payload: Dict[str, Any] = {
+                tilde_self_payload = {
                     "terminationReason": "NO_TOOL_CALL",
                     "workspacePaths": ["~/.gemini/config/plugins/agy-matt"],
                 }
