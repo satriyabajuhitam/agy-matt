@@ -8,20 +8,5 @@
         "timeout": 60
       }
     ]
-  },
-  "matt-research-cache": {
-    "enabled": true,
-    "PreToolUse": [
-      {
-        "matcher": "read_url_content",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash -c '[ -f \"./hooks/research-cache.sh\" ] && [ -x \"./hooks/research-cache.sh\" ] && exec ./hooks/research-cache.sh || exit 0'",
-            "timeout": 30
-          }
-        ]
-      }
-    ]
   }
 }
