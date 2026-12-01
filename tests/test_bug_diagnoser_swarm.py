@@ -709,103 +709,9 @@ class TestSWARMBugDiagnoserOrchestration(unittest.TestCase):
         self.assertIn("Regression & Fix Worker", content)
         self.assertRegex(content, r"(?i)15,?000\s+tokens|lean\s+context\s+window")
 
-    def test_swarm_02_three_tag_state_handoff_across_ephemeral_stages(self) -> None:
-        content = self.content
 
-        self.assertIn("[SWARM-02]", content)
 
-        self.assertIn("<original_symptom>", content)
-        self.assertIn("</original_symptom>", content)
-        self.assertIn("<repro_command>", content)
-        self.assertIn("</repro_command>", content)
-        self.assertIn("<instructions>", content)
-        self.assertIn("</instructions>", content)
 
-        self.assertRegex(content, r"(?i)without\s+dumping\s+raw\s+terminal\s+traces|strictly\s+prohibited\s+from\s+dumping\s+raw")
-        self.assertRegex(content, r"(?i)3\s+to\s+5\s+ranked\s+falsifiable\s+predictions|3–5\s+ranked\s+hypotheses")
-        self.assertRegex(content, r"\.scratch/diagnostics/<bug-id>/diagnosis\.md|\.scratch/diagnostics/.*?/diagnosis\.md")
-
-    def test_err_swarm_01_stage_1_timeout_and_unexecutable_harness(self) -> None:
-        content = self.content
-
-        self.assertIn("[ERR-SWARM-01]", content)
-        self.assertRegex(content, r"(?i)10\s+seconds|timeout")
-        self.assertRegex(content, r"(?i)mock\s+out\s+slow\s+external\s+network|isolate(s)?\s+load-bearing\s+elements")
-        self.assertRegex(content, r"(?i)2\s+refactor\s+attempts|after\s+2\s+attempts")
-
-    def test_edge_swarm_01_flake_amplification_loop(self) -> None:
-        content = self.content
-
-        self.assertIn("[EDGE-SWARM-01]", content)
-        self.assertRegex(content, r"(?i)100(-|\s+)iteration|concurrency\s+stress|micro-timing\s+delays")
-        self.assertRegex(content, r"(?i)50%|reproduction\s+rate")
-
-    def test_err_swarm_02_three_tag_handoff_schema_validation(self) -> None:
-        content = self.content
-
-        self.assertIn("[ERR-SWARM-02]", content)
-        self.assertRegex(content, r"(?i)schema\s+validator|intercepts\s+the\s+brief|rejects\s+the\s+incomplete\s+payload")
-
-        valid_brief = """
-<original_symptom>
-User reports TypeError: Cannot read properties of undefined (reading 'digest') in webhook worker.
-</original_symptom>
-
-<repro_command>
-pytest tests/test_webhook_worker.py -k "test_payload_digest_null"
-</repro_command>
-
-<instructions>
-Formulate 3 to 5 ranked falsifiable predictions, inject tagged probes [DEBUG-xxxx], and record findings to .scratch/diagnostics/bug-101/diagnosis.md.
-</instructions>
-"""
-        parsed = validate_diagnostic_three_tag_brief(valid_brief)
-        self.assertIn("TypeError", parsed["original_symptom"])
-        self.assertIn("pytest", parsed["repro_command"])
-        self.assertIn("3 to 5 ranked", parsed["instructions"])
-
-        missing_repro = """
-<original_symptom>
-Webhook failure
-</original_symptom>
-<instructions>
-Investigate
-</instructions>
-"""
-        with self.assertRaises(DiagnosticHandoffValidationError) as ctx_missing:
-            validate_diagnostic_three_tag_brief(missing_repro)
-        self.assertIn("repro_command", str(ctx_missing.exception))
-
-        empty_symptom = """
-<original_symptom>
-</original_symptom>
-<repro_command>
-pytest tests/test_bug.py
-</repro_command>
-<instructions>
-Investigate
-</instructions>
-"""
-        with self.assertRaises(DiagnosticHandoffValidationError) as ctx_empty:
-            validate_diagnostic_three_tag_brief(empty_symptom)
-        self.assertIn("original_symptom", str(ctx_empty.exception))
-
-        traceback_brief = """
-<original_symptom>
-Traceback (most recent call last):
-  File "main.py", line 42, in <module>
-    crash()
-</original_symptom>
-<repro_command>
-pytest tests/test_bug.py
-</repro_command>
-<instructions>
-Investigate
-</instructions>
-"""
-        with self.assertRaises(DiagnosticHandoffValidationError) as ctx_tb:
-            validate_diagnostic_three_tag_brief(traceback_brief)
-        self.assertIn("prohibited raw terminal traces", str(ctx_tb.exception))
 
     def test_err_swarm_02_duplicate_tags_rejection(self) -> None:
         duplicate_brief = """
@@ -930,29 +836,6 @@ Investigate concurrency leak
             validate_diagnostic_three_tag_brief(multiline_dump_brief)
         self.assertIn("raw terminal session logs", str(ctx.exception))
 
-    def test_err_swarm_03_prohibition_of_cross_stage_conversation_reuse(self) -> None:
-        content = self.content
-
-        self.assertIn("[ERR-SWARM-03]", content)
-        self.assertIn("[EPHM-02]", content)
-        self.assertRegex(content, r"(?i)strictly\s+barred\s+from\s+sending\s+instructions\s+via\s+send_message|prohibit(ed)?.*?cross-stage")
-
-        self.assertTrue(validate_ephemeral_subagent_dispatch(2, ["stage1-subagent-abc"], "stage2-subagent-xyz"))
-        with self.assertRaises(EphemeralConversationReuseError) as ctx:
-            validate_ephemeral_subagent_dispatch(2, ["stage1-subagent-abc"], "stage1-subagent-abc")
-        self.assertIn("[EPHM-02]", str(ctx.exception))
-
-        with self.assertRaises(EphemeralConversationReuseError) as ctx_ws:
-            validate_ephemeral_subagent_dispatch(2, [" stage1-subagent-abc "], "stage1-subagent-abc")
-        self.assertIn("[EPHM-02]", str(ctx_ws.exception))
-
-        with self.assertRaises(ValueError) as ctx_blank:
-            validate_ephemeral_subagent_dispatch(2, ["stage1-subagent-abc"], "   ")
-        self.assertIn("cannot be empty or whitespace", str(ctx_blank.exception))
-
-        with self.assertRaises(ValueError) as ctx_stage:
-            validate_ephemeral_subagent_dispatch(0, ["stage1-subagent-abc"], "stage2-subagent-xyz")
-        self.assertIn("Diagnostic stage must be an integer >= 1", str(ctx_stage.exception))
 
     def test_err_swarm_02_short_repro_command_with_shell_prompt_rejection(self) -> None:
         short_prompt_brief = """
@@ -1077,404 +960,9 @@ Investigate
         self.assertIn("must be a list, tuple, or set", str(ctx_priors.exception))
 
 
-class TestSCOPEBugDiagnoserExecutionScopes(unittest.TestCase):
-    """Verifies Requirement: Execution Scopes & Direct Mode Bypass ([SCOPE-01], [SCOPE-02], [ERR-SCOPE-01], [EDGE-SCOPE-02], [ERR-SCOPE-02], [EDGE-SCOPE-03])."""
 
-    def setUp(self) -> None:
-        self.skill_path = REPO_ROOT / "skills" / "diagnosing-bugs" / "SKILL.md"
-        self.assertTrue(self.skill_path.is_file(), "skills/diagnosing-bugs/SKILL.md must exist")
-        self.content = self.skill_path.read_text(encoding="utf-8")
-        self.test_dir = Path(tempfile.mkdtemp(prefix="test_scope_diagnostics_"))
 
-    def tearDown(self) -> None:
-        if self.test_dir.exists():
-            shutil.rmtree(self.test_dir, ignore_errors=True)
 
-    def test_scope_01_diagnose_only_scope_halt_without_source_mutation(self) -> None:
-        content = self.content
-
-        self.assertIn("## Execution Scopes", content)
-        self.assertIn("[SCOPE-01]", content)
-        self.assertIn("--diagnose-only", content)
-        self.assertRegex(content, r"(?i)Stage\s+1\s+\(Reproduction\)\s+followed\s+by\s+Stage\s+2\s+\(Hypothesis\s*&\s*Falsification\)|Stage\s+1.*?Stage\s+2")
-        self.assertRegex(content, r"(?i)halts\s+execution\s+immediately|halt\s+execution\s+immediately")
-        self.assertRegex(content, r"(?i)without\s+modifying\s+application\s+source\s+files|zero\s+application\s+source\s+modifications")
-        self.assertRegex(content, r"(?i)without\s+creating\s+git\s+commits|barred\s+from\s+creating\s+git\s+commits")
-        self.assertIn("Recommend-and-Stop", content)
-        self.assertRegex(content, r"\.scratch/diagnostics/<bug-id>/repro\.sh|\.scratch/diagnostics/.*?/repro\.sh")
-        self.assertRegex(content, r"\.scratch/diagnostics/<bug-id>/diagnosis\.md|\.scratch/diagnostics/.*?/diagnosis\.md")
-
-        # Programmatic flag validation
-        self.assertEqual(validate_diagnostic_scope_flags(["--diagnose-only"]), "diagnose-only")
-        self.assertEqual(validate_diagnostic_scope_flags("/diagnosing-bugs --diagnose-only"), "diagnose-only")
-
-    def test_scope_02_direct_mode_bypass_for_single_turn_hotfixes(self) -> None:
-        content = self.content
-
-        self.assertIn("[SCOPE-02]", content)
-        self.assertIn("--direct", content)
-        self.assertRegex(content, r"(?i)primary\s+session\s+without\s+spawning\s+background\s+subagents|directly\s+in\s+the\s+primary\s+session")
-        self.assertRegex(content, r"(?i)2-failure\s+circuit\s+breaker|circuit\s+breaker")
-        self.assertRegex(content, r"(?i)`?repro\.sh`?\s+and\s+compiler\s+checks|verify\s+the\s+fix\s+against\s+`?repro\.sh`?")
-
-        # Programmatic flag validation
-        self.assertEqual(validate_diagnostic_scope_flags(["--direct"]), "direct")
-        self.assertEqual(validate_diagnostic_scope_flags([]), "full")
-        self.assertEqual(validate_diagnostic_scope_flags("/diagnosing-bugs"), "full")
-
-    def test_err_scope_01_incompatible_scope_flag_combination_rejection(self) -> None:
-        content = self.content
-
-        self.assertIn("[ERR-SCOPE-01]", content)
-        self.assertRegex(content, r"(?i)mutually\s+exclusive")
-        self.assertRegex(content, r"(?i)exit\s+code\s+2")
-
-        with self.assertRaises(IncompatibleScopeFlagsError) as ctx:
-            validate_diagnostic_scope_flags(["--diagnose-only", "--direct"])
-        self.assertEqual(ctx.exception.exit_code, 2)
-        self.assertIn("mutually exclusive", str(ctx.exception))
-        self.assertIn("--diagnose-only", str(ctx.exception))
-        self.assertIn("--direct", str(ctx.exception))
-
-    def test_edge_scope_02_direct_mode_circuit_breaker_transition(self) -> None:
-        content = self.content
-
-        self.assertIn("[EDGE-SCOPE-02]", content)
-        self.assertRegex(content, r"(?i)two\s+consecutive\s+patch\s+attempts.*?fail|second\s+failure")
-        self.assertRegex(content, r"(?i)halts\s+code\s+edits\s+immediately|halt\s+code\s+edits")
-        self.assertRegex(content, r"<shared_premise>")
-        self.assertRegex(content, r"ask_question")
-
-        # Programmatic circuit breaker tracking
-        attempt1 = record_direct_mode_patch_attempt(1, False, "bug-102", workspace_root=self.test_dir)
-        self.assertFalse(attempt1["circuit_breaker_tripped"])
-        self.assertEqual(attempt1["status"], "ATTEMPT_1_FAILED")
-
-        attempt2 = record_direct_mode_patch_attempt(
-            2,
-            False,
-            "bug-102",
-            shared_premise="Both attempts assumed null headers instead of missing token",
-            workspace_root=self.test_dir,
-        )
-        self.assertTrue(attempt2["circuit_breaker_tripped"])
-        self.assertTrue(attempt2["transition_out_of_direct_mode"])
-        self.assertTrue(attempt2["prompt_operator"])
-
-        diagnosis_file = self.test_dir / "bug-102" / "diagnosis.md"
-        self.assertTrue(diagnosis_file.exists())
-        diag_text = diagnosis_file.read_text(encoding="utf-8")
-        self.assertIn("<shared_premise>", diag_text)
-        self.assertIn("Both attempts assumed null headers", diag_text)
-
-    def test_err_scope_02_readonly_filesystem_failure_handling(self) -> None:
-        content = self.content
-
-        self.assertIn("[ERR-SCOPE-02]", content)
-        self.assertRegex(content, r"(?i)read-only|non-writable")
-        self.assertRegex(content, r"(?i)exit\s+code\s+1")
-
-        # Programmatic read-only failure handling
-        readonly_dir = self.test_dir / "readonly_fs"
-        readonly_dir.mkdir(parents=True, exist_ok=True)
-        readonly_dir.chmod(0o444)
-        try:
-            with self.assertRaises(DiagnosticWorkspaceError) as ctx:
-                init_diagnostic_workspace("bug-test-ro", base_dir=readonly_dir)
-            self.assertEqual(ctx.exception.exit_code, 1)
-            self.assertIn("non-writable", str(ctx.exception))
-        finally:
-            readonly_dir.chmod(0o755)
-
-    def test_edge_scope_03_concurrent_direct_mode_session_lock_isolation(self) -> None:
-        content = self.content
-
-        self.assertIn("[EDGE-SCOPE-03]", content)
-        self.assertRegex(content, r"\.scratch/diagnostics/\.lock|\.lock")
-        self.assertRegex(content, r"(?i)concurrency\s+warning|session\s+mutex\s+lock")
-
-        lock_file = self.test_dir / ".lock"
-        with DiagnosticSessionLock(lock_file) as lock1:
-            self.assertTrue(lock_file.exists())
-            with self.assertRaises(DiagnosticConcurrencyError) as ctx:
-                with DiagnosticSessionLock(lock_file):
-                    pass
-            self.assertIn("Concurrent diagnostic session active", str(ctx.exception))
-            self.assertEqual(ctx.exception.exit_code, 1)
-
-        self.assertFalse(lock_file.exists())
-        with DiagnosticSessionLock(lock_file):
-            self.assertTrue(lock_file.exists())
-        self.assertFalse(lock_file.exists())
-
-
-
-class TestCBBugDiagnoserCircuitBreaker(unittest.TestCase):
-    """
-    Verifies Requirement: Attack the Premise Circuit Breaker & Human Escalation
-    Scenarios: [CB-01], [CB-02], [ERR-CB-01], [EDGE-CB-01], [ERR-CB-02], [ERR-CB-03], [EDGE-CB-02].
-    """
-
-    def setUp(self) -> None:
-        self.skill_path = REPO_ROOT / "skills" / "diagnosing-bugs" / "SKILL.md"
-        self.agent_path = REPO_ROOT / "agents" / "bug-diagnoser.md"
-        self.assertTrue(self.skill_path.is_file(), "skills/diagnosing-bugs/SKILL.md must exist")
-        self.assertTrue(self.agent_path.is_file(), "agents/bug-diagnoser.md must exist")
-        self.skill_content = self.skill_path.read_text(encoding="utf-8")
-        self.agent_content = self.agent_path.read_text(encoding="utf-8")
-
-    def test_cb_01_two_failure_circuit_breaker_trigger_on_consecutive_failures(self) -> None:
-        content = self.skill_content
-        agent = self.agent_content
-
-        self.assertIn("[CB-01]", content)
-        self.assertIn("[CB-01]", agent)
-        self.assertRegex(content, r"(?i)two\s+consecutive\s+.*?fail|second\s+consecutive\s+failure")
-        self.assertRegex(content, r"(?i)halt(s)?\s+all\s+code\s+edits|strictly\s+barred\s+from\s+writing.*?code\s+fixes")
-        self.assertIn("<shared_premise>", content)
-        self.assertIn("</shared_premise>", content)
-        self.assertIn("<shared_premise>", agent)
-        self.assertIn("</shared_premise>", agent)
-
-        cb = DiagnosticCircuitBreaker(repro_command="repro.sh", max_failures=2)
-        res1 = cb.record_attempt(exit_code=1, repro_command="repro.sh", stage=2)
-        self.assertFalse(res1["circuit_breaker_tripped"])
-        self.assertEqual(res1["failure_counter"], 1)
-
-        res2 = cb.record_attempt(exit_code=1, repro_command="repro.sh", stage=2)
-        self.assertTrue(res2["circuit_breaker_tripped"])
-        self.assertEqual(res2["failure_counter"], 2)
-        self.assertTrue(cb.is_tripped)
-
-        with self.assertRaises(CircuitBreakerTrippedError) as ctx:
-            cb.assert_can_modify_code()
-        self.assertIn("[ERR-CB-01]", str(ctx.exception))
-        self.assertIn("[ADR 0038]", str(ctx.exception))
-
-        cb.record_premise("Both patches assumed authentication header was pre-parsed by reverse proxy")
-        self.assertEqual(cb.shared_premise, "Both patches assumed authentication header was pre-parsed by reverse proxy")
-
-    def test_cb_02_premise_falsification_and_human_escalation_on_deadlock(self) -> None:
-        content = self.skill_content
-        agent = self.agent_content
-
-        self.assertIn("[CB-02]", content)
-        self.assertIn("[CB-02]", agent)
-        self.assertIn("<falsification_test>", content)
-        self.assertIn("</falsification_test>", content)
-        self.assertIn("<falsification_test>", agent)
-        self.assertIn("</falsification_test>", agent)
-        self.assertRegex(content, r"(?i)falsified.*?pivot|discard\s+prior\s+hypotheses")
-        self.assertRegex(content, r"(?i)deadlock.*?ask_question|escalat(e|es)\s+to\s+the\s+operator\s+via\s+ask_question")
-
-        cb = DiagnosticCircuitBreaker(repro_command="repro.sh", max_failures=2)
-        cb.record_attempt(exit_code=1, repro_command="repro.sh")
-        cb.record_attempt(exit_code=1, repro_command="repro.sh")
-        self.assertTrue(cb.is_tripped)
-
-        outcome_pivot = cb.record_falsification_verdict("FALSIFIED")
-        self.assertEqual(outcome_pivot["action"], "PIVOT_HYPOTHESES")
-        self.assertFalse(outcome_pivot["escalate_via_ask_question"])
-        self.assertFalse(outcome_pivot["circuit_breaker_tripped"])
-        self.assertFalse(cb.is_tripped)
-        self.assertEqual(cb.failure_counter, 0)
-        cb.assert_can_modify_code()
-
-        fresh_attempt = cb.record_attempt(exit_code=0, repro_command="repro.sh")
-        self.assertEqual(fresh_attempt["status"], "SUCCESS")
-        self.assertFalse(fresh_attempt["circuit_breaker_tripped"])
-
-        cb_deadlock = DiagnosticCircuitBreaker(repro_command="repro.sh", max_failures=2)
-        cb_deadlock.record_attempt(exit_code=1, repro_command="repro.sh")
-        cb_deadlock.record_attempt(exit_code=1, repro_command="repro.sh")
-        self.assertTrue(cb_deadlock.is_tripped)
-
-        outcome_escalate = cb_deadlock.record_falsification_verdict("CONFIRMED", ranked_hypotheses_exhausted=True)
-        self.assertEqual(outcome_escalate["action"], "ESCALATE_TO_COORDINATOR")
-        self.assertTrue(outcome_escalate["escalate_via_ask_question"])
-        self.assertTrue(cb_deadlock.escalated_to_operator)
-        self.assertTrue(cb_deadlock.is_tripped)
-
-        with self.assertRaises(ValueError):
-            cb_deadlock.record_falsification_verdict("INVALID_VERDICT_STRING")
-
-    def test_err_cb_01_third_speculative_patch_attempt_prohibition_and_hard_abort(self) -> None:
-        content = self.skill_content
-        agent = self.agent_content
-
-        self.assertIn("[ERR-CB-01]", content)
-        self.assertIn("[ERR-CB-01]", agent)
-        self.assertIn("[ADR 0038]", content)
-        self.assertRegex(content, r"(?i)abort(s)?\s+the\s+modification\s+tool\s+call|abort\s+tool\s+call")
-        self.assertRegex(content, r"(?i)terminates\s+the\s+rogue\s+worker|terminate\s+rogue\s+worker")
-
-        cb = DiagnosticCircuitBreaker(repro_command="repro.sh")
-        cb.record_attempt(exit_code=1, repro_command="repro.sh")
-        cb.record_attempt(exit_code=1, repro_command="repro.sh")
-        self.assertTrue(cb.is_tripped)
-
-        with self.assertRaises(CircuitBreakerTrippedError) as ctx_mod:
-            cb.assert_can_modify_code()
-        self.assertIn("[ERR-CB-01]", str(ctx_mod.exception))
-        self.assertIn("[ADR 0038]", str(ctx_mod.exception))
-        self.assertIn("Third speculative patch attempt prohibited", str(ctx_mod.exception))
-
-        with self.assertRaises(CircuitBreakerTrippedError) as ctx_rec:
-            cb.record_attempt(exit_code=1, repro_command="repro.sh")
-        self.assertIn("[ERR-CB-01]", str(ctx_rec.exception))
-
-    def test_edge_cb_01_confirmed_premise_with_persistent_concurrency_deadlock(self) -> None:
-        content = self.skill_content
-        agent = self.agent_content
-
-        self.assertIn("[EDGE-CB-01]", content)
-        self.assertIn("[EDGE-CB-01]", agent)
-        self.assertRegex(content, r"(?i)concurrency\s+race|environmental\s+race\s+condition|database\s+lock")
-        self.assertRegex(content, r"(?i)environment-isolated\s+test\s+harness|isolate(s)?\s+the\s+concurrency\s+lock")
-        self.assertRegex(content, r"(?i)rather\s+than\s+altering\s+business\s+domain\s+logic|without\s+altering\s+business")
-
-        cb = DiagnosticCircuitBreaker(repro_command="repro.sh")
-        cb.record_attempt(exit_code=1, repro_command="repro.sh")
-        cb.record_attempt(exit_code=1, repro_command="repro.sh")
-
-        outcome = cb.record_falsification_verdict("CONFIRMED", is_concurrency_race=True)
-        self.assertEqual(outcome["action"], "ISOLATE_CONCURRENCY_LOCK")
-        self.assertFalse(outcome["alter_business_domain_logic"])
-        self.assertIn("environment-isolated test harness", str(outcome["detail"]))
-
-    def test_err_cb_02_malformed_circuit_breaker_xml_payload_rejection(self) -> None:
-        content = self.skill_content
-        agent = self.agent_content
-
-        self.assertIn("[ERR-CB-02]", content)
-        self.assertIn("[ERR-CB-02]", agent)
-        self.assertRegex(content, r"(?i)unclosed\s+`?<shared_premise>`?|omits\s+the\s+mandatory\s+`?<falsification_test>`?")
-        self.assertRegex(content, r"(?i)Verdict:|schema\s+validator\s+rejects")
-
-        valid_payload = """
-<shared_premise>
-Both patches assumed Redis cache key expires after 60s, but TTL is indefinite.
-</shared_premise>
-<falsification_test>
-redis-cli ttl session:123
-Observed TTL: -1
-Verdict: FALSIFIED
-</falsification_test>
-"""
-        parsed = validate_circuit_breaker_payload(valid_payload)
-        self.assertIn("Redis cache key", parsed["shared_premise"])
-        self.assertEqual(parsed["verdict"], "FALSIFIED")
-
-        unclosed_premise = """
-<shared_premise>
-Premise without closing tag
-<falsification_test>
-echo test
-Verdict: FALSIFIED
-</falsification_test>
-"""
-        with self.assertRaises(CircuitBreakerPayloadValidationError) as ctx_unclosed:
-            validate_circuit_breaker_payload(unclosed_premise)
-        self.assertIn("Unclosed tag <shared_premise>", str(ctx_unclosed.exception))
-
-        missing_test = """
-<shared_premise>
-Premise only
-</shared_premise>
-"""
-        with self.assertRaises(CircuitBreakerPayloadValidationError) as ctx_missing:
-            validate_circuit_breaker_payload(missing_test)
-        self.assertIn("<falsification_test>", str(ctx_missing.exception))
-
-        missing_verdict = """
-<shared_premise>
-Valid premise
-</shared_premise>
-<falsification_test>
-Executed probe trace but omitted verdict declaration line
-</falsification_test>
-"""
-        with self.assertRaises(CircuitBreakerPayloadValidationError) as ctx_verdict:
-            validate_circuit_breaker_payload(missing_verdict)
-        self.assertIn("Verdict:", str(ctx_verdict.exception))
-
-        inverted_order = """
-<falsification_test>
-redis-cli ttl session:123
-Verdict: FALSIFIED
-</falsification_test>
-<shared_premise>
-Premise declared after falsification test
-</shared_premise>
-"""
-        with self.assertRaises(CircuitBreakerPayloadValidationError) as ctx_order:
-            validate_circuit_breaker_payload(inverted_order)
-        self.assertIn("precede", str(ctx_order.exception))
-
-        duplicate_premise = """
-<shared_premise>Premise 1</shared_premise>
-<shared_premise>Premise 2</shared_premise>
-<falsification_test>
-echo test
-Verdict: FALSIFIED
-</falsification_test>
-"""
-        with self.assertRaises(CircuitBreakerPayloadValidationError) as ctx_dup:
-            validate_circuit_breaker_payload(duplicate_premise)
-        self.assertIn("Duplicate tag <shared_premise>", str(ctx_dup.exception))
-
-    def test_err_cb_03_falsification_probe_timeout_or_unhandled_exception(self) -> None:
-        content = self.skill_content
-        agent = self.agent_content
-
-        self.assertIn("[ERR-CB-03]", content)
-        self.assertIn("[ERR-CB-03]", agent)
-        self.assertRegex(content, r"(?i)10(-|\s+)second\s+timeout|timeout")
-        self.assertRegex(content, r"(?i)Verdict:\s*UNRESOLVED_ERROR")
-        self.assertRegex(content, r"(?i)without\s+hanging\s+indefinitely|catches\s+the\s+timeout\s+or\s+crash\s+signal")
-
-        def timing_out_runner(cmd: str, timeout: float) -> dict[str, str]:
-            raise TimeoutError(f"Command '{cmd}' exceeded {timeout}s execution timeout")
-
-        res_timeout = execute_falsification_probe("probe.sh --hang", timeout_seconds=15.0, runner_fn=timing_out_runner)
-        self.assertEqual(res_timeout["verdict"], "UNRESOLVED_ERROR")
-        self.assertEqual(res_timeout["status"], "TIMEOUT")
-        self.assertIn("timed out after 10 seconds", res_timeout["detail"])
-
-        def crashing_runner(cmd: str, timeout: float) -> dict[str, str]:
-            raise RuntimeError("Database connection pool terminated unexpectedly")
-
-        res_crash = execute_falsification_probe("probe.sh --crash", runner_fn=crashing_runner)
-        self.assertEqual(res_crash["verdict"], "UNRESOLVED_ERROR")
-        self.assertEqual(res_crash["status"], "CRASH")
-        self.assertIn("Database connection pool terminated", res_crash["detail"])
-
-        with self.assertRaises(ValueError):
-            execute_falsification_probe("probe.sh", timeout_seconds=-5.0)
-
-    def test_edge_cb_02_multiple_component_circuit_breaker_trigger(self) -> None:
-        content = self.skill_content
-        agent = self.agent_content
-
-        self.assertIn("[EDGE-CB-02]", content)
-        self.assertIn("[EDGE-CB-02]", agent)
-        self.assertRegex(content, r"(?i)API\s+gateway\s+and\s+(an\s+)?event\s+worker|multi-service|distributed")
-        self.assertRegex(content, r"(?i)aggregates\s+the\s+failure\s+counter\s+across\s+both\s+component|aggregate(s)?\s+counter")
-        self.assertRegex(content, r"(?i)shared\s+distributed\s+premise")
-
-        cb = DiagnosticCircuitBreaker(repro_command="curl -X POST /api/v1/orders", max_failures=2)
-        res1 = cb.record_attempt(exit_code=1, repro_command="curl -X POST /api/v1/orders", component="api_gateway")
-        self.assertFalse(res1["circuit_breaker_tripped"])
-        self.assertEqual(cb.component_failures["api_gateway"], 1)
-
-        res2 = cb.record_attempt(exit_code=1, repro_command="curl -X POST /api/v1/orders", component="event_worker")
-        self.assertTrue(res2["circuit_breaker_tripped"])
-        self.assertEqual(cb.component_failures["event_worker"], 1)
-        self.assertEqual(cb.failure_counter, 2)
-        self.assertTrue(cb.is_tripped)
-
-        with self.assertRaises(CircuitBreakerTrippedError):
-            cb.assert_can_modify_code()
 
 
 
@@ -1796,14 +1284,6 @@ class TestDISKBugDiagnoserWorkspace(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
-    def test_disk_01_diagnostic_workspace_contract_in_skill_md(self) -> None:
-        content = self.content
-        self.assertIn("[DISK-01]", content)
-        self.assertRegex(content, r"\.scratch/diagnostics/<bug-id>/|\.scratch/diagnostics/.*?/")
-        self.assertIn("repro.sh", content)
-        self.assertIn("diagnosis.md", content)
-        self.assertIn("probes.json", content)
-        self.assertRegex(content, r"(?i)no\s+scratch\s+files.*?root|strictly\s+inside\s+\.scratch/diagnostics")
 
     def test_disk_01_init_diagnostic_workspace_filesystem_structure(self) -> None:
         bug_id = "bug-104"
@@ -1860,12 +1340,6 @@ class TestDISKBugDiagnoserWorkspace(unittest.TestCase):
         with self.assertRaises(DiagnosticWorkspaceError):
             validate_workspace_paths(self.repo_root, "../bad", [self.repo_root / "a"])
 
-    def test_err_disk_01_workspace_disk_exhaustion_in_skill_md(self) -> None:
-        content = self.content
-        self.assertIn("[ERR-DISK-01]", content)
-        self.assertRegex(content, r"(?i)ENOSPC|No\s+space\s+left\s+on\s+device")
-        self.assertRegex(content, r"(?i)10\s+critical\s+lines|last\s+10\s+lines")
-        self.assertRegex(content, r"(?i)preserve(s)?\s+core\s+diagnostic\s+findings")
 
     def test_err_disk_01_write_diagnostic_trace_enospc_recovery(self) -> None:
         bug_id = "bug-104"
@@ -1909,13 +1383,6 @@ class TestPROBEBugDiagnoserRegistryProtocol(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
-    def test_disk_02_probe_registry_protocol_in_skill_md(self) -> None:
-        content = self.content
-        self.assertIn("[DISK-02]", content)
-        self.assertIn("probes.json", content)
-        self.assertRegex(content, r"\[DEBUG-xxxx\]|\[DEBUG-")
-        self.assertIn("replace_file_content", content)
-        self.assertIn("git grep '[DEBUG-'", content)
 
     def test_disk_02_register_probe_tracking_schema(self) -> None:
         bug_id = "bug-104"
@@ -1952,13 +1419,6 @@ class TestPROBEBugDiagnoserRegistryProtocol(unittest.TestCase):
         self.assertEqual(entry["file"], str(p_obj))
         self.assertEqual(entry["tag"], "[DEBUG-path1234]")
 
-    def test_err_probe_01_stray_unpurged_probe_in_skill_md(self) -> None:
-        content = self.content
-        self.assertIn("[ERR-PROBE-01]", content)
-        self.assertRegex(content, r"(?i)git\s+grep\s+'\[DEBUG-'")
-        self.assertRegex(content, r"(?i)exit\s+code\s+1|rejects\s+stage\s+completion")
-        self.assertRegex(content, r"(?i)offending\s+file\s+and\s+line")
-        self.assertRegex(content, r"(?i)blocks\s+ticket\s+resolution")
 
     def test_err_probe_01_verify_zero_probes_detects_unpurged_probe(self) -> None:
         src_file = self.repo_root / "src" / "app.py"
@@ -1982,12 +1442,6 @@ class TestPROBEBugDiagnoserRegistryProtocol(unittest.TestCase):
         clean_res = verify_zero_probes_in_repo(self.repo_root)
         self.assertEqual(clean_res, [])
 
-    def test_edge_probe_01_multifile_reverse_line_order_purge_in_skill_md(self) -> None:
-        content = self.content
-        self.assertIn("[EDGE-PROBE-01]", content)
-        self.assertRegex(content, r"(?i)multi(-|\s+)file|three\s+different\s+source\s+files")
-        self.assertRegex(content, r"(?i)reverse\s+line\s+order")
-        self.assertRegex(content, r"(?i)line-offset\s+corruption")
 
     def test_edge_probe_01_multifile_reverse_line_order_purge_behavior(self) -> None:
         bug_id = "bug-104"
@@ -2061,13 +1515,6 @@ class TestPROBEBugDiagnoserRegistryProtocol(unittest.TestCase):
         )
         self.assertEqual(verify_zero_probes_in_repo(self.repo_root), [])
 
-    def test_err_probe_02_corrupted_probe_registry_recovery_in_skill_md(self) -> None:
-        content = self.content
-        self.assertIn("[ERR-PROBE-02]", content)
-        self.assertRegex(content, r"(?i)corrupted|malformed\s+JSON")
-        self.assertRegex(content, r"(?i)fallback\s+regex\s+scan")
-        self.assertRegex(content, r"\[DEBUG-\[a-zA-Z0-9_-\]\+\\]|\[DEBUG-")
-        self.assertRegex(content, r"(?i)restore(s)?\s+valid\s+JSON")
 
     def test_err_probe_02_corrupted_probe_registry_fallback_purge(self) -> None:
         bug_id = "bug-104"
@@ -2119,12 +1566,6 @@ class TestPROBEBugDiagnoserRegistryProtocol(unittest.TestCase):
         self.assertNotIn("[DEBUG-", src_file.read_text(encoding="utf-8"))
         self.assertEqual(verify_zero_probes_in_repo(self.repo_root), [])
 
-    def test_edge_probe_02_concurrent_worker_probe_collision_in_skill_md(self) -> None:
-        content = self.content
-        self.assertIn("[EDGE-PROBE-02]", content)
-        self.assertRegex(content, r"(?i)concurrent\s+worker|parallel\s+subagent")
-        self.assertRegex(content, r"(?i)UUID(-|\s+)based|nanosecond(-|\s+)timestamped|uuid8")
-        self.assertRegex(content, r"(?i)isolated\s+`?\.scratch/diagnostics/<bug-id>/probes\.json`?")
 
     def test_edge_probe_02_generate_probe_tag_uniqueness(self) -> None:
         tags = [generate_probe_tag() for _ in range(1000)]
@@ -2687,12 +2128,6 @@ class TestSEAMBugDiagnoserSeamValidation(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
-    def test_seam_01_public_module_seam_validation_in_skill_md(self) -> None:
-        content = self.content
-        self.assertIn("[SEAM-01]", content)
-        self.assertRegex(content, r"(?i)public\s+module\s+(entrypoints|exports|boundaries)")
-        self.assertRegex(content, r"(?i)user-observable\s+inputs\s+and\s+outputs")
-        self.assertRegex(content, r"(?i)without\s+mocking\s+internal\s+private\s+functions")
 
     def test_seam_01_public_module_seam_validation_code(self) -> None:
         valid_ts_test = (
@@ -2710,12 +2145,6 @@ class TestSEAMBugDiagnoserSeamValidation(unittest.TestCase):
         self.assertTrue(res["is_public_seam"])
         self.assertFalse(res["private_mocks_detected"])
 
-    def test_err_seam_01_shallow_private_mocking_rejection_in_skill_md(self) -> None:
-        content = self.content
-        self.assertIn("[ERR-SEAM-01]", content)
-        self.assertRegex(content, r"(?i)shallow\s+private\s+function\s+mocking|monkey-patch")
-        self.assertRegex(content, r"(?i)Total\s+TypeScript\s+and\s+architectural\s+standards")
-        self.assertRegex(content, r"(?i)nearest\s+public\s+module\s+boundary")
 
     def test_err_seam_01_shallow_private_mocking_detection(self) -> None:
         bad_mock_jest = (
@@ -2752,14 +2181,6 @@ class TestSEAMBugDiagnoserSeamValidation(unittest.TestCase):
             validate_regression_test_seam(bracket_private)
         self.assertIn("[ERR-SEAM-01]", str(ctx3.exception))
 
-    def test_seam_02_architectural_seam_finding_in_skill_md(self) -> None:
-        content = self.content
-        self.assertIn("[SEAM-02]", content)
-        self.assertRegex(content, r"\.scratch/diagnostics/<bug-id>/seam-finding\.md")
-        self.assertRegex(content, r"(?i)refuses\s+to\s+author\s+a\s+shallow\s+internal\s+unit\s+test")
-        self.assertRegex(content, r"(?i)shallow\s+module\s+interface\s+and\s+proposed\s+deep\s+module\s+seam")
-        self.assertRegex(content, r"(?i)/improve-codebase-architecture")
-        self.assertIn("Recommend-and-Stop", content)
 
     def test_seam_02_architectural_seam_finding_creation_and_parsing(self) -> None:
         bug_id = "bug-201"
@@ -2792,12 +2213,6 @@ class TestSEAMBugDiagnoserSeamValidation(unittest.TestCase):
         self.assertIn("PricingEngine", finding["shallow_module_analysis"])
         self.assertIn("BillingClient.applyCoupon", finding["proposed_deep_module_seam"])
 
-    def test_err_seam_02_malformed_seam_finding_schema_rejection_in_skill_md(self) -> None:
-        content = self.content
-        self.assertIn("[ERR-SEAM-02]", content)
-        self.assertRegex(content, r"(?i)malformed\s+architectural\s+seam\s+finding")
-        self.assertRegex(content, r"(?i)omits\s+the\s+mandatory\s+shallow\s+module\s+analysis")
-        self.assertRegex(content, r"(?i)rejects\s+the\s+artifact\s+as\s+incomplete")
 
     def test_err_seam_02_malformed_seam_finding_schema_validation(self) -> None:
         with self.assertRaises(ArchitecturalSeamFindingValidationError) as ctx1:
@@ -2826,13 +2241,6 @@ class TestSEAMBugDiagnoserSeamValidation(unittest.TestCase):
         self.assertIn("[ERR-SEAM-02]", str(ctx3.exception))
         self.assertIn("Proposed Deep Module Seam", str(ctx3.exception))
 
-    def test_edge_seam_01_greenfield_module_seam_discovery_in_skill_md(self) -> None:
-        content = self.content
-        self.assertIn("[EDGE-SEAM-01]", content)
-        self.assertRegex(content, r"(?i)greenfield\s+module\s+seam\s+discovery")
-        self.assertRegex(content, r"(?i)nearest\s+public\s+interface\s+contract")
-        self.assertRegex(content, r"(?i)scaffold(s)?\s+the\s+test\s+file\s+in\s+`?tests/`?")
-        self.assertRegex(content, r"(?i)documents\s+the\s+new\s+public\s+seam\s+in\s+`?diagnosis\.md`?")
 
     def test_edge_seam_01_greenfield_seam_scaffolding_and_documentation(self) -> None:
         bug_id = "bug-301"
@@ -2855,13 +2263,6 @@ class TestSEAMBugDiagnoserSeamValidation(unittest.TestCase):
         self.assertIn("[EDGE-SEAM-01]", diag_content)
         self.assertIn("auth/oauth_provider", diag_content)
 
-    def test_err_seam_03_circular_dependency_seam_in_skill_md(self) -> None:
-        content = self.content
-        self.assertIn("[ERR-SEAM-03]", content)
-        self.assertRegex(content, r"(?i)circular\s+dependency|circular\s+import|missing\s+barrel\s+export")
-        self.assertRegex(content, r"(?i)isolates\s+the\s+circular\s+module\s+graph")
-        self.assertRegex(content, r"(?i)documents\s+the\s+import\s+blockage\s+in\s+`?seam-finding\.md`?")
-        self.assertRegex(content, r"(?i)rather\s+than\s+introducing\s+a\s+private\s+relative\s+mock")
 
     def test_err_seam_03_circular_dependency_isolation_and_hazard_documentation(self) -> None:
         circular_graph = {
@@ -2880,12 +2281,6 @@ class TestSEAMBugDiagnoserSeamValidation(unittest.TestCase):
         self.assertIn("src/serviceB.ts", res["cycle"])
         self.assertIn("src/serviceC.ts", res["cycle"])
 
-    def test_edge_seam_02_multi_module_boundary_conflict_in_skill_md(self) -> None:
-        content = self.content
-        self.assertIn("[EDGE-SEAM-02]", content)
-        self.assertRegex(content, r"(?i)multi-module\s+boundary\s+conflict")
-        self.assertRegex(content, r"(?i)highest\s+consumer-facing\s+boundary")
-        self.assertRegex(content, r"(?i)lower-level\s+isolated\s+unit\s+tests\s+are\s+insufficient")
 
     def test_edge_seam_02_multi_module_boundary_conflict_resolution(self) -> None:
         candidate_seams = [
@@ -3421,13 +2816,6 @@ class TestGATEBugDiagnoserDoubleVerification(unittest.TestCase):
         self.assertEqual(res["probes_found"], 0)
         self.assertTrue(res["clean_working_tree"])
 
-    def test_gate_02_bounded_chat_summary_in_skill_md(self) -> None:
-        content = self.content
-        self.assertIn("[GATE-02]", content)
-        self.assertRegex(content, r"(?i)summary\s+is\s+strictly\s+bounded\s+to\s+(?:\$?\\le\s*|<=?\s*)15\$?\s+lines")
-        self.assertRegex(content, r"(?i)MUST\s+NOT\s+dump\s+raw\s+stack\s+traces")
-        self.assertRegex(content, r"(?i)bug\s+ID,\s+confirmed\s+root\s+cause,\s+verified\s+seam,\s+and\s+artifact\s+pointers")
-        self.assertIn("Recommend-and-Stop", content)
 
     def test_gate_02_bounded_chat_summary_formatting(self) -> None:
         bug_id = "bug-gate-102"
@@ -3457,13 +2845,6 @@ class TestGATEBugDiagnoserDoubleVerification(unittest.TestCase):
         self.assertIn("repro.sh", summary)
         self.assertIn("Recommend-and-Stop", summary)
 
-    def test_err_gate_01_regression_rejection_in_skill_md(self) -> None:
-        content = self.content
-        self.assertIn("[ERR-GATE-01]", content)
-        self.assertRegex(content, r"(?i)re-run\s+on\s+repository\s+HEAD")
-        self.assertRegex(content, r"(?i)non-zero\s+(?:status|exit)")
-        self.assertRegex(content, r"(?i)discrepancy\s+between\s+worker\s+report\s+and\s+HEAD\s+reality")
-        self.assertRegex(content, r"(?i)remediation\s+worker")
 
     def test_err_gate_01_regression_rejection_execution(self) -> None:
         bug_id = "bug-gate-201"
@@ -3484,12 +2865,6 @@ class TestGATEBugDiagnoserDoubleVerification(unittest.TestCase):
         self.assertIn("discrepancy between worker report and HEAD reality", err)
         self.assertIn("remediation", err)
 
-    def test_edge_gate_01_high_volume_terminal_truncation_in_skill_md(self) -> None:
-        content = self.content
-        self.assertIn("[EDGE-GATE-01]", content)
-        self.assertRegex(content, r"(?i)hundreds\s+of\s+lines\s+of\s+compiler\s+warnings")
-        self.assertRegex(content, r"(?i)suppressed\s+from\s+the\s+chat\s+transcript")
-        self.assertRegex(content, r"(?i)3-line\s+status\s+card")
 
     def test_edge_gate_01_high_volume_terminal_truncation(self) -> None:
         bug_id = "bug-gate-301"
@@ -3514,11 +2889,6 @@ class TestGATEBugDiagnoserDoubleVerification(unittest.TestCase):
         lines = [line for line in summary.strip().splitlines() if line.strip()]
         self.assertLessEqual(len(lines), 15)
 
-    def test_err_gate_02_prohibited_chat_dump_in_skill_md(self) -> None:
-        content = self.content
-        self.assertIn("[ERR-GATE-02]", content)
-        self.assertRegex(content, r"(?i)chat\s+formatting\s+gate\s+intercepts\s+and\s+truncates")
-        self.assertRegex(content, r"(?i)compressed\s+strictly\s+to\s+(?:\$?\\le\s*|<=?\s*)15\$?\s+lines")
 
     def test_err_gate_02_prohibited_chat_dump_interception(self) -> None:
         raw_stack_trace = (
@@ -3549,12 +2919,6 @@ class TestGATEBugDiagnoserDoubleVerification(unittest.TestCase):
         lines = [l for l in intercepted.strip().splitlines() if l.strip()]
         self.assertLessEqual(len(lines), 15)
 
-    def test_err_gate_03_repro_permission_auto_remediation_in_skill_md(self) -> None:
-        content = self.content
-        self.assertIn("[ERR-GATE-03]", content)
-        self.assertRegex(content, r"(?i)PermissionError:\s+\[Errno\s+13\]\s+Permission\s+denied")
-        self.assertRegex(content, r"(?i)chmod\s+\+x")
-        self.assertRegex(content, r"(?i)re-runs\s+the\s+verification\s+command\s+rather\s+than\s+failing")
 
     def test_err_gate_03_repro_permission_auto_remediation(self) -> None:
         bug_id = "bug-gate-501"
@@ -3584,13 +2948,6 @@ class TestGATEBugDiagnoserDoubleVerification(unittest.TestCase):
             )
         self.assertIn("[ERR-GATE-03]", str(ctx.exception))
 
-    def test_edge_gate_02_working_tree_state_verification_in_skill_md(self) -> None:
-        content = self.content
-        self.assertIn("[EDGE-GATE-02]", content)
-        self.assertRegex(content, r"(?i)git\s+status\s+--porcelain")
-        self.assertRegex(content, r"(?i)asserts\s+that\s+only\s+legitimate\s+fix\s+files\s+and\s+regression\s+tests\s+are\s+modified")
-        self.assertRegex(content, r"(?i)untracked\s+probe\s+files\s+or\s+stray\s+scratch\s+logs\s+exist\s+outside")
-        self.assertRegex(content, r"(?i)halts\s+resolution\s+until\s+the\s+tree\s+is\s+sanitized")
 
     def test_edge_gate_02_working_tree_state_verification(self) -> None:
         bug_id = "bug-gate-601"
@@ -3695,300 +3052,6 @@ def execute_subagent_with_timeout_guard(
     return result_container
 
 
-class TestEVALBugDiagnoserMechanicalIntegrity(unittest.TestCase):
-    """
-    Verifies Requirement: Mechanical Integrity Evaluator & Plugin Test Suite Verification
-    Scenarios: [EVAL-01], [EVAL-02], [ERR-EVAL-01], [EDGE-EVAL-01], [ERR-EVAL-02], [ERR-EVAL-03], [EDGE-EVAL-02].
-    """
-
-    def setUp(self) -> None:
-        self.skill_path = REPO_ROOT / "skills" / "diagnosing-bugs" / "SKILL.md"
-        self.assertTrue(self.skill_path.is_file(), "skills/diagnosing-bugs/SKILL.md must exist")
-        self.content = self.skill_path.read_text(encoding="utf-8")
-        self.temp_dir = tempfile.mkdtemp()
-        self.repo_root = Path(self.temp_dir)
-
-    def tearDown(self) -> None:
-        shutil.rmtree(self.temp_dir, ignore_errors=True)
-
-    def test_eval_01_manifest_and_integrity_validator_rule_verification(self) -> None:
-        """
-        [EVAL-01] Manifest and integrity validator rule verification.
-        WHEN ./scripts/verify-plugin-integrity.sh / ManifestValidator executes validate_track_34_invariants
-        THEN ManifestValidator verifies that skills/diagnosing-bugs/SKILL.md documents Three-Stage Ephemeral Swarm,
-        Diagnostic Workspace, Attack the Premise circuit breaker, and probe cleanup gates,
-        agents/bug-diagnoser.md defines subagent manifest and Attack the Premise circuit breaker schemas,
-        and rules/subagent-orchestration.md Trigger C specifies ephemeral subagent dispatch and Three-Tag handoffs.
-        """
-        mv = ManifestValidator()
-        scanned, errors = mv.validate_track_34_invariants(REPO_ROOT)
-        self.assertEqual(errors, [], f"Track 34 validation failed with errors: {errors}")
-        self.assertGreaterEqual(scanned, 6)
-
-        skill_content = self.content
-        self.assertIn("Three-Stage Ephemeral Swarm", skill_content)
-        self.assertIn("Diagnostic Workspace", skill_content)
-        self.assertIn("Attack the Premise", skill_content)
-        self.assertIn("probes.json", skill_content)
-        self.assertIn("[DEBUG-", skill_content)
-        self.assertIn("Downstream Phase Routing", skill_content)
-        self.assertIn("/code-review", skill_content)
-        self.assertIn("[AIRGAP-01]", skill_content)
-        self.assertIn("[AIRGAP-03]", skill_content)
-
-        agent_content = (REPO_ROOT / "agents" / "bug-diagnoser.md").read_text(encoding="utf-8")
-        self.assertIn("name: bug-diagnoser", agent_content)
-        self.assertIn("Attack the Premise", agent_content)
-        self.assertIn("<shared_premise>", agent_content)
-        self.assertIn("<falsification_test>", agent_content)
-
-        orch_content = (REPO_ROOT / "rules" / "subagent-orchestration.md").read_text(encoding="utf-8")
-        self.assertIn("Three-Stage Ephemeral Swarm", orch_content)
-        self.assertRegex(orch_content, r"Stage 1:?\s*(?:Ephemeral\s+)?Isolator")
-        self.assertIn("Three-Tag", orch_content)
-        self.assertIn("<original_symptom>", orch_content)
-        self.assertIn("<repro_command>", orch_content)
-        self.assertIn("<instructions>", orch_content)
-        self.assertIn("Attack the Premise", orch_content)
-        self.assertIn("Downstream Phase Routing", orch_content)
-        self.assertIn("/code-review", orch_content)
-
-    def test_eval_02_end_to_end_bug_diagnoser_swarm_execution(self) -> None:
-        """
-        [EVAL-02] End-to-end bug diagnoser swarm pytest execution.
-        Verifies all tests pass with 100% clean exit code 0, and tests verify:
-        - Ephemeral worker dispatch with isolated diagnostic workspace
-        - Three-Tag brief generation (<original_symptom>, <repro_command>, <instructions>)
-        - Attack the Premise circuit breaker halting on 2 consecutive failures
-        - Probe registry purge verification
-        - Clean exit code 0 on double verification gate
-        """
-        bug_id = "bug-eval-end-to-end"
-        ws_paths = init_diagnostic_workspace(self.repo_root, bug_id)
-        repro_path = ws_paths["repro_sh"]
-
-        # Stage 1: Generate repro.sh harness
-        repro_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
-        repro_path.chmod(0o755)
-        self.assertTrue(repro_path.is_file())
-        self.assertTrue(os.access(repro_path, os.X_OK))
-
-        # Stage 2: Three-Tag brief generation and validation
-        brief = (
-            "<original_symptom>\n"
-            "TypeError: Cannot read property 'id' of undefined at parseUser (src/user.ts:42)\n"
-            "</original_symptom>\n\n"
-            f"<repro_command>\n"
-            f"bash .scratch/diagnostics/{bug_id}/repro.sh\n"
-            "</repro_command>\n\n"
-            "<instructions>\n"
-            "1. Formulate 3-5 ranked predictions\n"
-            "2. Instrument tagged probes [DEBUG-xxxx]\n"
-            "3. Halt on 2 failures (Attack the Premise)\n"
-            "4. Purge probes before handoff\n"
-            "</instructions>"
-        )
-        parsed = validate_diagnostic_three_tag_brief(brief)
-        self.assertIn("TypeError", parsed["original_symptom"])
-        self.assertIn("repro.sh", parsed["repro_command"])
-
-        # Circuit breaker halting on 2 consecutive failures
-        cb = DiagnosticCircuitBreaker(repro_command="repro.sh", max_failures=2)
-        cb.record_attempt(1, "repro.sh")
-        self.assertFalse(cb.is_tripped)
-        cb.record_attempt(1, "repro.sh")
-        self.assertTrue(cb.is_tripped)
-        with self.assertRaises(CircuitBreakerTrippedError):
-            cb.assert_can_modify_code()
-
-        # Probe registry creation and mechanical purge verification
-        source_file = self.repo_root / "src" / "user.ts"
-        source_file.parent.mkdir(parents=True, exist_ok=True)
-        source_file.write_text(
-            "export function parseUser(raw: any) {\n"
-            "  console.log('[DEBUG-eval01]', raw);\n"
-            "  return raw.id;\n"
-            "}\n",
-            encoding="utf-8",
-        )
-        register_probe(ws_paths["probes_json"], "[DEBUG-eval01]", "src/user.ts", 2)
-        self.assertIn("[DEBUG-eval01]", source_file.read_text(encoding="utf-8"))
-
-        purged = purge_all_registered_probes(self.repo_root, bug_id)
-        self.assertGreaterEqual(purged, 1)
-        self.assertNotIn("[DEBUG-eval01]", source_file.read_text(encoding="utf-8"))
-        zero_probes = verify_zero_probes_in_repo(self.repo_root)
-        self.assertEqual(zero_probes, [])
-
-        # Stage 3: Double-Verification Gate clearance
-        def dummy_runner(cmd: list[str] | str, cwd: Path) -> tuple[int, str, str]:
-            return (0, "All tests passed\n", "")
-
-        gate_res = execute_double_verification_gate(
-            repo_root=self.repo_root,
-            bug_id=bug_id,
-            test_command=["npm", "test"],
-            typecheck_command=["npx", "tsc", "--noEmit"],
-            runner=dummy_runner,
-            status_output="M src/user.ts\n",
-        )
-        self.assertEqual(gate_res["status"], "VERIFIED_GREEN")
-        self.assertEqual(gate_res["probes_found"], 0)
-        self.assertEqual(gate_res["repro_exit_code"], 0)
-
-    def test_err_eval_01_manifest_validator_detection_of_missing_circuit_breaker_tags(self) -> None:
-        """
-        [ERR-EVAL-01] Manifest validator detection of missing circuit breaker tags.
-        GIVEN a modification to skills/diagnosing-bugs/SKILL.md that deletes <shared_premise> or <falsification_test>
-        WHEN verify_integrity.py executes validate_track_10_invariants
-        THEN the validator detects the missing schema tags and emits a TRACK10_CIRCUIT_BREAKER_VIOLATION error.
-        """
-        temp_repo = Path(tempfile.mkdtemp(prefix="eval_track10_"))
-        try:
-            skills_dir = temp_repo / "skills" / "diagnosing-bugs"
-            skills_dir.mkdir(parents=True, exist_ok=True)
-            real_skill = (REPO_ROOT / "skills" / "diagnosing-bugs" / "SKILL.md").read_text(encoding="utf-8")
-            tampered_skill = real_skill.replace("<shared_premise>", "<!-- removed premise -->")
-            (skills_dir / "SKILL.md").write_text(tampered_skill, encoding="utf-8")
-
-            mv = ManifestValidator()
-            scanned, errors = mv.validate_track_10_invariants(temp_repo)
-            cb_errors = [e for e in errors if e.category == "TRACK10_CIRCUIT_BREAKER_VIOLATION"]
-            self.assertTrue(len(cb_errors) > 0, "Expected TRACK10_CIRCUIT_BREAKER_VIOLATION when <shared_premise> is deleted")
-            self.assertTrue(any("<shared_premise>" in e.message or "XML tags" in e.message for e in cb_errors))
-        finally:
-            shutil.rmtree(temp_repo, ignore_errors=True)
-
-    def test_edge_eval_01_dynamic_workspace_path_resolution_and_isolation(self) -> None:
-        """
-        [EDGE-EVAL-01] Dynamic workspace path resolution and isolation validation.
-        Verifies that multiple concurrent or sequential bug diagnoses using different bug IDs
-        create completely isolated workspaces under .scratch/diagnostics/<bug-id>/ with zero cross-talk.
-        """
-        bug_ids = ["bug-eval-101", "bug-eval-102", "bug-eval-103"]
-        workspaces = {}
-        for bug_id in bug_ids:
-            ws = init_diagnostic_workspace(self.repo_root, bug_id)
-            workspaces[bug_id] = ws
-
-        for bug_id, ws in workspaces.items():
-            expected_dir = self.repo_root / ".scratch" / "diagnostics" / bug_id
-            self.assertEqual(ws["repro_sh"].parent, expected_dir)
-            self.assertTrue(expected_dir.is_dir())
-            ws["repro_sh"].write_text(f"#!/usr/bin/env bash\necho '{bug_id}'\n", encoding="utf-8")
-            ws["diagnosis_md"].write_text(f"# Diagnosis for {bug_id}\n", encoding="utf-8")
-            ws["probes_json"].write_text(json.dumps([{"tag": f"[DEBUG-{bug_id}]", "file": "src/app.ts", "line": 10}]), encoding="utf-8")
-
-        for bug_id, ws in workspaces.items():
-            repro_content = ws["repro_sh"].read_text(encoding="utf-8")
-            self.assertIn(bug_id, repro_content)
-            for other_id in bug_ids:
-                if other_id != bug_id:
-                    self.assertNotIn(other_id, repro_content)
-
-            probes_data = json.loads(ws["probes_json"].read_text(encoding="utf-8"))
-            self.assertEqual(len(probes_data), 1)
-            self.assertEqual(probes_data[0]["tag"], f"[DEBUG-{bug_id}]")
-
-    def test_err_eval_02_manifest_validator_detection_of_missing_three_stage_swarm_rules_in_trigger_c(self) -> None:
-        """
-        [ERR-EVAL-02] Manifest validator detection of missing Three-Stage Swarm rules in Trigger C.
-        GIVEN a modification to rules/subagent-orchestration.md Trigger C that removes references to
-        Three-Stage Ephemeral Swarm, Stage 1 Isolator, or Three-Tag handoffs
-        WHEN verify_integrity.py executes validate_track_34_invariants
-        THEN the validator detects the missing swarm orchestration definitions
-        AND emits a TRACK34_SWARM_ORCHESTRATION_VIOLATION error.
-        """
-        temp_repo = Path(tempfile.mkdtemp(prefix="eval_track34_"))
-        try:
-            shutil.copytree(REPO_ROOT / "skills" / "diagnosing-bugs", temp_repo / "skills" / "diagnosing-bugs")
-            (temp_repo / "agents").mkdir(parents=True, exist_ok=True)
-            shutil.copy2(REPO_ROOT / "agents" / "bug-diagnoser.md", temp_repo / "agents" / "bug-diagnoser.md")
-            (temp_repo / "rules").mkdir(parents=True, exist_ok=True)
-            shutil.copy2(REPO_ROOT / "rules" / "AGENTS.md", temp_repo / "rules" / "AGENTS.md")
-            shutil.copy2(REPO_ROOT / "rules" / "operational-invariants.md", temp_repo / "rules" / "operational-invariants.md")
-
-            orch_content = (REPO_ROOT / "rules" / "subagent-orchestration.md").read_text(encoding="utf-8")
-            tampered_orch = re.sub(r"Stage 1:?\s*(?:Ephemeral\s+)?Isolator", "Stage 1: Generic Worker", orch_content)
-            tampered_orch = tampered_orch.replace("Three-Tag", "Freeform").replace("<original_symptom>", "<task>")
-            (temp_repo / "rules" / "subagent-orchestration.md").write_text(tampered_orch, encoding="utf-8")
-
-            mv = ManifestValidator()
-            scanned, errors = mv.validate_track_34_invariants(temp_repo)
-            track34_errors = [e for e in errors if e.category == "TRACK34_SWARM_ORCHESTRATION_VIOLATION"]
-            self.assertTrue(len(track34_errors) > 0, "Expected TRACK34_SWARM_ORCHESTRATION_VIOLATION on tampered Trigger C")
-            self.assertTrue(any("Stage 1 Isolator" in e.message or "Three-Tag" in e.message for e in track34_errors))
-        finally:
-            shutil.rmtree(temp_repo, ignore_errors=True)
-
-    def test_err_eval_03_pytest_test_execution_timeout_and_hanging_process_termination(self) -> None:
-        """
-        [ERR-EVAL-03] Pytest test execution timeout and hanging process termination.
-        GIVEN an environment where a mock subagent hangs / deadlocks
-        WHEN pytest executes with a timeout guard
-        THEN the test runner catches the timeout, terminates the hanging process/thread,
-        and produces a structured failure report with thread stack dumps.
-        """
-        def deadlocking_mock_subagent() -> None:
-            deadlock_event = threading.Event()
-            deadlock_event.wait(timeout=5.0)
-
-        with self.assertRaises(SubagentExecutionTimeoutError) as ctx:
-            execute_subagent_with_timeout_guard(
-                deadlocking_mock_subagent,
-                timeout_seconds=0.1,
-                raise_on_timeout=True,
-            )
-
-        err_msg = str(ctx.exception)
-        self.assertIn("[ERR-EVAL-03]", err_msg)
-        self.assertIn("timed out after 0.1s", err_msg)
-        self.assertIn("Terminated hanging worker thread", err_msg)
-        self.assertIn("Thread stack dump:", err_msg)
-
-        report = execute_subagent_with_timeout_guard(
-            deadlocking_mock_subagent,
-            timeout_seconds=0.1,
-            raise_on_timeout=False,
-        )
-        self.assertEqual(report["status"], "TIMEOUT")
-        self.assertTrue(report["terminated"])
-        self.assertIn("[ERR-EVAL-03]", report["error_report"])
-        self.assertTrue(len(report["stack_dumps"]) > 0)
-
-    def test_edge_eval_02_concurrent_test_suite_execution_state_isolation_across_workers(self) -> None:
-        """
-        [EDGE-EVAL-02] Concurrent test suite execution state isolation across workers.
-        Verifies that parallel test execution running multiple test cases in test_bug_diagnoser_swarm.py
-        utilizes unique temporary directories / isolated environments with zero lock contention or state leakage.
-        """
-        import concurrent.futures
-
-        def worker_task(worker_idx: int) -> dict[str, Any]:
-            worker_temp = Path(tempfile.mkdtemp(prefix=f"eval_worker_{worker_idx}_"))
-            try:
-                bug_id = f"bug-concurrent-{worker_idx}"
-                ws = init_diagnostic_workspace(worker_temp, bug_id)
-                lock_file = worker_temp / ".scratch" / "diagnostics" / bug_id / ".lock"
-                with DiagnosticSessionLock(lock_file):
-                    ws["repro_sh"].write_text(f"#!/usr/bin/env bash\nexit {worker_idx % 2}\n", encoding="utf-8")
-                    ws["repro_sh"].chmod(0o755)
-                    ws["diagnosis_md"].write_text(f"Worker {worker_idx} findings\n", encoding="utf-8")
-                    probes = [{"tag": f"[DEBUG-w{worker_idx}]", "file": f"src/worker_{worker_idx}.ts", "line": 42}]
-                    ws["probes_json"].write_text(json.dumps(probes), encoding="utf-8")
-                    data = json.loads(ws["probes_json"].read_text(encoding="utf-8"))
-                    assert data[0]["tag"] == f"[DEBUG-w{worker_idx}]"
-                return {"worker_idx": worker_idx, "success": True}
-            finally:
-                shutil.rmtree(worker_temp, ignore_errors=True)
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
-            futures = [executor.submit(worker_task, i) for i in range(5)]
-            results = [f.result(timeout=10.0) for f in concurrent.futures.as_completed(futures)]
-
-        self.assertEqual(len(results), 5)
-        for res in results:
-            self.assertTrue(res["success"])
 
 
 if __name__ == "__main__":

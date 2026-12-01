@@ -610,13 +610,7 @@ class ManifestValidator:
                 errors.append(ValidationError(manifest_path, "MALFORMED_FIELD", "Field 'suggestedPrompts' must be an array of strings"))
             else:
                 if len(suggested_prompts) > MAX_SUGGESTED_PROMPTS:
-                    errors.append(
-                        ValidationError(
-                            manifest_path,
-                            "SUGGESTED_PROMPTS_LIMIT_EXCEEDED",
-                            f"Field 'suggestedPrompts' must contain at most {MAX_SUGGESTED_PROMPTS} entries (got {len(suggested_prompts)})",
-                        )
-                    )
+                    errors.append(ValidationError(manifest_path, "SUGGESTED_PROMPTS_LIMIT_EXCEEDED", f"Field 'suggestedPrompts' must contain at most {MAX_SUGGESTED_PROMPTS} entries (got {len(suggested_prompts)})"))
                 for idx, item in enumerate(suggested_prompts):
                     if not isinstance(item, str) or not item.strip():
                         errors.append(ValidationError(manifest_path, "MALFORMED_FIELD", f"Entry {idx} in 'suggestedPrompts' must be a non-empty string"))
@@ -1405,14 +1399,7 @@ class ManifestValidator:
                 for count_pattern in hardcoded_count_patterns:
                     count_match = count_pattern.search(line_text)
                     if count_match:
-                        errors.append(
-                            ValidationError(
-                                script_path,
-                                "INSTALLER_PARITY_VIOLATION",
-                                f"Installer distribution script '{channel}' contains hardcoded count banner {count_match.group(0)!r}; compute skill/rule counts dynamically ([ERR-PARITY-05])",
-                                line=line_no,
-                            )
-                        )
+                        errors.append(ValidationError(script_path, "INSTALLER_PARITY_VIOLATION", f"Installer distribution script '{channel}' contains hardcoded count banner {count_match.group(0)!r}; compute skill/rule counts dynamically ([ERR-PARITY-05])", line=line_no))
                         break
 
             if channel == "install.sh":
@@ -1452,17 +1439,10 @@ class ManifestValidator:
         if updater_py.is_file():
             try:
                 updater_content = updater_py.read_text(encoding="utf-8")
-                updater_match = re.search(
-                    r"CANONICAL_RUNTIME_ASSETS(?:\s*:\s*[^=]+)?\s*=\s*\((.*?)\)",
-                    updater_content,
-                    re.DOTALL,
-                )
+                updater_match = re.search(r"CANONICAL_RUNTIME_ASSETS(?:\s*:\s*[^=]+)?\s*=\s*\((.*?)\)", updater_content, re.DOTALL)
                 if updater_match:
                     raw_body = re.sub(r"#[^\n]*", "", updater_match.group(1))
-                    declared_updater = [
-                        tok.strip("\"'")
-                        for tok in re.findall(r"""["']([^"']+)["']""", raw_body)
-                    ]
+                    declared_updater = [tok.strip("\"'") for tok in re.findall(r"""["']([^"']+)["']""", raw_body)]
                     u_missing = [a for a in self.CANONICAL_RUNTIME_ASSETS if a not in declared_updater]
                     u_extra = [a for a in declared_updater if a not in self.CANONICAL_RUNTIME_ASSETS]
                     if u_missing:
@@ -2004,12 +1984,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"❌ {err}", file=sys.stderr)
         return 1
 
-    return run_integrity_check(
-        root_dir,
-        verbose=args.verbose,
-        no_color=args.no_color,
-        check_collisions=args.check_collisions,
-    )
+    return run_integrity_check(root_dir, verbose=args.verbose, no_color=args.no_color, check_collisions=args.check_collisions)
 
 
 if __name__ == "__main__":

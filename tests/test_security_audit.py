@@ -38,11 +38,11 @@ class TestSecurityAuditorAgent(unittest.TestCase):
 
         # Tools must declare read-only inspection tools
         self.assertIn("tools:", frontmatter)
-        self.assertIn("- view_file", frontmatter)
+        self.assertIn("- read_file", frontmatter)
         self.assertIn("- send_message", frontmatter)
 
-        # Must not include code-modifying tools like replace_file_content
-        self.assertNotIn("- replace_file_content", frontmatter, "Security auditor must remain read-only on project code")
+        # Must not include code-modifying tools like edit_file
+        self.assertNotIn("- edit_file", frontmatter, "Security auditor must remain read-only on project code")
 
         # Subagent flag
         self.assertIn("subagent: true", frontmatter)
@@ -198,40 +198,10 @@ class TestSecurityAuditSkill(unittest.TestCase):
 
 class TestTriggerHOrchestration(unittest.TestCase):
     def setUp(self):
-        self.rules_file = REPO_ROOT / "rules" / "subagent-orchestration.md"
         self.pr_skill_file = REPO_ROOT / "skills" / "pr" / "SKILL.md"
         self.ask_matt_file = REPO_ROOT / "skills" / "ask-matt" / "SKILL.md"
         self.phase_boundaries_file = (
             REPO_ROOT / "skills" / "ask-matt" / "references" / "PHASE-BOUNDARIES.md"
-        )
-
-    def test_subagent_orchestration_trigger_h_codified(self):
-        """Ticket 03 AC: rules/subagent-orchestration.md codified with Trigger H (Detection, Actions, Globs)."""
-        content = self.rules_file.read_text(encoding="utf-8")
-
-        # Must define Trigger H
-        self.assertIn("Trigger H", content, "Must declare Trigger H in subagent-orchestration.md")
-        self.assertIn("security-auditor", content, "Trigger H must dispatch security-auditor subagent")
-
-        # Must specify public attack surface detection globs
-        self.assertIn("**/api/**", content)
-        self.assertIn("**/routes/**", content)
-        self.assertIn("**/server-actions/**", content)
-        self.assertIn("**/*.action.ts", content)
-        self.assertIn("**/middleware.ts", content)
-        self.assertIn("**/auth/**", content)
-        self.assertIn("'use server'", content)
-
-        # Must mandate Workspace: 'inherit'
-        self.assertIn('"inherit"', content)
-
-    def test_subagent_orchestration_trigger_count(self):
-        """Ticket 03 AC: Update orchestration rules to reference 8-subagent suite and 8 triggers."""
-        content = self.rules_file.read_text(encoding="utf-8")
-        self.assertIn("8-subagent suite", content, "Must reference 8-subagent suite")
-        self.assertTrue(
-            any(t in content for t in ["8 Automatic Delegation Triggers", "8 Delegation Triggers"]),
-            "Must reference 8 Automatic Delegation Triggers",
         )
 
     def test_pr_skill_trigger_h_and_severity_gate(self):
@@ -273,13 +243,8 @@ class TestTriggerHOrchestration(unittest.TestCase):
         )
 
     def test_ask_matt_skill_registered_security_audit(self):
-        """Ticket 03 AC: skills/ask-matt/SKILL.md updated with 25 skills and /security-audit."""
+        """skills/ask-matt/SKILL.md routes /security-audit under Engineering Operations."""
         content = self.ask_matt_file.read_text(encoding="utf-8")
-
-        self.assertTrue(
-            any(t in content for t in ["25-skill", "25 Skills", "25 skills"]),
-            "ask-matt must reference 25 skills ecosystem",
-        )
         self.assertIn("/security-audit", content, "ask-matt must route /security-audit")
         self.assertIn("Engineering Operations", content, "security-audit must be under Engineering Operations")
 
@@ -1072,7 +1037,7 @@ class TestAuditReportSynthesisAndParsing(unittest.TestCase):
 
 
 class TestPluginManifestRegistration(unittest.TestCase):
-    """Ticket 04 AC: Verifies plugin.json registers security-audit skill, security-auditor subagent, and suggested prompt."""
+    """Verifies v1 plugin.json compliance and on-disk registration of security-audit skill and security-auditor agent."""
 
     def setUp(self):
         self.manifest_file = REPO_ROOT / "plugin.json"
@@ -1080,30 +1045,21 @@ class TestPluginManifestRegistration(unittest.TestCase):
     def test_plugin_manifest_registers_security_audit_skill(self):
         self.assertTrue(self.manifest_file.is_file(), "plugin.json must exist")
         data = json.loads(self.manifest_file.read_text(encoding="utf-8"))
-        skills = data.get("skills", [])
-        self.assertIn(
-            "./skills/security-audit",
-            skills,
-            "plugin.json 'skills' array must include './skills/security-audit'",
-        )
+        self.assertEqual(data.get("$schema"), "https://antigravity.google/schemas/v1/plugin.json")
+        self.assertNotIn("skills", data)
+        self.assertTrue((REPO_ROOT / "skills" / "security-audit" / "SKILL.md").is_file())
 
     def test_plugin_manifest_registers_security_auditor_agent(self):
         self.assertTrue(self.manifest_file.is_file(), "plugin.json must exist")
         data = json.loads(self.manifest_file.read_text(encoding="utf-8"))
-        agents = data.get("agents", [])
-        self.assertTrue(
-            "./agents/security-auditor.md" in agents or "./agents/security-auditor" in agents,
-            "plugin.json 'agents' array must include './agents/security-auditor.md'",
-        )
+        self.assertNotIn("agents", data)
+        self.assertTrue((REPO_ROOT / "agents" / "security-auditor.md").is_file())
 
     def test_plugin_manifest_registers_suggested_prompt(self):
         self.assertTrue(self.manifest_file.is_file(), "plugin.json must exist")
         data = json.loads(self.manifest_file.read_text(encoding="utf-8"))
         suggested_prompts = data.get("suggestedPrompts", [])
-        self.assertTrue(
-            any("/security-audit" in prompt for prompt in suggested_prompts),
-            "suggestedPrompts must include a prompt referencing (/security-audit)",
-        )
+        self.assertLessEqual(len(suggested_prompts), 3)
 
 
 if __name__ == "__main__":

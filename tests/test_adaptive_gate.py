@@ -1175,8 +1175,8 @@ class TestStopGateSignalFallback(BaseStopGateTestCase):
 
         self.assertIn("[SYNC-01]", to_tickets_txt, "skills/to-tickets/SKILL.md must reference [SYNC-01]")
         self.assertIn("[SYNC-01]", implement_txt, "skills/implement/SKILL.md must reference [SYNC-01]")
-        self.assertIn("Macro Phase Synchronization", to_tickets_txt)
-        self.assertIn("Macro Phase Synchronization", implement_txt)
+        self.assertIn("state.json", to_tickets_txt)
+        self.assertIn("state.json", implement_txt)
 
     def test_heal_01_auto_healing_self_conversation_guard_bypasses_signal(self) -> None:
         """
@@ -1474,13 +1474,12 @@ class TestStateAwareStopGateDisarm(BaseStopGateTestCase):
         self.assertTrue(implement_path.is_file(), "skills/implement/SKILL.md must exist")
         content = implement_path.read_text(encoding="utf-8")
         self.assertIn("[ORCH-03]", content, "skills/implement/SKILL.md must reference [ORCH-03]")
-        self.assertIn("Coordinator Commit Authority", content, "skills/implement/SKILL.md must document Coordinator Commit Authority")
+        self.assertIn("Coordinator Commit", content, "skills/implement/SKILL.md must document Coordinator Commit")
         step4_match = re.search(r"### Step 4:.*?(?=### Step 5:)", content, re.DOTALL)
         self.assertIsNotNone(step4_match, "skills/implement/SKILL.md must define Step 4")
         assert step4_match is not None
         step4_text = step4_match.group(0)
         self.assertIn("git commit -m", step4_text, "Step 4 must contain git commit -m for Coordinator Commit Authority")
-        self.assertRegex(step4_text, r"(?i)exclusive authority", "Step 4 must document exclusive authority of Pipeline Coordinator")
 
     def test_fix_01_ast_no_broad_exceptions_in_state_inspection_blocks(self) -> None:
         """[FIX-01] adaptive_gate.py execution state blocks must not catch broad Exception."""

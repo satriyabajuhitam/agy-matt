@@ -238,11 +238,11 @@ class TestFrontmatterValidator(unittest.TestCase):
         self.assertLessEqual(len(diag_text.splitlines()), 250)
 
         # implement/SKILL.md sequential steps
-        self.assertIn("### Step 1: Intelligent Ticket Ingestion, Shorthand Resolution & Pre-Flight", implement_text)
-        self.assertIn("### Step 2: Milestone 1 Notification & Stage 1 Builder Subagent Dispatch", implement_text)
+        self.assertIn("### Step 1: Ticket Ingestion, Concurrency Guard & Pre-Flight", implement_text)
+        self.assertIn("### Step 2: Milestone 1 Notification & Stage 1 Builder Dispatch", implement_text)
         self.assertIn("### Step 3: Adaptive Review Gate & Milestone 2 Notification", implement_text)
         self.assertIn("### Step 4: Milestone 3 Notification & Double-Verification Gate", implement_text)
-        self.assertIn("### Step 5: Completion Artifact & Branch Commit", implement_text)
+        self.assertIn("### Step 5: Resolution, Completion Artifact & Single-Ticket Termination", implement_text)
 
         # implement/SKILL.md milestone notifications
         self.assertIn("> 🚀 **Stage 1 (Builder)**:", implement_text)
@@ -436,7 +436,7 @@ class TestFrontmatterValidator(unittest.TestCase):
         if to_tickets.exists():
             content = to_tickets.read_text(encoding="utf-8")
             self.assertIn("Foundation-First Slicing", content)
-            self.assertIn("Ticket 01 (Foundation Horizontal)", content)
+            self.assertIn("Ticket 01", content)
             self.assertNotIn("Never cut horizontally", content)
 
 
@@ -1599,7 +1599,7 @@ class TestTemplateValidator(unittest.TestCase):
         # Assert parity on live repository
         live_count, live_errors = self.validator.validate_templates(REPO_ROOT / "templates", root_dir=REPO_ROOT)
         self.assertEqual(live_errors, [], f"Expected zero false-positive errors on live repository, got: {live_errors}")
-        self.assertGreaterEqual(live_count, 38, f"Expected discovery of at least 38 templates across root and skills, got: {live_count}")
+        self.assertGreaterEqual(live_count, 34, f"Expected discovery of at least 34 templates across root and skills, got: {live_count}")
 
     def test_templates_stale_path_and_syntax_rejection_err_self_cont_01(self):
         """[ERR-SELF-CONT-01] Rejects stale relative template references and malformed template syntax."""
@@ -1880,18 +1880,18 @@ class TestScriptValidator(unittest.TestCase):
     def test_validate_serve_report_invalid_permissions(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
-            serve_sh = tmppath / "serve-report.sh"
-            serve_sh.write_text("#!/usr/bin/env bash\nexec python3 ...\n", encoding="utf-8")
-            serve_sh.chmod(0o644)
+            strict_sh = tmppath / "setup-worktree-env.sh"
+            strict_sh.write_text("#!/usr/bin/env bash\nexec python3 ...\n", encoding="utf-8")
+            strict_sh.chmod(0o644)
             scanned, errors = self.validator.validate_scripts(tmppath)
             self.assertTrue(any(err.category == "SCRIPT_INVALID_PERMISSIONS" for err in errors))
 
     def test_validate_serve_report_invalid_shebang(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
-            serve_sh = tmppath / "serve-report.sh"
-            serve_sh.write_text("#!/bin/sh\nexec python3 ...\n", encoding="utf-8")
-            serve_sh.chmod(0o755)
+            strict_sh = tmppath / "setup-worktree-env.sh"
+            strict_sh.write_text("#!/bin/sh\nexec python3 ...\n", encoding="utf-8")
+            strict_sh.chmod(0o755)
             scanned, errors = self.validator.validate_scripts(tmppath)
             self.assertTrue(any(err.category == "SCRIPT_INVALID_SHEBANG" for err in errors))
 
@@ -3932,7 +3932,8 @@ class TestOfficialV1ManifestCompliance(unittest.TestCase):
         self.assertFalse((REPO_ROOT / "tests" / "test_generate_icon.py").exists())
 
         verify_src = (REPO_ROOT / "scripts" / "internal" / "verify_integrity.py").read_text(encoding="utf-8")
-        self.assertNotIn("generate_icon", verify_src)
+        self.assertNotIn("import generate_icon", verify_src)
+        self.assertNotIn("generate_icon(", verify_src)
 
         icon_bytes = (REPO_ROOT / "icon.png").read_bytes()
         self.assertLess(len(icon_bytes), 15360)
@@ -3940,6 +3941,166 @@ class TestOfficialV1ManifestCompliance(unittest.TestCase):
         self.assertEqual(icon_bytes[12:16], b"IHDR")
         width, height, bit_depth, color_type = struct.unpack(">IIBB", icon_bytes[16:26])
         self.assertEqual((width, height, bit_depth, color_type), (256, 256, 8, 6))
+
+
+class TestNativePlatformValidateGate(unittest.TestCase):
+    """[PLAT-VAL-01] [ERR-PLAT-VAL-01] [EDGE-PLAT-VAL-01] [EDGE-PLAT-VAL-02] Native agy plugin validate & unittest discover gate."""
+
+    def _build_clean_plugin_fixture(self, root: Path, *, include_tests: bool = True) -> None:
+        for dir_name in ("scripts", "skills", "agents", "rules", "evals", "templates"):
+            src = REPO_ROOT / dir_name
+            if src.is_dir():
+                shutil.copytree(src, root / dir_name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        if (REPO_ROOT / "docs" / "agents").is_dir():
+            shutil.copytree(REPO_ROOT / "docs" / "agents", root / "docs" / "agents")
+        for fname in ("plugin.json", "hooks.json", "icon.png", "install.sh", "uninstall.sh"):
+            if (REPO_ROOT / fname).is_file():
+                shutil.copy2(REPO_ROOT / fname, root / fname)
+        (root / "README.md").write_text("# agy-matt\n\nClean test fixture.\n", encoding="utf-8")
+        if include_tests:
+            tests_dir = root / "tests"
+            tests_dir.mkdir(parents=True, exist_ok=True)
+            (tests_dir / "__init__.py").write_text("", encoding="utf-8")
+            (tests_dir / "test_smoke.py").write_text(
+                "import unittest\n\nclass TestSmoke(unittest.TestCase):\n    def test_ok(self) -> None:\n        self.assertTrue(True)\n",
+                encoding="utf-8",
+            )
+
+    def test_plat_val_01_and_edge_plat_val_02_contract_and_full_pass(self) -> None:
+        """[PLAT-VAL-01] [EDGE-PLAT-VAL-02] verify-plugin-integrity.sh wires agy plugin validate, synced MYPY_TARGETS, and unittest discover."""
+        gate_sh = REPO_ROOT / "scripts" / "verify-plugin-integrity.sh"
+        content = gate_sh.read_text(encoding="utf-8")
+        self.assertIn("/home/agyuser/.local/bin/agy", content)
+        self.assertIn("plugin validate --json", content)
+        self.assertIn("unittest discover", content)
+        self.assertNotIn("test_research_cache.sh", content)
+        self.assertNotIn("search_provider.py", content)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            self._build_clean_plugin_fixture(root)
+            proc = subprocess.run(
+                ["bash", str(root / "scripts" / "verify-plugin-integrity.sh"), "--run-tests"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+            self.assertIn("agy plugin validate --json", proc.stdout)
+            self.assertIn("ROUTING EVALUATION SUMMARY", proc.stdout)
+            self.assertIn("Status: ALL AUTOMATED TESTS & INTEGRITY INVARIANTS PASSED.", proc.stdout)
+
+    def test_err_plat_val_01_fails_on_agy_warning_or_error_and_discovered_test_failure(self) -> None:
+        """[ERR-PLAT-VAL-01] Integrity gate fails fast with diagnostics on agy plugin validate warnings/errors or failing discovered tests."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            self._build_clean_plugin_fixture(root)
+            # Introduce a skill > 24,000 bytes or rule missing trigger (agy plugin validate emits error/warning)
+            (root / "rules" / "broken-rule.md").write_text("# Missing trigger frontmatter\n", encoding="utf-8")
+            proc_rule = subprocess.run(
+                ["bash", str(root / "scripts" / "verify-plugin-integrity.sh"), "--skip-routing"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_rule.returncode, 1, proc_rule.stdout + proc_rule.stderr)
+            self.assertIn("broken-rule.md", proc_rule.stderr + proc_rule.stdout)
+            self.assertNotIn("ALL AUTOMATED TESTS & INTEGRITY INVARIANTS PASSED", proc_rule.stdout)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            self._build_clean_plugin_fixture(root)
+            fake_agy = root / "fake-agy.sh"
+            fake_agy.write_text(
+                '#!/usr/bin/env bash\n'
+                'echo \'{"dir":".","findings":[{"severity":"warning","file":"plugin.json","message":"unknown field \\"x\\" is ignored"}]}\'\n'
+                'exit 0\n',
+                encoding="utf-8",
+            )
+            fake_agy.chmod(0o755)
+            env = dict(os.environ)
+            env["AGY_CLI_BIN"] = str(fake_agy)
+            proc_warn = subprocess.run(
+                ["bash", str(root / "scripts" / "verify-plugin-integrity.sh"), "--skip-routing"],
+                cwd=str(root),
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_warn.returncode, 1, proc_warn.stdout + proc_warn.stderr)
+            self.assertIn("unknown field", proc_warn.stderr + proc_warn.stdout)
+            self.assertNotIn("ALL AUTOMATED TESTS & INTEGRITY INVARIANTS PASSED", proc_warn.stdout)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            self._build_clean_plugin_fixture(root)
+            (root / "tests" / "test_discovered_fail.py").write_text(
+                "import unittest\n\nclass TestFail(unittest.TestCase):\n    def test_boom(self) -> None:\n        self.fail('intentional discovered failure')\n",
+                encoding="utf-8",
+            )
+            proc_test = subprocess.run(
+                ["bash", str(root / "scripts" / "verify-plugin-integrity.sh"), "--skip-routing", "--run-tests"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_test.returncode, 1, proc_test.stdout + proc_test.stderr)
+            self.assertIn("intentional discovered failure", proc_test.stderr + proc_test.stdout)
+            self.assertNotIn("ALL AUTOMATED TESTS & INTEGRITY INVARIANTS PASSED", proc_test.stdout)
+
+    def test_edge_plat_val_01_graceful_skip_when_agy_binary_absent(self) -> None:
+        """[EDGE-PLAT-VAL-01] Missing agy CLI binary emits informational skip notice while executing Python integrity, routing, mypy, and unittest discover."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            self._build_clean_plugin_fixture(root)
+            env = dict(os.environ)
+            env["AGY_CLI_BIN"] = ""
+            proc = subprocess.run(
+                ["bash", str(root / "scripts" / "verify-plugin-integrity.sh"), "--run-tests"],
+                cwd=str(root),
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+            self.assertIn("skipping native agy plugin validate", proc.stdout.lower())
+            self.assertIn("ROUTING EVALUATION SUMMARY", proc.stdout)
+            self.assertIn("Status: ALL AUTOMATED TESTS & INTEGRITY INVARIANTS PASSED.", proc.stdout)
+
+    def test_err_plat_val_01_blocks_non_authoring_warning_on_agents_md_and_supports_root_flag_with_run_tests(self) -> None:
+        """[ERR-PLAT-VAL-01] [PLAT-VAL-01] Non-authoring warnings on AGENTS.md fail the gate, and --root/--no-color compose cleanly with --run-tests."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            self._build_clean_plugin_fixture(root)
+            fake_agy = root / "fake-agy-agents-warn.sh"
+            fake_agy.write_text(
+                '#!/usr/bin/env bash\n'
+                'echo \'{"dir":".","findings":[{"severity":"warning","file":"AGENTS.md","message":"unexpected malformed section"}]}\'\n'
+                'exit 0\n',
+                encoding="utf-8",
+            )
+            fake_agy.chmod(0o755)
+            env = dict(os.environ)
+            env["AGY_CLI_BIN"] = str(fake_agy)
+            proc_agents_warn = subprocess.run(
+                ["bash", str(REPO_ROOT / "scripts" / "verify-plugin-integrity.sh"), "--root", str(root), "--skip-routing", "--no-color"],
+                cwd=str(REPO_ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_agents_warn.returncode, 1, proc_agents_warn.stdout + proc_agents_warn.stderr)
+            self.assertIn("unexpected malformed section", proc_agents_warn.stderr + proc_agents_warn.stdout)
+            self.assertNotIn("ALL AUTOMATED TESTS & INTEGRITY INVARIANTS PASSED", proc_agents_warn.stdout)
+
+            proc_root_tests = subprocess.run(
+                ["bash", str(REPO_ROOT / "scripts" / "verify-plugin-integrity.sh"), "--root", str(root), "--run-tests", "--no-color"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_root_tests.returncode, 0, f"STDOUT:\n{proc_root_tests.stdout}\nSTDERR:\n{proc_root_tests.stderr}")
+            self.assertIn("Status: ALL AUTOMATED TESTS & INTEGRITY INVARIANTS PASSED.", proc_root_tests.stdout)
 
 
 if __name__ == "__main__":

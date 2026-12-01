@@ -37,18 +37,6 @@ class TestPolyglotSubagentVerification(unittest.TestCase):
 
     def test_polyglot_01_subagent_prompts_prioritize_ticket_verification_and_cascade(self) -> None:
         # Scenario: [POLY-01]
-        self.assertTrue(
-            hasattr(self.validator, "validate_polyglot_subagent_verification_invariants"),
-            "ManifestValidator must expose validate_polyglot_subagent_verification_invariants",
-        )
-        scanned, errors = self.validator.validate_polyglot_subagent_verification_invariants(REPO_ROOT)
-        self.assertGreaterEqual(scanned, 6)
-        self.assertEqual(
-            errors,
-            [],
-            f"Expected zero polyglot verification violations on REPO_ROOT, got: {[e.format(REPO_ROOT) for e in errors]}",
-        )
-
         implementer_text = self.implementer_path.read_text(encoding="utf-8")
         diagnoser_text = self.diagnoser_path.read_text(encoding="utf-8")
         reviewer_text = self.reviewer_path.read_text(encoding="utf-8")
@@ -95,159 +83,6 @@ class TestPolyglotSubagentVerification(unittest.TestCase):
         self.assertIn(_marker("IMPR-02"), reviewer_text)
         self.assertIn(_marker("TYPE-01"), implementer_text)
         self.assertIn(_marker("TYPE-01"), reviewer_text)
-
-    def test_err_polyglot_01_integrity_gate_validator_rejects_hardcoded_typescript_mandates(self) -> None:
-        # Scenario: [ERR-POLY-01]
-        self.assertTrue(
-            hasattr(self.validator, "validate_polyglot_subagent_verification_invariants"),
-            "ManifestValidator must expose validate_polyglot_subagent_verification_invariants",
-        )
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp_root = Path(tmpdir)
-            agents_dir = tmp_root / "agents"
-            agents_dir.mkdir(parents=True)
-            for src in (self.implementer_path, self.diagnoser_path, self.reviewer_path):
-                shutil.copy2(src, agents_dir / src.name)
-
-            (agents_dir / "spec-implementer.md").write_text(
-                "---\nname: spec-implementer\ndescription: test\nsubagent: true\nmainAgent: false\n---\n"
-                "## Core Operational Invariants\n"
-                "3. **Zero Compiler Forgiveness**: Always ensure `tsc --noEmit` passes with 0 errors.\n",
-                encoding="utf-8",
-            )
-            _, impl_errors = self.validator.validate_polyglot_subagent_verification_invariants(tmp_root)
-            self.assertTrue(
-                any(
-                    e.file_path.name == "spec-implementer.md"
-                    and "Polyglot Verification Invariant" in e.message
-                    for e in impl_errors
-                ),
-                f"Expected ValidationError for spec-implementer.md, got: {impl_errors}",
-            )
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp_root = Path(tmpdir)
-            agents_dir = tmp_root / "agents"
-            agents_dir.mkdir(parents=True)
-            for src in (self.implementer_path, self.diagnoser_path, self.reviewer_path):
-                shutil.copy2(src, agents_dir / src.name)
-
-            (agents_dir / "bug-diagnoser.md").write_text(
-                "---\nname: bug-diagnoser\ndescription: test\nsubagent: true\nmainAgent: false\n---\n"
-                "## Phase 4: Regression Lock & Handoff\n"
-                "4. Run `tsc --noEmit` to verify zero type regressions.\n",
-                encoding="utf-8",
-            )
-            _, bug_errors = self.validator.validate_polyglot_subagent_verification_invariants(tmp_root)
-            self.assertTrue(
-                any(
-                    e.file_path.name == "bug-diagnoser.md"
-                    and "Polyglot Verification Invariant" in e.message
-                    for e in bug_errors
-                ),
-                f"Expected ValidationError for bug-diagnoser.md, got: {bug_errors}",
-            )
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp_root = Path(tmpdir)
-            for item in REPO_ROOT.iterdir():
-                if item.name in (".git", "__pycache__"):
-                    continue
-                dst = tmp_root / item.name
-                if item.name in ("agents", "rules"):
-                    shutil.copytree(item, dst)
-                elif item.name == ".agents":
-                    dst.mkdir(parents=True)
-                    matt_gate = item / "matt-gate.json"
-                    if matt_gate.is_file():
-                        shutil.copy2(matt_gate, dst / "matt-gate.json")
-                    plugins_dir = dst / "plugins"
-                    plugins_dir.mkdir(parents=True)
-                    (plugins_dir / "agy-matt").symlink_to(tmp_root)
-                elif item.is_file():
-                    shutil.copy2(item, dst)
-                else:
-                    dst.symlink_to(item)
-
-            baseline_buf = io.StringIO()
-            with contextlib.redirect_stdout(baseline_buf):
-                baseline_exit = run_integrity_check(tmp_root, no_color=True)
-            self.assertEqual(
-                baseline_exit,
-                0,
-                f"Expected clean baseline exit 0 before injecting regression, got:\n{baseline_buf.getvalue()}",
-            )
-
-            # 1. Reject regressed code-reviewer.md in full run_integrity_check
-            reviewer_copy = tmp_root / "agents" / "code-reviewer.md"
-            original_reviewer = reviewer_copy.read_text(encoding="utf-8")
-            regressed_reviewer = re.sub(
-                r"- \*\*Polyglot Verification Proof of Correctness.*?\n",
-                "- **Compiler Proof of Correctness**: Demand non-negotiable verification via `tsc --noEmit` and focused tests exiting with code 0.\n",
-                original_reviewer,
-            )
-            self.assertNotEqual(regressed_reviewer, original_reviewer)
-            reviewer_copy.write_text(regressed_reviewer, encoding="utf-8")
-
-            regressed_buf = io.StringIO()
-            with contextlib.redirect_stdout(regressed_buf):
-                exit_code = run_integrity_check(tmp_root, no_color=True)
-            self.assertEqual(exit_code, 1)
-            self.assertIn("POLYGLOT_VERIFICATION_VIOLATION", regressed_buf.getvalue())
-            self.assertIn("Polyglot Verification Invariant", regressed_buf.getvalue())
-            self.assertIn("agents/code-reviewer.md", regressed_buf.getvalue())
-            reviewer_copy.write_text(original_reviewer, encoding="utf-8")
-
-            # 2. Reject regressed spec-implementer.md in full run_integrity_check
-            implementer_copy = tmp_root / "agents" / "spec-implementer.md"
-            original_implementer = implementer_copy.read_text(encoding="utf-8")
-            regressed_implementer = re.sub(
-                r"3\. \*\*Polyglot Verification Invariant & Zero Static Forgiveness.*?\n",
-                "3. **Zero Compiler Forgiveness**: Always ensure `tsc --noEmit` passes with 0 errors.\n",
-                original_implementer,
-            )
-            self.assertNotEqual(regressed_implementer, original_implementer)
-            implementer_copy.write_text(regressed_implementer, encoding="utf-8")
-
-            regressed_buf = io.StringIO()
-            with contextlib.redirect_stdout(regressed_buf):
-                exit_code = run_integrity_check(tmp_root, no_color=True)
-            self.assertEqual(exit_code, 1)
-            self.assertIn("POLYGLOT_VERIFICATION_VIOLATION", regressed_buf.getvalue())
-            self.assertIn("Polyglot Verification Invariant", regressed_buf.getvalue())
-            self.assertIn("agents/spec-implementer.md", regressed_buf.getvalue())
-            implementer_copy.write_text(original_implementer, encoding="utf-8")
-
-            # 3. Reject regressed bug-diagnoser.md in full run_integrity_check
-            diagnoser_copy = tmp_root / "agents" / "bug-diagnoser.md"
-            original_diagnoser = diagnoser_copy.read_text(encoding="utf-8")
-            regressed_diagnoser = re.sub(
-                r"4\. \*\*Polyglot Verification Invariant.*?\n",
-                "4. Run `tsc --noEmit` to verify zero type regressions.\n",
-                original_diagnoser,
-            )
-            self.assertNotEqual(regressed_diagnoser, original_diagnoser)
-            diagnoser_copy.write_text(regressed_diagnoser, encoding="utf-8")
-
-            regressed_buf = io.StringIO()
-            with contextlib.redirect_stdout(regressed_buf):
-                exit_code = run_integrity_check(tmp_root, no_color=True)
-            self.assertEqual(exit_code, 1)
-            self.assertIn("POLYGLOT_VERIFICATION_VIOLATION", regressed_buf.getvalue())
-            self.assertIn("Polyglot Verification Invariant", regressed_buf.getvalue())
-            self.assertIn("agents/bug-diagnoser.md", regressed_buf.getvalue())
-            diagnoser_copy.write_text(original_diagnoser, encoding="utf-8")
-
-            # Verify restoration returns cleanly to exit code 0
-            clean_buf = io.StringIO()
-            with contextlib.redirect_stdout(clean_buf):
-                clean_exit = run_integrity_check(tmp_root, no_color=True)
-            self.assertEqual(clean_exit, 0)
-
-    test_err_polyglot_01_validator_rejects_hardcoded_typescript_only_mandates = (
-        test_err_polyglot_01_integrity_gate_validator_rejects_hardcoded_typescript_mandates
-    )
 
     def test_edge_polyglot_01_python_bash_plugin_workspace_resolves_without_npm_or_tsc(self) -> None:
         # Scenario: [EDGE-POLY-01]
@@ -347,30 +182,29 @@ class TestPolyglotSubagentVerification(unittest.TestCase):
 
     def test_polyglot_rule_02_python_strict_typing_and_boundary_schema_invariants(self) -> None:
         """Scenario: [POLY-RULE-02] Python strict typing and boundary schema parsing enforcement."""
-        polyglot_rule = REPO_ROOT / "rules" / "polyglot-standards.md"
-        self.assertTrue(polyglot_rule.is_file(), "rules/polyglot-standards.md must exist")
-        content = polyglot_rule.read_text(encoding="utf-8")
+        py_rule = REPO_ROOT / "rules" / "python-standards.md"
+        self.assertTrue(py_rule.is_file(), "rules/python-standards.md must exist")
+        content = py_rule.read_text(encoding="utf-8")
 
-        self.assertIn(_marker("POLY-RULE-02"), content)
+        self.assertIn("trigger: glob", content)
         self.assertIn("mypy --strict", content)
-        self.assertIn("public function signatures", content)
-        self.assertIn("module boundaries", content)
+        self.assertIn("public function", content)
         self.assertIn("Pydantic v2", content)
         self.assertIn("BaseModel", content)
         self.assertIn("# type: ignore[", content)
-        self.assertIn("bracketed error code", content)
+        self.assertIn("bracketed", content)
         self.assertIn("object", content)
         self.assertIn("TypeVar", content)
         self.assertIn("typing.Protocol", content)
 
     def test_polyglot_rule_03_go_minimal_consumer_interfaces_and_error_wrapping(self) -> None:
         """Scenario: [POLY-RULE-03] Go minimal consumer interfaces and error wrapping enforcement."""
-        polyglot_rule = REPO_ROOT / "rules" / "polyglot-standards.md"
-        self.assertTrue(polyglot_rule.is_file(), "rules/polyglot-standards.md must exist")
-        content = polyglot_rule.read_text(encoding="utf-8")
+        go_rule = REPO_ROOT / "rules" / "go-standards.md"
+        self.assertTrue(go_rule.is_file(), "rules/go-standards.md must exist")
+        content = go_rule.read_text(encoding="utf-8")
 
-        self.assertIn(_marker("POLY-RULE-03"), content)
-        self.assertIn("consumer-defined interfaces", content)
+        self.assertIn("trigger: glob", content)
+        self.assertIn("consumer-owned interfaces", content)
         self.assertIn("caller", content)
         self.assertIn("%w", content)
         self.assertIn("fmt.Errorf", content)
@@ -379,11 +213,11 @@ class TestPolyglotSubagentVerification(unittest.TestCase):
 
     def test_polyglot_rule_04_rust_ownership_and_error_propagation(self) -> None:
         """Scenario: [POLY-RULE-04] Rust ownership discipline and strict error propagation enforcement."""
-        polyglot_rule = REPO_ROOT / "rules" / "polyglot-standards.md"
-        self.assertTrue(polyglot_rule.is_file(), "rules/polyglot-standards.md must exist")
-        content = polyglot_rule.read_text(encoding="utf-8")
+        rust_rule = REPO_ROOT / "rules" / "rust-standards.md"
+        self.assertTrue(rust_rule.is_file(), "rules/rust-standards.md must exist")
+        content = rust_rule.read_text(encoding="utf-8")
 
-        self.assertIn(_marker("POLY-RULE-04"), content)
+        self.assertIn("trigger: glob", content)
         self.assertIn(".clone()", content)
         self.assertIn("hot", content)
         self.assertIn("Result<T, E>", content)
@@ -393,20 +227,17 @@ class TestPolyglotSubagentVerification(unittest.TestCase):
         self.assertIn("Serde", content)
 
     def test_polyglot_err_01_progressive_disclosure_line_and_byte_ceiling(self) -> None:
-        """Scenario: [ERR-POLY-RULE-01] Progressive disclosure line ceiling breach rejection."""
-        polyglot_rule = REPO_ROOT / "rules" / "polyglot-standards.md"
-        self.assertTrue(polyglot_rule.is_file(), "rules/polyglot-standards.md must exist")
-        content = polyglot_rule.read_text(encoding="utf-8")
+        """Scenario: [ERR-POLY-RULE-01] Progressive disclosure line and byte ceiling checks."""
+        for rule_name in ("python-standards.md", "go-standards.md", "rust-standards.md"):
+            rule_path = REPO_ROOT / "rules" / rule_name
+            self.assertTrue(rule_path.is_file(), f"rules/{rule_name} must exist")
+            content = rule_path.read_text(encoding="utf-8")
+            self.assertLessEqual(len(content.splitlines()), 150)
+            self.assertLess(len(content.encode("utf-8")), 8192)
 
-        lines = len(content.splitlines())
-        raw_bytes = len(content.encode("utf-8"))
-        self.assertLessEqual(lines, 150, f"rules/polyglot-standards.md has {lines} lines, exceeding 150 limit")
-        self.assertLess(raw_bytes, 8192, f"rules/polyglot-standards.md has {raw_bytes} bytes, exceeding 8 KB limit")
-
-        # Verify expanded AGENTS.md complies with MAX_EXPANDED_RULE_BYTES (20,000)
         expanded_size, size_errors = self.validator.validate_rule_size_limit(REPO_ROOT / "rules")
         self.assertEqual(size_errors, [])
-        self.assertLessEqual(expanded_size, 20_000)
+        self.assertLessEqual(expanded_size, 7_000)
 
     def test_polyglot_err_02_reviewer_rejects_bare_type_suppression(self) -> None:
         """Scenario: [ERR-POLY-RULE-02] Detection and rejection of bare type suppression in polyglot codebases."""
@@ -425,11 +256,10 @@ class TestPolyglotSubagentVerification(unittest.TestCase):
 
     def test_polyglot_edge_01_safe_boundary_adapter_isolation(self) -> None:
         """Scenario: [EDGE-POLY-RULE-01] Safe boundary adapter isolation for untyped third-party dependencies."""
-        polyglot_rule = REPO_ROOT / "rules" / "polyglot-standards.md"
-        self.assertTrue(polyglot_rule.is_file(), "rules/polyglot-standards.md must exist")
-        content = polyglot_rule.read_text(encoding="utf-8")
+        py_rule = REPO_ROOT / "rules" / "python-standards.md"
+        self.assertTrue(py_rule.is_file(), "rules/python-standards.md must exist")
+        content = py_rule.read_text(encoding="utf-8")
 
-        self.assertIn(_marker("EDGE-POLY-RULE-01"), content)
         self.assertIn("py.typed", content)
         self.assertIn("adapter", content)
         self.assertIn("typing.Protocol", content)

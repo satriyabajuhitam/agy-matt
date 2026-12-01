@@ -198,19 +198,35 @@ class TestRoutingEvaluatorCLI(unittest.TestCase):
 
     def test_verify_plugin_integrity_shell_script(self) -> None:
         """Verifies verify-plugin-integrity.sh executes routing by default and respects --skip-routing."""
-        # 1. Default execution includes routing evaluation
-        cmd_default = [str(REPO_ROOT / "scripts" / "verify-plugin-integrity.sh")]
-        res_default = subprocess.run(cmd_default, capture_output=True, text=True)
-        self.assertEqual(res_default.returncode, 0, f"Script failed: {res_default.stderr}")
-        self.assertIn("ROUTING EVALUATION SUMMARY", res_default.stdout)
-        self.assertIn("COLLISION GATE SUMMARY", res_default.stdout)
+        import shutil
+        import tempfile
 
-        # 2. Bypass flag skips routing evaluation
-        cmd_skip = [str(REPO_ROOT / "scripts" / "verify-plugin-integrity.sh"), "--skip-routing"]
-        res_skip = subprocess.run(cmd_skip, capture_output=True, text=True)
-        self.assertEqual(res_skip.returncode, 0, f"Script failed: {res_skip.stderr}")
-        self.assertNotIn("ROUTING EVALUATION SUMMARY", res_skip.stdout)
-        self.assertIn("Status: CLEAN", res_skip.stdout)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            for dir_name in ("scripts", "skills", "agents", "rules", "evals", "templates"):
+                src = REPO_ROOT / dir_name
+                if src.is_dir():
+                    shutil.copytree(src, root / dir_name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            if (REPO_ROOT / "docs" / "agents").is_dir():
+                shutil.copytree(REPO_ROOT / "docs" / "agents", root / "docs" / "agents")
+            for fname in ("plugin.json", "hooks.json", "icon.png", "install.sh", "uninstall.sh"):
+                if (REPO_ROOT / fname).is_file():
+                    shutil.copy2(REPO_ROOT / fname, root / fname)
+            (root / "README.md").write_text("# agy-matt\n\nRouting evaluator fixture.\n", encoding="utf-8")
+
+            # 1. Default execution includes routing evaluation
+            cmd_default = ["bash", str(root / "scripts" / "verify-plugin-integrity.sh")]
+            res_default = subprocess.run(cmd_default, cwd=str(root), capture_output=True, text=True)
+            self.assertEqual(res_default.returncode, 0, f"Script failed: {res_default.stderr}\n{res_default.stdout}")
+            self.assertIn("ROUTING EVALUATION SUMMARY", res_default.stdout)
+            self.assertIn("COLLISION GATE SUMMARY", res_default.stdout)
+
+            # 2. Bypass flag skips routing evaluation
+            cmd_skip = ["bash", str(root / "scripts" / "verify-plugin-integrity.sh"), "--skip-routing"]
+            res_skip = subprocess.run(cmd_skip, cwd=str(root), capture_output=True, text=True)
+            self.assertEqual(res_skip.returncode, 0, f"Script failed: {res_skip.stderr}\n{res_skip.stdout}")
+            self.assertNotIn("ROUTING EVALUATION SUMMARY", res_skip.stdout)
+            self.assertIn("Status: CLEAN", res_skip.stdout)
 
 
 class TestEvalsCasesIntegrity(unittest.TestCase):

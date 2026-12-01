@@ -264,14 +264,14 @@ class TestPythonScenarioFactoryTemplate(unittest.TestCase):
     """Verifies Python scenario factory blueprint (skills/scenario/resources/factory_template.py)."""
 
     def test_python_template_files_exist(self):
-        """Verifies skills/scenario/resources/factory_template.py and alias factory-template.py exist."""
+        """Verifies canonical Python factory template exists and duplicate hyphen alias is retired."""
         self.assertTrue(
             PY_TEMPLATE_PATH.exists(),
             f"Missing required Python factory template blueprint: {PY_TEMPLATE_PATH}",
         )
-        self.assertTrue(
+        self.assertFalse(
             PY_ALIAS_PATH.exists(),
-            f"Missing required Python factory template alias: {PY_ALIAS_PATH}",
+            f"Duplicate Python factory template alias should be retired: {PY_ALIAS_PATH}",
         )
 
     def test_python_template_exports_core_primitives(self):

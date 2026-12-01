@@ -71,7 +71,7 @@ class TestDualScopeGitHubCompatibility(unittest.TestCase):
         )
 
         # Overlay any working tree modifications from REPO_ROOT into clone
-        for rel_dir in ["scripts", "rules", "skills", "agents", "schemas", "templates", "tests"]:
+        for rel_dir in ["scripts", "rules", "skills", "agents", "templates", "evals", "tests"]:
             src_path = REPO_ROOT / rel_dir
             if src_path.is_dir():
                 dst_path = target_dir / rel_dir
@@ -82,10 +82,20 @@ class TestDualScopeGitHubCompatibility(unittest.TestCase):
                     dst_path,
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
                 )
-        for rel_file in ["plugin.json", "hooks.json", "README.md", "icon.png"]:
+        for rel_file in ["plugin.json", "hooks.json", "icon.png", "install.sh", "uninstall.sh"]:
             src_file = REPO_ROOT / rel_file
             if src_file.is_file():
                 shutil.copy2(src_file, target_dir / rel_file)
+        # Keep docs/agents while pruning out-of-scope authoring root docs/ADRs/specs owned by Ticket 08
+        for stale_doc in ["AGENTS.md", "ARCHITECTURE.md", "CODING_STANDARDS.md", "PROJECT_STATE.md"]:
+            stale_path = target_dir / stale_doc
+            if stale_path.is_file():
+                stale_path.unlink()
+        for stale_docs_sub in ["adr", "specs", "research", "archive"]:
+            sub_dir = target_dir / "docs" / stale_docs_sub
+            if sub_dir.is_dir():
+                shutil.rmtree(sub_dir)
+        (target_dir / "README.md").write_text("# agy-matt\n\nFresh clone fixture.\n", encoding="utf-8")
 
         # Enforce fresh-clone state: ephemeral dirs must not exist on disk
         for ephem in [".scratch", ".worktrees", ".agents"]:
