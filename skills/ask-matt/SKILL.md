@@ -41,8 +41,10 @@ flowchart TD
         MF2_B --> MF3
         MF3 -->|Single ticket| E_SINGLE["/implement<br/>(Two-Stage Micro-Swarm)"]
         MF3 -->|Multi-ticket graph| E_SWARM["/implement-spawn or native /swarm<br/>(Command Center tabs / parallel swarm)"]
+        ROUTER -- "Scoped 1-3 file quick fix" --> LITE["/lite<br/>(5-phase single-session fast track)"]
         E_SINGLE --> MF4["/code-review<br/>(Two-Axis Standards & Spec)"]
         E_SWARM --> MF4
+        LITE --> MF6
         MF4 -->|Attack surfaces modified| MF5["/security-audit<br/>(Trigger H: 5 Vectors & Domain B)"]
         MF4 -->|Bypassed| MF6["/pr<br/>(Evidence-based PR description)"]
         MF5 --> MF6
@@ -57,6 +59,7 @@ flowchart TD
         ROUTER -- "Relational test fixtures & seeds" --> ENG6["/scenario"]
         ROUTER -- "Attack surface / security audit" --> ENG7["/security-audit"]
         ROUTER -- "Repeat friction / env audit" --> ENG8["/retro"]
+        ROUTER -- "Living spec vs code drift" --> ENG9["/spec-drift"]
         ENG1 --> MF1
         ENG7 --> MF6
     end
@@ -97,6 +100,7 @@ Before running engineering flows in a fresh repository, run `/setup-matt-pocock-
    - **Frontier Size `1` $\to$ `/implement`**: Lean Pipeline Coordinator driving the Two-Stage Micro-Swarm (`Workspace: "inherit"`): Stage 1 `spec-implementer` with Skeptical Reporting, Stage 2 `code-reviewer` active improvement worker, and Stage 3 Double-Verification Gate (`[POLY-01]`, `[TYPE-01]`), enforcing Single-Notification Stream and `--direct` escape hatch.
    - **Parallel Wave (`>= 2` orthogonal tickets) $\to$ Native `/swarm` (`workspace: "share"`)**: Primary parallel engine with isolated worktrees, `Owns`/`Must Not Touch` boundaries, 1 `@verifier` per 2–4 `@author` workers, and **Lazy Verifier Activation** (never spawn `@verifier` on Turn 1).
    - **Standalone Sidebar-Tab Engine $\to$ `/implement-spawn` (`.agents/plugins/agy-matt/scripts/agy-matt spawn --feature <slug>`)**: Persistent sidebar tabs via `agentapi new-conversation` (safe default `concurrency=1`, `--allow-shared-tree` for `> 1`, `--native-watch` multi-wave loop, `stall_timeout=600s`).
+   - **Scoped `1–3` File Single-Session Work $\to$ `/lite`**: Standalone fast-track workflow (*Critique Pause* $\to$ *Checklist* $\to$ *Exec* $\to$ *Fresh Diff Review* $\to$ *Triage & Close*) without `/to-spec`/`/to-tickets` ceremony; escalates automatically at `>= 4` production files or cross-domain migrations.
    - **`run_workflow` — Read-Only Discovery & Evaluation Only**: Scoped to read-only research or 2-axis review + security audit fan-outs. Workflow agents follow the active permission preset and pause in their own conversation for ungranted approvals; any failure inside `parallel()` cancels siblings. Mutable implementation waves are barred.
 5. **`/code-review`**: Two-axis diff audit (Axis A Standards + 13 Fowler smells; Axis B Spec conformance) persisted to `.scratch/<feature-slug>/code-review.md`.
 6. **`/security-audit`**: Pre-PR Semantic Defense-in-Depth Gate (Trigger H) evaluating 5 full-stack threat vectors + Domain B CLI/tooling surfaces; persisted to `.scratch/<feature-slug>/security-audit.md`.
@@ -106,7 +110,7 @@ Before running engineering flows in a fresh repository, run `/setup-matt-pocock-
 
 ## 4. Engineering Operations & Reference Skills
 
-- **Engineering Operations**: `/triage` (5-state issue/PR triage), `/diagnosing-bugs` (red-green probe loop), `/wizard` (interactive human-only cutovers), `/improve-codebase-architecture` (deepen modules + HTML report), `/codemod` (AST refactors with `<2s` rollback), `/scenario` (`--memory`/`--db` type-safe fixtures), `/security-audit`, `/retro` (on-demand session friction & hook audit).
+- **Engineering Operations**: `/triage` (5-state issue/PR triage), `/diagnosing-bugs` (red-green probe loop), `/wizard` (interactive human-only cutovers), `/improve-codebase-architecture` (deepen modules + HTML report), `/codemod` (AST refactors with `<2s` rollback), `/scenario` (`--memory`/`--db` type-safe fixtures), `/security-audit`, `/retro` (on-demand session friction & hook audit), `/spec-drift` (strictly read-only hybrid mechanical + semantic audit of `docs/specs/` vs live code, ideal for `/schedule`).
 - **Reference & Productivity**: `/codebase-design` (deep modules, deletion test), `/domain-modeling` (glossary & 3-gate ADR), `/tdd` (Red-Green-Refactor), `/grilling` (Design Trees), `/writing-for-agents` (prompt/skill authoring).
 
 ---
@@ -136,9 +140,11 @@ For explicit multi-line starter templates when requested, see [Starter Prompts R
 | Inspecting current system guarantees | `main-flow` | Consult `docs/specs/<domain>/spec.md` (Tier 3) |
 | Spec is ready, need task breakdown & DAG | `main-flow` | Run `/to-tickets` |
 | Assigned a single ticket to build test-first | `main-flow` | Run `/implement <ticket>` (Two-Stage Micro-Swarm) |
+| Scoped 1–3 file quick fix / local refactor | `main-flow` | Run `/lite` (5-phase fast-track single session) |
 | Ready to build multi-ticket spec in parallel | `engineering` | Run `/implement-spawn` (or opt-in native `/swarm`) |
 | Code written, need strict 2-axis quality audit | `main-flow` | Run `/code-review` |
 | Feature ready to ship, need visual PR body | `reference-skills` | Run `/pr` |
+| Periodic audit of living specs vs live code | `engineering` | Run `/spec-drift` (on-demand or `/schedule`) |
 | Repeat workflow friction, want automated checks or hooks | `engineering` | Run `/retro` |
 | Facing high uncertainty / greenfield fog | `shaping` | Run `/wayfinder` |
 | Need quick throwaway proof (logic HTML / 3 UI variants) | `shaping` | Run `/prototype` |
