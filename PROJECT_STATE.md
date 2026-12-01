@@ -28,22 +28,11 @@
 
 ## Active Track
 
-### Track 66: Repository Audit & Remediation (`repo-audit-remediation`) — In Progress (`feat/repo-audit-remediation`)
-- **Audit Baseline**: [`.scratch/repo-audit/FINAL-AUDIT-REPORT.md`](./.scratch/repo-audit/FINAL-AUDIT-REPORT.md) (`333 / 333` tracked files audited, `AUD-001`–`AUD-034`)
-- **Delta Spec**: [`.scratch/repo-audit-remediation/spec.md`](./.scratch/repo-audit-remediation/spec.md) · **Task Graph**: [`.scratch/repo-audit-remediation/task-graph.md`](./.scratch/repo-audit-remediation/task-graph.md)
-- **Governing ADR**: [`ADR 0059`](./docs/adr/0059-native-first-alignment-anti-bloat-and-structural-validation.md)
-- **Scope**:
-  - Ticket 01 (`[PRUNE]`): Retire `hooks/research-cache.sh`, `schemas/workflow-schema.json`, `serve-report.sh`, `report_server.py`, `generate_icon.py`, legacy `scripts/internal/` monoliths, and dead `rules/orchestration/*`.
-  - Ticket 02: Native 1-level `rules/` (`trigger:` frontmatter) and `hooks.json` `"model_stop"` + `fullyIdle` calibration.
-  - Ticket 03: `9`-asset installer parity (`install.sh`, `scripts/install.sh`, `enable-in-project.sh`, `package-bundle.sh`, `agy_matt/updater.py`) + dynamic counts.
-  - Ticket 04: `agy_matt` CLI resilience, `spec --preflight` safety, and `verify_integrity.py` structural validator alignment.
-  - Tickets 05–06: Skill/subagent un-truncation (`< 24 KB`), native `generative_ui` HTML reporting, polyglot `/codemod` & `/scenario`, `read_file`/`edit_file`/`write_file` tool-name sync.
-  - Ticket 07: `agy plugin validate --json` gate wiring & `unittest discover` suite pruning.
-  - Ticket 08: Root docs compaction (`PROJECT_STATE.md <= 15 KB`, `ARCHITECTURE.md <= 10 KB`), ADR status & `0050-A`/`0050-B` hygiene, living spec deprecation/sanitization, and `.scratch/` 3-tier retention policy.
+*No active track — Track 66 completed and merged to `main` via [PR #64](https://github.com/satriyabajuhitam/agy-matt/pull/64) (`f66f8e2`).*
 
 ---
 
-## Recent Completed Milestones (Tracks 47–65)
+## Recent Completed Milestones (Tracks 47–66)
 
 | Track | Scope | Governing ADR / PR | Status |
 | :--- | :--- | :--- | :--- |
@@ -64,3 +53,4 @@
 | **63** | Antigravity 2.x Multi-Engine & Gemini 4 Calibration | [ADR 0055](./docs/adr/0055-antigravity-2x-multi-engine-orchestration-and-gemini-4-calibration.md), [ADR 0056](./docs/adr/0056-unified-plugin-cli-multi-wave-observability-and-flow-hygiene.md) (PR #61) | Completed |
 | **64** | `/retro` Consumer Guard & Three-Stage Main Flow | [ADR 0057](./docs/adr/0057-retro-consumer-boundary-guard-and-three-stage-main-flow.md) (PR #62) | Completed |
 | **65** | Workspace-Scoped GitHub Distribution & `agy-matt update` | [ADR 0058](./docs/adr/0058-strict-workspace-scoped-github-distribution-and-isolated-self-hosting.md) (PR #63) | Completed |
+| **66** | Repository Audit & Remediation (`333` files, 9-asset parity, native rules/hooks, anti-bloat, polyglot `/codemod` & `/scenario`, root docs compaction) | [ADR 0059](./docs/adr/0059-native-first-alignment-anti-bloat-and-structural-validation.md) ([PR #64](https://github.com/satriyabajuhitam/agy-matt/pull/64), `8/8` tickets) | Completed |
