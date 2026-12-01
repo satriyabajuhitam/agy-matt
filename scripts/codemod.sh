@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# scripts/codemod.sh
-# Deterministic TypeScript AST Codemod Runner with 3-Step Auto-Rollback Gate.
+# .agents/plugins/agy-matt/scripts/codemod.sh
+# Deterministic Polyglot AST Codemod Runner with 3-Step Auto-Rollback Gate.
 # Executes AST transformation scripts across target codebases in <2s,
 # protected by clean-tree pre-checks and automatic git rollback on compiler errors.
 
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PLUGIN_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 SCRIPT_PATH=""
 TARGET_GLOB="**/*.{ts,tsx}"
@@ -16,7 +19,7 @@ RUNNER=""
 
 show_usage() {
     cat << 'EOF'
-Usage: ./scripts/codemod.sh --script <path> [options]
+Usage: .agents/plugins/agy-matt/scripts/codemod.sh --script <path> [options]
 
 Deterministic Polyglot AST Codemod Runner with 3-Step Auto-Rollback Gate.
 
@@ -311,8 +314,14 @@ if [[ -z "$SCRIPT_PATH" ]]; then
 fi
 
 if [[ ! -f "$SCRIPT_PATH" ]]; then
-    echo "Error: Script file not found: '$SCRIPT_PATH'" >&2
-    exit 1
+    if [[ -f "${PLUGIN_ROOT}/${SCRIPT_PATH}" ]]; then
+        SCRIPT_PATH="${PLUGIN_ROOT}/${SCRIPT_PATH}"
+    elif [[ -f "${SCRIPT_DIR}/${SCRIPT_PATH}" ]]; then
+        SCRIPT_PATH="${SCRIPT_DIR}/${SCRIPT_PATH}"
+    else
+        echo "Error: Script file not found: '$SCRIPT_PATH'" >&2
+        exit 1
+    fi
 fi
 
 # Ensure inside a git repository

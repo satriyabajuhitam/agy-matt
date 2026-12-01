@@ -1289,7 +1289,7 @@ class ManifestValidator:
             return 0, []
         errors: list[ValidationError] = []
         scanned = 0
-        strict_bash = {"serve-report.sh", "setup-worktree-env.sh", "codemod.sh", "verify-spec.sh", "verify-research.sh"}
+        strict_bash = {"setup-worktree-env.sh", "codemod.sh"}
 
         for sh_path in sorted(scripts_dir.glob("*.sh")):
             scanned += 1
@@ -1311,12 +1311,30 @@ class ManifestValidator:
             except Exception as exc:
                 errors.append(ValidationError(agy_matt_cli, "FILE_READ_ERROR", f"Could not read scripts/agy-matt: {exc}"))
 
+        retired_py_ref_re = re.compile(
+            r"(?:(?<![\w-])(?:resolve-ticket|claim-ticket|report-phase|implement-spawn|verify-spec|serve-report|verify-research)\.sh(?![\w-])"
+            r"|scripts[/.]internal[/.](?:resolve_ticket|implement_spawn|execution_state|report_phase|search_provider|report_server|generate_icon|verify_spec)(?:\.py)?\b"
+            r"|schemas/workflow-schema\.json\b)"
+        )
         for py_dir, prefix in ((scripts_dir / "agy_matt", "agy_matt/"), (scripts_dir / "internal", "")):
             if py_dir.is_dir():
                 for py_path in sorted(py_dir.glob("*.py")):
                     scanned += 1
                     try:
-                        compile(py_path.read_text(encoding="utf-8"), str(py_path), "exec")
+                        py_source = py_path.read_text(encoding="utf-8")
+                        compile(py_source, str(py_path), "exec")
+                        if py_path.name != "verify_integrity.py":
+                            for line_no, line_text in enumerate(py_source.splitlines(), start=1):
+                                m_ret = retired_py_ref_re.search(line_text)
+                                if m_ret:
+                                    errors.append(
+                                        ValidationError(
+                                            py_path,
+                                            "RETIRED_ASSET_REFERENCE",
+                                            f"Python script {prefix}{py_path.name} retains dangling reference to retired asset '{m_ret.group(0)}' ([ERR-CLI-05])",
+                                            line=line_no,
+                                        )
+                                    )
                     except SyntaxError as syn_err:
                         errors.append(ValidationError(py_path, "SCRIPT_SYNTAX_ERROR", f"Python script {prefix}{py_path.name} has syntax error: {syn_err}", line=syn_err.lineno))
                     except Exception as exc:

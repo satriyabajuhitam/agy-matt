@@ -2,8 +2,8 @@
 scripts/agy_matt/cli.py
 
 Unified Plugin CLI entrypoint (`main(argv)`) for agy-matt.
-Exposes the 9 canonical subcommands:
-  claim, resolve, report, render, reconcile, spec, status, spawn, update
+Exposes the 10 canonical subcommands:
+  claim, resolve, report, render, reconcile, spec, status, spawn, update, research
 
 Operates strictly within the plugin-private scripts/agy_matt/ namespace,
 persisting state atomically via state.json v2 and rendering task-graph.md
@@ -21,7 +21,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from types import ModuleType
 
 from . import PLUGIN_ROOT, bootstrap_plugin_runtime
 from .dag import DagCycleError, compute_active_frontier, parse_ticket_blockers
@@ -32,6 +31,8 @@ from .phase import (
     start_phase,
 )
 from .renderer import ScaffoldEmptyError, render_task_graph, write_task_graph
+from .spec import main as spec_main
+from .spawner import spawn_main
 from .state import (
     FeatureState,
     PathConfinementError,
@@ -746,7 +747,7 @@ def _cmd_validate_concurrency(args: argparse.Namespace, target_ref: str) -> int:
             return 0
         sys.stderr.write(
             f"⚠️ [ERR-EXCL-03] Concurrency Advisory: Ticket '{tid}' is already 'in-progress'. "
-            "Return to the Command Center or run './scripts/claim-ticket.sh "
+            "Return to the Command Center or run '.agents/plugins/agy-matt/scripts/agy-matt claim "
             f"{tid} --unclaim'.\n"
         )
         return 1
@@ -889,68 +890,6 @@ def _cmd_resolve(args: argparse.Namespace) -> int:
     return 0
 
 
-def _load_plugin_internal_module(module_filename: str, module_alias: str) -> ModuleType:
-    """
-    Load an internal plugin Python file strictly from PLUGIN_ROOT/scripts/internal/
-    while isolating sys.path and purging any consumer-shadowed `scripts` modules.
-    """
-    bootstrap_plugin_runtime()
-    plugin_root_str = str(PLUGIN_ROOT)
-    if not sys.path or sys.path[0] != plugin_root_str:
-        if plugin_root_str in sys.path:
-            sys.path.remove(plugin_root_str)
-        sys.path.insert(0, plugin_root_str)
-
-    # Pin `scripts` and `scripts.internal` package namespaces strictly to PLUGIN_ROOT
-    # so a consumer repo's `scripts/__init__.py` can never shadow plugin internals,
-    # without evicting already-pinned plugin modules in the same Python process.
-    expected_scripts_dir = str((PLUGIN_ROOT / "scripts").resolve())
-    expected_internal_dir = str((PLUGIN_ROOT / "scripts" / "internal").resolve())
-    existing_scripts = sys.modules.get("scripts")
-    existing_internal = sys.modules.get("scripts.internal")
-    scripts_paths = [
-        str(Path(p).resolve())
-        for p in (getattr(existing_scripts, "__path__", None) or [])
-    ]
-    internal_paths = [
-        str(Path(p).resolve())
-        for p in (getattr(existing_internal, "__path__", None) or [])
-    ]
-    scripts_pinned = existing_scripts is not None and expected_scripts_dir in scripts_paths
-    internal_pinned = existing_internal is None or expected_internal_dir in internal_paths
-    if not (scripts_pinned and internal_pinned):
-        for mod_name in list(sys.modules):
-            if mod_name == "scripts" or mod_name.startswith("scripts.internal"):
-                sys.modules.pop(mod_name, None)
-
-        scripts_pkg = ModuleType("scripts")
-        scripts_pkg.__path__ = [str(PLUGIN_ROOT / "scripts")]
-        scripts_pkg.__package__ = "scripts"
-        sys.modules["scripts"] = scripts_pkg
-
-        internal_pkg = ModuleType("scripts.internal")
-        internal_pkg.__path__ = [str(PLUGIN_ROOT / "scripts" / "internal")]
-        internal_pkg.__package__ = "scripts.internal"
-        internal_init = PLUGIN_ROOT / "scripts" / "internal" / "__init__.py"
-        if internal_init.is_file():
-            internal_pkg.__file__ = str(internal_init)
-        sys.modules["scripts.internal"] = internal_pkg
-
-    target_path = resolve_confined_path(
-        PLUGIN_ROOT,
-        Path("scripts") / "internal" / module_filename,
-        must_exist=True,
-        check_readable=True,
-    )
-    spec = importlib.util.spec_from_file_location(module_alias, target_path)
-    if spec is None or spec.loader is None:
-        raise StatePersistenceError(f"Unable to load plugin internal module '{target_path}'")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[module_alias] = module
-    spec.loader.exec_module(module)
-    return module
-
-
 def _cmd_update(args: argparse.Namespace) -> int:
     config = UpdateConfig(
         root=getattr(args, "root", None),
@@ -982,22 +921,31 @@ def _cmd_update(args: argparse.Namespace) -> int:
 
 
 def _run_spec(argv: Sequence[str]) -> int:
-    mod = _load_plugin_internal_module("verify_spec.py", "agy_matt._internal_verify_spec")
-    entry: object = getattr(mod, "main", None)
-    if not callable(entry):
-        sys.stderr.write("Error: verify_spec.py missing main() entrypoint.\n")
-        return 1
-    result: object = entry(list(argv))
-    return int(result) if isinstance(result, int) else 0
+    return spec_main(argv)
 
 
 def _run_spawn(argv: Sequence[str]) -> int:
-    mod = _load_plugin_internal_module("implement_spawn.py", "agy_matt._internal_implement_spawn")
-    entry: object = getattr(mod, "main", None)
+    return spawn_main(argv)
+
+
+def _run_research(argv: Sequence[str]) -> int:
+    target_path = resolve_confined_path(
+        PLUGIN_ROOT,
+        Path("scripts") / "internal" / "verify_research.py",
+        must_exist=True,
+        check_readable=True,
+    )
+    spec = importlib.util.spec_from_file_location("agy_matt._verify_research", target_path)
+    if spec is None or spec.loader is None:
+        raise StatePersistenceError(f"Unable to load research validator '{target_path}'")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["agy_matt._verify_research"] = mod
+    spec.loader.exec_module(mod)
+    entry: object = getattr(mod, "_main", None)
     if not callable(entry):
-        sys.stderr.write("Error: implement_spawn.py missing main() entrypoint.\n")
+        sys.stderr.write("Error: verify_research.py missing _main() entrypoint.\n")
         return 1
-    result: object = entry(list(argv))
+    result: object = entry(["agy-matt research", *argv])
     return int(result) if isinstance(result, int) else 0
 
 
@@ -1147,7 +1095,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_update.add_argument("--json", dest="json_output", action="store_true", help="Emit machine-readable JSON output")
 
     # Dispatched directly in main() before argparse; registered here for --help.
-    subparsers.add_parser("spec", add_help=False, help="Run living specification validator & delta reconciler")
+    subparsers.add_parser("spec", add_help=False, help="Run living specification validator, preflight gate & delta reconciler")
+    subparsers.add_parser("research", add_help=False, help="Validate research notes and Stage 1 buffers")
     p_spawn = subparsers.add_parser("spawn", add_help=False, help="Run multi-wave Command Center tab spawner")
     p_spawn.add_argument("tickets", nargs="*", default=[], help="Target ticket IDs")
     p_spawn.add_argument("--frontier", action="store_true", help="Spawn unblocked frontier tickets")
@@ -1184,6 +1133,15 @@ def main(argv: list[str] | None = None) -> int:
     if arg_list[0] == "spawn":
         try:
             return _run_spawn(arg_list[1:])
+        except SystemExit as exc:
+            return exc.code if isinstance(exc.code, int) else 2
+        except (StateError, OSError, ValueError) as exc:
+            sys.stderr.write(f"Error: {exc}\n")
+            return 1
+
+    if arg_list[0] == "research":
+        try:
+            return _run_research(arg_list[1:])
         except SystemExit as exc:
             return exc.code if isinstance(exc.code, int) else 2
         except (StateError, OSError, ValueError) as exc:

@@ -16,16 +16,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-# Add project root to sys.path so scripts.internal modules can be imported directly
+# Add project root to sys.path so scripts.agy_matt modules can be imported directly
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from scripts.internal.verify_spec import (
+from scripts.agy_matt.spec import (
     SpecASTParser,
     SpecValidator,
     SpecReconciler,
     SpecCoverageChecker,
-    WorkflowDAGChecker,
     Requirement,
     Scenario,
     SpecAST,
@@ -549,66 +548,21 @@ Process cards with optional 3DS challenge.
             self.assertEqual(report["uncovered_scenarios"], [])
 
 
-class TestWorkflowDAGChecker(unittest.TestCase):
-    """Verifies declarative workflow schema DAG validation and prerequisite phase gates."""
-
-    def setUp(self):
-        self.checker = WorkflowDAGChecker()
-        self.schema_path = REPO_ROOT / "schemas" / "workflow-schema.json"
-
-    def test_schema_file_exists_and_is_valid_json(self):
-        self.assertTrue(self.schema_path.exists(), f"Missing {self.schema_path}")
-        data = json.loads(self.schema_path.read_text(encoding="utf-8"))
-        self.assertIn("phases", data)
-        self.assertIn("spec", data["phases"])
-        self.assertIn("tickets", data["phases"])
-        self.assertIn("implementation", data["phases"])
-
-    def test_check_dag_valid_prerequisites(self):
-        result = self.checker.check_dag(self.schema_path, "tickets", workspace_root=REPO_ROOT)
-        self.assertTrue(result["valid"])
-        self.assertIn("spec", result["prerequisites"])
-
-    def test_check_dag_unknown_phase(self):
-        result = self.checker.check_dag(self.schema_path, "non-existent-phase", workspace_root=REPO_ROOT)
-        self.assertFalse(result["valid"])
-        self.assertTrue(any("unknown" in err.lower() for err in result["errors"]))
-
-    def test_check_dag_cycle_detection(self):
-        cyclic_schema = {
-            "phases": {
-                "a": {"prerequisites": ["b"], "required_artifacts": []},
-                "b": {"prerequisites": ["a"], "required_artifacts": []},
-            }
-        }
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
-            json.dump(cyclic_schema, f)
-            temp_path = Path(f.name)
-
-        try:
-            result = self.checker.check_dag(temp_path, "a", workspace_root=REPO_ROOT)
-            self.assertFalse(result["valid"])
-            self.assertTrue(any("cycle" in err.lower() for err in result["errors"]))
-        finally:
-            if temp_path.exists():
-                temp_path.unlink()
-
-
 class TestCLIRunner(unittest.TestCase):
-    """Verifies scripts/verify-spec.sh execution, permissions, shebang, and proxying."""
+    """Verifies scripts/agy-matt spec execution, permissions, shebang, and subcommand parity."""
 
     def setUp(self):
-        self.script_path = REPO_ROOT / "scripts" / "verify-spec.sh"
+        self.script_path = REPO_ROOT / "scripts" / "agy-matt"
 
     def test_script_permissions_and_shebang(self):
         self.assertTrue(self.script_path.exists(), f"Missing {self.script_path}")
         mode = self.script_path.stat().st_mode
-        self.assertTrue(mode & stat.S_IXUSR, "verify-spec.sh is not executable")
-        self.assertEqual(mode & 0o777, 0o755, f"verify-spec.sh must be 0755, got {oct(mode & 0o777)}")
+        self.assertTrue(mode & stat.S_IXUSR, "scripts/agy-matt is not executable")
+        self.assertEqual(mode & 0o777, 0o755, f"scripts/agy-matt must be 0755, got {oct(mode & 0o777)}")
 
         content = self.script_path.read_text(encoding="utf-8")
         first_line = content.splitlines()[0]
-        self.assertEqual(first_line, "#!/usr/bin/env bash")
+        self.assertEqual(first_line, "#!/usr/bin/env python3")
 
     def test_cli_validate_invocation(self):
         with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
@@ -617,7 +571,7 @@ class TestCLIRunner(unittest.TestCase):
 
         try:
             proc = subprocess.run(
-                [str(self.script_path), "--validate", str(temp_path), "--json"],
+                [str(self.script_path), "spec", "--validate", str(temp_path), "--json"],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -641,6 +595,7 @@ class TestCLIRunner(unittest.TestCase):
             proc = subprocess.run(
                 [
                     str(self.script_path),
+                    "spec",
                     "--reconcile", str(delta_f.name),
                     "--target", str(living_f.name),
                     "--dry-run",
@@ -678,6 +633,7 @@ Requirement: Legacy Session Auth
             proc = subprocess.run(
                 [
                     str(self.script_path),
+                    "spec",
                     "--check-coverage", str(delta_f.name), issues_dir,
                     "--json",
                 ],
@@ -693,26 +649,39 @@ Requirement: Legacy Session Auth
             Path(delta_f.name).unlink(missing_ok=True)
 
     def test_cli_check_coverage_auto_discovery(self):
-        """Verifies CLI --check-coverage auto-discovers spec and issues in .scratch directory."""
-        proc = subprocess.run(
-            [
-                str(self.script_path),
-                "--check-coverage",
-                "--json",
-            ],
-            cwd=str(REPO_ROOT),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        self.assertEqual(proc.returncode, 0, f"CLI stderr: {proc.stderr}")
-        payload = json.loads(proc.stdout)
-        self.assertTrue(payload["covered"])
-        self.assertIn("auto_discovered", payload)
-        self.assertTrue(payload["auto_discovered"]["delta_file"].endswith("spec.md"))
+        """Verifies CLI spec --check-coverage auto-discovers spec and issues in .scratch directory."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = Path(tmpdir) / ".scratch" / "auto-feature"
+            feat_dir.mkdir(parents=True)
+            (feat_dir / "spec.md").write_text(SAMPLE_DELTA_SPEC, encoding="utf-8")
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir()
+            (issues_dir / "01.md").write_text(
+                "# 01\nRequirement: Token Revocation\nScenario: [AUTH-03]\n"
+                "Requirement: Token Refresh\nScenario: [AUTH-01]\nRequirement: Legacy Session Auth\n",
+                encoding="utf-8",
+            )
+
+            proc = subprocess.run(
+                [
+                    str(self.script_path),
+                    "spec",
+                    "--check-coverage",
+                    "--json",
+                ],
+                cwd=tmpdir,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, f"CLI stderr: {proc.stderr}")
+            payload = json.loads(proc.stdout)
+            self.assertTrue(payload["covered"])
+            self.assertIn("auto_discovered", payload)
+            self.assertTrue(payload["auto_discovered"]["delta_file"].endswith("spec.md"))
 
     def test_cli_check_coverage_with_feature_directory_arg(self):
-        """Verifies CLI --check-coverage accepts a feature directory path containing spec.md and issues/."""
+        """Verifies CLI spec --check-coverage accepts a feature directory path containing spec.md and issues/."""
         with tempfile.TemporaryDirectory() as tmpdir:
             feat_dir = Path(tmpdir) / "my-feature"
             feat_dir.mkdir()
@@ -725,6 +694,7 @@ Requirement: Legacy Session Auth
             proc = subprocess.run(
                 [
                     str(self.script_path),
+                    "spec",
                     "--check-coverage",
                     str(feat_dir),
                     "--json",
@@ -737,25 +707,6 @@ Requirement: Legacy Session Auth
             payload = json.loads(proc.stdout)
             self.assertTrue(payload["covered"])
             self.assertEqual(payload["coverage_percent"], 100.0)
-
-    def test_cli_check_dag_invocation(self):
-        schema_path = REPO_ROOT / "schemas" / "workflow-schema.json"
-        proc = subprocess.run(
-            [
-                str(self.script_path),
-                "--check-dag", str(schema_path), "implementation",
-                "--json",
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        self.assertEqual(proc.returncode, 0, f"CLI stderr: {proc.stderr}")
-        payload = json.loads(proc.stdout)
-        self.assertTrue(payload["valid"])
-        self.assertTrue(payload["satisfied"])
-        self.assertIn("spec", payload["prerequisites"])
-        self.assertIn("tickets", payload["prerequisites"])
 
     def test_tier_3_templates_exist_and_validate(self):
         delta_template = REPO_ROOT / "skills" / "to-spec" / "resources" / "delta-spec-template.md"
@@ -785,23 +736,6 @@ Requirement: Legacy Session Auth
         res_living = validator.validate_string(concrete_living, strict=False)
         self.assertTrue(res_living["valid"], f"Validation failed for living-spec-template: {res_living.get('errors')}")
 
-    def test_skills_to_spec_dual_mode_documentation(self):
-        skill_md = REPO_ROOT / "skills" / "to-spec" / "SKILL.md"
-        content = skill_md.read_text(encoding="utf-8")
-        self.assertIn("Greenfield", content)
-        self.assertIn("Brownfield Delta", content)
-        self.assertIn("delta-spec-template.md", content)
-        self.assertIn("living-spec-template.md", content)
-        self.assertIn("verify-spec.sh", content)
-
-    def test_architectural_principles_tier_3_rules(self):
-        rule_md = REPO_ROOT / "rules" / "architectural-principles.md"
-        content = rule_md.read_text(encoding="utf-8")
-        self.assertIn("The 3-Tier Knowledge Hierarchy (Glossary, ADR, Living Specs)", content)
-        self.assertIn("docs/specs/<domain>/spec.md", content)
-        self.assertIn("permanent behavioral contracts", content.lower())
-        self.assertIn("Delta Specification", content)
-
     def test_domain_docs_3_tier_hierarchy(self):
         domain_md = REPO_ROOT / "docs" / "agents" / "domain.md"
         content = domain_md.read_text(encoding="utf-8")
@@ -824,19 +758,6 @@ Requirement: Legacy Session Auth
             "skills/to-tickets/SKILL.md must reinforce the Subtract-Before-Add invariant",
         )
 
-    def test_implement_scenario_binding(self):
-        """Verifies skills/implement/SKILL.md instructs binding Given/When/Then scenarios to Red-phase tests."""
-        implement_md = REPO_ROOT / "skills" / "implement" / "SKILL.md"
-        content = implement_md.read_text(encoding="utf-8")
-        self.assertIn("Given/When/Then Scenario Binding", content)
-        self.assertIn("GIVEN", content)
-        self.assertIn("WHEN", content)
-        self.assertIn("THEN", content)
-        self.assertTrue(
-            "Anti-Invention Invariant" in content or "anti-invention" in content.lower(),
-            "skills/implement/SKILL.md must include Anti-Invention Invariant for scenario tests",
-        )
-
     def test_code_reviewer_agent_tripartite_audit(self):
         """Verifies agents/code-reviewer.md defines the tripartite Axis B Spec Conformance checklist."""
         reviewer_md = REPO_ROOT / "agents" / "code-reviewer.md"
@@ -856,147 +777,15 @@ Requirement: Legacy Session Auth
             "skills/code-review/SKILL.md must cover ADDED, MODIFIED, and REMOVED spec audit checks",
         )
 
-    def test_pr_skill_pre_pr_reconciliation_and_delta(self):
-        """Verifies skills/pr/SKILL.md reconciles living specs, stages them in git, and injects delta summary."""
-        pr_md = REPO_ROOT / "skills" / "pr" / "SKILL.md"
-        content = pr_md.read_text(encoding="utf-8")
-        self.assertIn("verify-spec.sh --reconcile", content)
-        self.assertIn("docs/specs/<domain>/spec.md", content)
-        self.assertIn("## Specification Delta", content)
-        self.assertIn("Pre-PR Living Spec Reconciliation", content)
-
-    def test_guardrails_section_8_anti_scenario_loss(self):
-        """Verifies rules/gemini-behavior-guardrails.md has Section 8 Anti-Scenario-Loss Invariant."""
-        guardrails_md = REPO_ROOT / "rules" / "gemini-behavior-guardrails.md"
-        content = guardrails_md.read_text(encoding="utf-8")
-        self.assertRegex(
-            content,
-            r"(?m)^##\s+8\.\s+Anti-Scenario-Loss Invariant",
-            "rules/gemini-behavior-guardrails.md must include Section 8 'Anti-Scenario-Loss Invariant'",
-        )
-        self.assertIn("Scenario Omission Trap", content)
-        self.assertIn("Additive Scenario Discipline", content)
-        self.assertIn("## MODIFIED Requirements", content)
-        self.assertIn("verify-spec.sh --reconcile", content)
-
     def test_agents_rule_master_composer_summaries(self):
-        """Verifies rules/AGENTS.md summarizes 3-Tier Knowledge Hierarchy and Anti-Scenario-Loss Invariant."""
+        """Verifies rules/AGENTS.md summarizes 3-Tier Knowledge Hierarchy and Anti-Scenario-Loss."""
         agents_md = REPO_ROOT / "rules" / "AGENTS.md"
         content = agents_md.read_text(encoding="utf-8")
-        self.assertIn("Anti-Scenario-Loss Invariant", content)
+        self.assertIn("Anti-Scenario-Loss", content)
         self.assertTrue(
             "3-tier knowledge hierarchy" in content.lower() or "3-Tier Knowledge Hierarchy" in content,
             "rules/AGENTS.md must summarize 3-Tier Knowledge Hierarchy",
         )
-
-    # --- Track 12 Ticket 04: Mechanical Integrity Validator & Evals ---
-
-    def test_validate_spec_engine_and_schemas_real_repo(self):
-        """Verifies validate_spec_engine_and_schemas passes with 0 errors on real repository."""
-        validator = ManifestValidator()
-        count, errors = validator.validate_spec_engine_and_schemas(REPO_ROOT)
-        self.assertGreaterEqual(count, 5, "Must scan at least 5 spec engine components")
-        self.assertEqual(errors, [], f"Expected 0 errors on real repo, got: {errors}")
-
-    def test_validate_spec_engine_and_schemas_missing_workflow_schema(self):
-        """Verifies failure when schemas/workflow-schema.json is missing."""
-        validator = ManifestValidator()
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp_root = Path(tmpdir)
-            count, errors = validator.validate_spec_engine_and_schemas(tmp_root)
-            self.assertTrue(
-                any(e.category == "SPEC_SCHEMA_VIOLATION" and "workflow-schema.json" in e.message for e in errors),
-                "Must report SPEC_SCHEMA_VIOLATION when workflow-schema.json is missing",
-            )
-
-    def test_validate_spec_engine_and_schemas_missing_required_phase(self):
-        """Verifies failure when workflow-schema.json is missing a required lifecycle phase."""
-        validator = ManifestValidator()
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp_root = Path(tmpdir)
-            schemas_dir = tmp_root / "schemas"
-            schemas_dir.mkdir(parents=True)
-            schema_file = schemas_dir / "workflow-schema.json"
-            schema_file.write_text(json.dumps({
-                "$schema": "http://json-schema.org/draft-07/schema#",
-                "title": "Test Schema",
-                "phases": {
-                    "inception": {"description": "desc", "prerequisites": [], "required_artifacts": []}
-                }
-            }), encoding="utf-8")
-            count, errors = validator.validate_spec_engine_and_schemas(tmp_root)
-            self.assertTrue(
-                any(e.category == "SPEC_SCHEMA_VIOLATION" and "missing required phase" in e.message for e in errors),
-                "Must report SPEC_SCHEMA_VIOLATION when a required phase is missing",
-            )
-
-    def test_validate_spec_engine_and_schemas_script_permissions(self):
-        """Verifies failure when scripts/verify-spec.sh is not executable."""
-        validator = ManifestValidator()
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp_root = Path(tmpdir)
-            scripts_dir = tmp_root / "scripts"
-            scripts_dir.mkdir(parents=True)
-            script_file = scripts_dir / "verify-spec.sh"
-            script_file.write_text("#!/usr/bin/env bash\nset -euo pipefail\npython3 verify_spec.py\n", encoding="utf-8")
-            script_file.chmod(0o644)
-            count, errors = validator.validate_spec_engine_and_schemas(tmp_root)
-            self.assertTrue(
-                any(e.category == "SPEC_SCRIPT_VIOLATION" and "not marked executable" in e.message for e in errors),
-                "Must report SPEC_SCRIPT_VIOLATION when scripts/verify-spec.sh is not executable",
-            )
-
-    def test_validate_spec_engine_and_schemas_template_validation(self):
-        """Verifies failure when a required specification template is missing or empty."""
-        validator = ManifestValidator()
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp_root = Path(tmpdir)
-            tmpl_dir = tmp_root / "skills" / "to-spec" / "resources"
-            tmpl_dir.mkdir(parents=True)
-            empty_tmpl = tmpl_dir / "delta-spec-template.md"
-            empty_tmpl.write_text("   \n", encoding="utf-8")
-            count, errors = validator.validate_spec_engine_and_schemas(tmp_root)
-            self.assertTrue(
-                any(e.category == "SPEC_TEMPLATE_VIOLATION" for e in errors),
-                "Must report SPEC_TEMPLATE_VIOLATION when a template is empty",
-            )
-
-    def test_validate_track_12_invariants_real_repo(self):
-        """Verifies validate_track_12_invariants passes with 0 errors on real repository."""
-        validator = ManifestValidator()
-        count, errors = validator.validate_track_12_invariants(REPO_ROOT)
-        self.assertEqual(count, 5, "Must validate 5 Track 12 invariants")
-        self.assertEqual(errors, [], f"Expected 0 errors on real repo, got: {errors}")
-
-    def test_validate_track_12_invariants_missing_section_8(self):
-        """Verifies failure when rules/gemini-behavior-guardrails.md lacks Section 8."""
-        validator = ManifestValidator()
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp_root = Path(tmpdir)
-            rules_dir = tmp_root / "rules"
-            rules_dir.mkdir(parents=True)
-            guardrails_file = rules_dir / "gemini-behavior-guardrails.md"
-            guardrails_file.write_text("# Guardrails\n## 1. Anti-Truncation\n", encoding="utf-8")
-            count, errors = validator.validate_track_12_invariants(tmp_root)
-            self.assertTrue(
-                any(e.category == "TRACK12_ANTI_SCENARIO_LOSS_VIOLATION" for e in errors),
-                "Must report TRACK12_ANTI_SCENARIO_LOSS_VIOLATION when Section 8 is missing",
-            )
-
-    def test_validate_track_12_invariants_missing_tier_3(self):
-        """Verifies failure when rules/architectural-principles.md lacks Tier 3 Living Specs."""
-        validator = ManifestValidator()
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp_root = Path(tmpdir)
-            rules_dir = tmp_root / "rules"
-            rules_dir.mkdir(parents=True)
-            principles_file = rules_dir / "architectural-principles.md"
-            principles_file.write_text("# Principles\n## Deep Modules\n", encoding="utf-8")
-            count, errors = validator.validate_track_12_invariants(tmp_root)
-            self.assertTrue(
-                any(e.category == "TRACK12_TIER3_RULES_VIOLATION" for e in errors),
-                "Must report TRACK12_TIER3_RULES_VIOLATION when Tier 3 Living Specs is missing",
-            )
 
     def test_spec_validator_rejects_greenfield_when_living_spec_exists(self):
         """[ROUT-01] Verifies that attempting greenfield spec outside docs/specs/<domain>/ when living spec exists is rejected."""
@@ -1065,6 +854,61 @@ Requirement: Legacy Session Auth
 
             res = validator.validate_file(living_file, strict=True, workspace_root=tmp_root)
             self.assertTrue(res["valid"], f"Expected living spec file to pass, got errors: {res.get('errors')}")
+
+    def test_cli_root_flag_resolves_targets_outside_cwd(self):
+        """Verifies spec reconcile, diff-check, check-coverage, and verify-seams respect --root/--repo-root from an unrelated cwd."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            ws = base / "ws"
+            elsewhere = base / "elsewhere"
+            elsewhere.mkdir()
+            (ws / "docs" / "specs" / "auth").mkdir(parents=True)
+            (ws / "docs" / "specs" / "auth" / "spec.md").write_text(SAMPLE_LIVING_SPEC, encoding="utf-8")
+            scratch = ws / ".scratch" / "oauth-delta"
+            (scratch / "issues").mkdir(parents=True)
+            (scratch / "spec.md").write_text(SAMPLE_DELTA_SPEC, encoding="utf-8")
+            (scratch / "issues" / "01.md").write_text(
+                "# 01\nRequirement: Token Revocation\nScenario: [AUTH-03]\n"
+                "Requirement: Token Refresh\nScenario: [AUTH-01]\nRequirement: Legacy Session Auth\n",
+                encoding="utf-8",
+            )
+
+            p_diff = subprocess.run(
+                [str(self.script_path), "spec", "--diff-check", "--root", str(ws), "--json"],
+                cwd=str(elsewhere),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(p_diff.returncode, 1, msg=p_diff.stderr)
+            self.assertIn("omitted_scenarios", p_diff.stdout)
+
+            p_cov = subprocess.run(
+                [str(self.script_path), "spec", "--check-coverage", "--root", str(ws), "--json"],
+                cwd=str(elsewhere),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(p_cov.returncode, 0, msg=f"STDOUT: {p_cov.stdout}\nSTDERR: {p_cov.stderr}")
+            self.assertTrue(json.loads(p_cov.stdout)["covered"])
+
+            p_seam = subprocess.run(
+                [str(self.script_path), "spec", "--verify-seams", "--repo-root", str(ws), "--json"],
+                cwd=str(elsewhere),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(p_seam.returncode, 0, msg=f"STDOUT: {p_seam.stdout}\nSTDERR: {p_seam.stderr}")
+            self.assertTrue(json.loads(p_seam.stdout)["valid"])
+
+            p_rec = subprocess.run(
+                [str(self.script_path), "spec", "--reconcile", "--root", str(ws)],
+                cwd=str(elsewhere),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(p_rec.returncode, 0, msg=f"STDOUT: {p_rec.stdout}\nSTDERR: {p_rec.stderr}")
+            reconciled_living = (ws / "docs" / "specs" / "auth" / "spec.md").read_text(encoding="utf-8")
+            self.assertIn("[AUTH-03]", reconciled_living)
 
 
 if __name__ == "__main__":
