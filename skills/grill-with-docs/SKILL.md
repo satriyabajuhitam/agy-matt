@@ -63,19 +63,21 @@ Follow the principles in [Grilling Skill](../grilling/SKILL.md):
 - **Frontier Question Invariant**:
   - Frontier questions must strictly evaluate requirements, domain models, and architectural trade-offs.
   - Frontier questions must NEVER ask for permission to implement, modify, or update code in the current turn.
-- **Facts vs Decisions**:
+- **Facts vs Decisions & Assumption Lifecycle Tagging**:
   - Never ask the user for codebase details you can discover yourself.
-  - Dispatch a background `research` subagent to inspect the workspace asynchronously while continuing unblocked discussion.
+  - Dispatch a background `research` or `prototype` subagent to inspect the workspace asynchronously while continuing unblocked discussion.
+  - Tag unverified external contracts with `[⚠️ UNVERIFIED]` during interview rounds; resolve empirically via background `research` / `prototype` subagents or explicitly downgrade to `[⏳ ACK]` paired with a scheduled empirical test before closing the frontier.
 
-### Step 3: Enforce Domain Modeling Inline
+### Step 3: Enforce Domain Modeling & Contradiction Auditing Inline
 Continuously apply the rules in [Domain Modeling Skill](../domain-modeling/SKILL.md):
+- **Contradiction Auditing**: Before mutating `GLOSSARY.md` or `docs/adr/` (or closing a frontier decision), audit incoming requirements against settled ADRs and prior decisions. On contradiction, **halt `GLOSSARY.md` and `docs/adr/` file mutations immediately** and surface an explicit conflict-resolution question to the user until resolved explicitly.
 - **Challenge Language**: Stop ambiguous or conflicting terms immediately.
-- **Update GLOSSARY.md Immediately**: As soon as a domain concept is settled, edit `GLOSSARY.md` inline. Never defer glossary updates to the end of the session.
+- **Update GLOSSARY.md Immediately**: As soon as a domain concept is settled (and contradiction-free), edit `GLOSSARY.md` inline. Never defer glossary updates to the end of the session.
 - **Evaluate ADR Gates**: When a decision is finalized, test against the **3 Gates**:
   1. *Hard to reverse*
   2. *Surprising without context*
   3. *Real trade-off*
-  If all 3 pass, write the ADR under `docs/adr/NNNN-slug.md` immediately.
+  If all 3 pass (and no unresolved contradiction exists), write the ADR under `docs/adr/NNNN-slug.md` immediately.
 
 ### Step 4: Completion & Handoff (Recommend and Stop)
 1. The interview concludes when the frontier is empty AND the user explicitly affirms consensus.

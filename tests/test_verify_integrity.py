@@ -4377,6 +4377,88 @@ class TestRootDocHygieneAndScratchRetention(unittest.TestCase):
                     self.assertIn("demo-agent.md", proc.stdout + proc.stderr)
 
 
+class TestUpstreamShapingAndRuleGuardrails(unittest.TestCase):
+    """[ERR-UPSTR-01] [EDGE-UPSTR-01] Verifies rules/AGENTS.md minimal guardrails, <= 7,000 B cap, and skill reference integrity."""
+
+    def test_err_upstr_01_rejects_rules_overflow_and_broken_to_spec_reference_link(self) -> None:
+        """[ERR-UPSTR-01] Integrity validator rejects rules/AGENTS.md > 7,000 UTF-8 bytes and broken to-spec reference links."""
+        verify_py = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
+        mv = ManifestValidator()
+        liv = LinkIntegrityValidator()
+
+        # (a) Synthetic rules/AGENTS.md > 7,000 UTF-8 bytes triggers RULE_SIZE_LIMIT_EXCEEDED and CLI exit 1
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "plugin.json").write_text(
+                json.dumps({"$schema": "https://antigravity.google/schemas/v1/plugin.json", "name": "agy-matt", "logo": "icon.png"}),
+                encoding="utf-8",
+            )
+            (root / "icon.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + struct.pack(">IIBB", 256, 256, 8, 6) + b"\x00" * 10)
+            rules_dir = root / "rules"
+            rules_dir.mkdir(parents=True)
+            (rules_dir / "AGENTS.md").write_bytes(b"x" * 7001)
+
+            _, rule_errs = mv.validate_rules(rules_dir)
+            self.assertTrue(any(e.category == "RULE_SIZE_LIMIT_EXCEEDED" for e in rule_errs))
+            proc = subprocess.run(
+                [sys.executable, str(verify_py), "--root", str(root), "--no-color"],
+                capture_output=True,
+                text=True,
+                timeout=15.0,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("RULE_SIZE_LIMIT_EXCEEDED", proc.stdout + proc.stderr)
+
+        # (b) Synthetic skills/to-spec/SKILL.md with broken relative link to references/ fails LinkIntegrityValidator and CLI exit 1
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "plugin.json").write_text(
+                json.dumps({"$schema": "https://antigravity.google/schemas/v1/plugin.json", "name": "agy-matt", "logo": "icon.png"}),
+                encoding="utf-8",
+            )
+            (root / "icon.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + struct.pack(">IIBB", 256, 256, 8, 6) + b"\x00" * 10)
+            rules_dir = root / "rules"
+            rules_dir.mkdir(parents=True)
+            (rules_dir / "AGENTS.md").write_text("# Universal Rules\nClean.\n", encoding="utf-8")
+            to_spec_dir = root / "skills" / "to-spec"
+            to_spec_dir.mkdir(parents=True)
+            (to_spec_dir / "SKILL.md").write_text(
+                "---\nname: to-spec\ndescription: Synthesize specs. Use when synthesizing specifications.\n---\n"
+                "# To-Spec\nSee [Broken Guide](./references/nonexistent-guide.md).\n",
+                encoding="utf-8",
+            )
+
+            _, _, link_errs = liv.validate_all(root)
+            self.assertTrue(any(e.category == "BROKEN_INTERNAL_LINK" and e.file_path.name == "SKILL.md" for e in link_errs))
+            proc = subprocess.run(
+                [sys.executable, str(verify_py), "--root", str(root), "--no-color"],
+                capture_output=True,
+                text=True,
+                timeout=15.0,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("BROKEN_INTERNAL_LINK", proc.stdout + proc.stderr)
+
+    def test_edge_upstr_01_rules_agents_guardrails_and_byte_budget(self) -> None:
+        """[EDGE-UPSTR-01] rules/AGENTS.md carries Failed-Reviewer Guard & Assumption Lifecycle Tagging within <= 7,000 UTF-8 bytes."""
+        agents_path = REPO_ROOT / "rules" / "AGENTS.md"
+        agents_bytes = agents_path.read_bytes()
+        self.assertLessEqual(len(agents_bytes), 7000, f"rules/AGENTS.md is {len(agents_bytes)} bytes (> 7000)")
+
+        agents_text = agents_bytes.decode("utf-8")
+        for token in (
+            "Failed-Reviewer Guard",
+            "NOT_RUN",
+            "Assumption Lifecycle Tagging",
+            "[⚠️ UNVERIFIED]",
+            "[⏳ ACK]",
+        ):
+            self.assertIn(token, agents_text, f"Missing [EDGE-UPSTR-01] guardrail token '{token}' in rules/AGENTS.md")
+
+        _, rule_errors = ManifestValidator().validate_rules(REPO_ROOT / "rules")
+        self.assertEqual(rule_errors, [], f"Expected 0 rule errors on live rules/, got: {[e.format() for e in rule_errors]}")
+
+
 if __name__ == "__main__":
     filtered_args = []
     for arg in sys.argv:

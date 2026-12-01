@@ -73,10 +73,12 @@ Before drafting questions or prompting the operator, evaluate every frontier ite
 1. Present unblocked preference questions in discrete numbered rounds using the standard round format (`❓ **Q1**`, `➡️ **Recommended**`).
 2. Include trade-offs, options, and an explicit recommendation phrased so that answering `"yes"` accepts the recommended path.
 3. If factual research is needed in parallel, dispatch a background `primary-researcher` or `research` subagent while proceeding with unblocked preference questions.
+4. **Assumption Lifecycle Tagging**: Tag any unverified external contract (third-party API, schema, CLI flag, or runtime behavior) with `[⚠️ UNVERIFIED]` during interview rounds. Resolve it empirically via background `research` / `prototype` subagents or explicitly downgrade to `[⏳ ACK]` paired with a scheduled empirical test before closing the frontier.
 
-### Step 4: Advance Frontier & Confirm Shared Understanding
-1. Ingest operator responses to resolve active nodes and compute the next frontier.
-2. The session concludes when the frontier is empty and the operator explicitly confirms that a shared understanding is reached.
+### Step 4: Advance Frontier, Audit Contradictions & Confirm Shared Understanding
+1. **Contradiction Auditing**: Before closing a frontier decision (or mutating `GLOSSARY.md` / `docs/adr/`), audit incoming requirements against settled ADRs and prior decisions; on contradiction, halt immediately (never overwrite settled contracts silently) and surface an explicit conflict-resolution question to the user.
+2. Ingest operator responses to resolve active nodes and compute the next frontier.
+3. The session concludes when the frontier is empty (with zero bare `[⚠️ UNVERIFIED]` assumptions remaining) and the operator explicitly confirms that a shared understanding is reached.
 
 ---
 
