@@ -5,7 +5,7 @@
       {
         "type": "command",
         "command": "bash -c '[ -f \"./scripts/adaptive-gate.sh\" ] && [ -x \"./scripts/adaptive-gate.sh\" ] && exec ./scripts/adaptive-gate.sh || exit 0'",
-        "timeout": 60
+        "timeout": 180
       }
     ]
   }

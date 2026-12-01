@@ -459,13 +459,12 @@ class TestManifestValidator(unittest.TestCase):
             manifest_file = tmppath / "plugin.json"
             manifest_file.write_text(
                 '{\n'
+                '  "$schema": "https://antigravity.google/schemas/v1/plugin.json",\n'
                 '  "name": "agy-matt",\n'
                 '  "displayName": "Test Suite",\n'
                 '  "description": "Test description",\n'
                 '  "version": "1.0.0",\n'
                 '  "logo": "./icon.png",\n'
-                '  "icon": "./icon.png",\n'
-                '  "hooks": "./hooks.json",\n'
                 '  "suggestedPrompts": ["Help me (/ask-matt)"]\n'
                 '}\n',
                 encoding="utf-8",
@@ -480,6 +479,7 @@ class TestManifestValidator(unittest.TestCase):
             manifest_file = tmppath / "plugin.json"
             manifest_file.write_text(
                 '{\n'
+                '  "$schema": "https://antigravity.google/schemas/v1/plugin.json",\n'
                 '  "name": "agy-matt",\n'
                 '  "unknownCustomKey": "unexpected",\n'
                 '  "extraProp": 123\n'
@@ -497,6 +497,7 @@ class TestManifestValidator(unittest.TestCase):
             manifest_file = tmppath / "plugin.json"
             manifest_file.write_text(
                 '{\n'
+                '  "$schema": "https://antigravity.google/schemas/v1/plugin.json",\n'
                 '  "name": "wrong-name"\n'
                 '}\n',
                 encoding="utf-8",
@@ -511,6 +512,7 @@ class TestManifestValidator(unittest.TestCase):
             manifest_file = tmppath / "plugin.json"
             manifest_file.write_text(
                 '{\n'
+                '  "$schema": "https://antigravity.google/schemas/v1/plugin.json",\n'
                 '  "name": "agy-matt",\n'
                 '  "suggestedPrompts": ["Route me (/missing-skill)"]\n'
                 '}\n',
@@ -535,158 +537,27 @@ class TestManifestValidator(unittest.TestCase):
             manifest_file = tmppath / "plugin.json"
             manifest_file.write_text('{"description": "no name"}', encoding="utf-8")
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
-            self.assertTrue(any(err.category == "MISSING_FIELD" for err in errors))
+            self.assertTrue(any(err.category == "MISSING_FIELD" and "name" in err.message for err in errors))
 
-    def test_validate_manifest_skills_clean(self):
+    def test_validate_manifest_rejects_retired_skills_and_agents_keys(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             skills_dir = tmppath / "skills"
-            (skills_dir / "codemod").mkdir(parents=True)
-            (skills_dir / "codemod" / "SKILL.md").write_text("---\nname: codemod\ndescription: Test\n---\n")
-            (skills_dir / "scenario").mkdir(parents=True)
-            (skills_dir / "scenario" / "SKILL.md").write_text("---\nname: scenario\ndescription: Test\n---\n")
-
             (tmppath / "icon.png").write_bytes(_create_test_png(256, 256, 8, 6))
-            (tmppath / "hooks.json").write_text('{}', encoding="utf-8")
-
             manifest_file = tmppath / "plugin.json"
             manifest_file.write_text(
                 '{\n'
+                '  "$schema": "https://antigravity.google/schemas/v1/plugin.json",\n'
                 '  "name": "agy-matt",\n'
                 '  "logo": "./icon.png",\n'
-                '  "icon": "./icon.png",\n'
-                '  "hooks": "./hooks.json",\n'
-                '  "skills": ["./skills/codemod", "./skills/scenario"]\n'
+                '  "skills": ["./skills/ask-matt"],\n'
+                '  "agents": ["./agents/spec-implementer.md"]\n'
                 '}\n',
                 encoding="utf-8",
             )
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
-            self.assertEqual(errors, [])
-
-    def test_validate_manifest_orphaned_skill(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmppath = Path(tmpdir)
-            skills_dir = tmppath / "skills"
-            manifest_file = tmppath / "plugin.json"
-            manifest_file.write_text(
-                '{\n'
-                '  "name": "agy-matt",\n'
-                '  "skills": ["./skills/missing-skill"]\n'
-                '}\n',
-                encoding="utf-8",
-            )
-            errors = self.validator.validate_manifest(manifest_file, skills_dir)
-            self.assertTrue(any(err.category == "ORPHANED_MANIFEST_SKILL" and "missing-skill" in err.message for err in errors))
-
-    def test_validate_manifest_malformed_skills_field(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmppath = Path(tmpdir)
-            skills_dir = tmppath / "skills"
-            manifest_file = tmppath / "plugin.json"
-            manifest_file.write_text(
-                '{\n'
-                '  "name": "agy-matt",\n'
-                '  "skills": "not-an-array"\n'
-                '}\n',
-                encoding="utf-8",
-            )
-            errors = self.validator.validate_manifest(manifest_file, skills_dir)
-            self.assertTrue(any(err.category == "MALFORMED_FIELD" for err in errors))
-
-    def test_validate_manifest_agents_clean(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmppath = Path(tmpdir)
-            skills_dir = tmppath / "skills"
-            agents_dir = tmppath / "agents"
-            agents_dir.mkdir(parents=True)
-            (agents_dir / "security-auditor.md").write_text("---\nname: security-auditor\ndescription: Test\ntools:\n  - view_file\n---\n")
-
-            (tmppath / "icon.png").write_bytes(_create_test_png(256, 256, 8, 6))
-            (tmppath / "hooks.json").write_text('{}', encoding="utf-8")
-
-            manifest_file = tmppath / "plugin.json"
-            manifest_file.write_text(
-                '{\n'
-                '  "name": "agy-matt",\n'
-                '  "logo": "./icon.png",\n'
-                '  "icon": "./icon.png",\n'
-                '  "hooks": "./hooks.json",\n'
-                '  "agents": ["./agents/security-auditor.md"]\n'
-                '}\n',
-                encoding="utf-8",
-            )
-            errors = self.validator.validate_manifest(manifest_file, skills_dir)
-            self.assertEqual(errors, [])
-
-    def test_validate_manifest_orphaned_agent(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmppath = Path(tmpdir)
-            skills_dir = tmppath / "skills"
-            manifest_file = tmppath / "plugin.json"
-            manifest_file.write_text(
-                '{\n'
-                '  "name": "agy-matt",\n'
-                '  "agents": ["./agents/missing-agent.md"]\n'
-                '}\n',
-                encoding="utf-8",
-            )
-            errors = self.validator.validate_manifest(manifest_file, skills_dir)
-            self.assertTrue(any(err.category == "ORPHANED_MANIFEST_AGENT" and "missing-agent.md" in err.message for err in errors))
-
-    def test_validate_manifest_malformed_agents_field(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmppath = Path(tmpdir)
-            skills_dir = tmppath / "skills"
-            manifest_file = tmppath / "plugin.json"
-            manifest_file.write_text(
-                '{\n'
-                '  "name": "agy-matt",\n'
-                '  "agents": "not-an-array"\n'
-                '}\n',
-                encoding="utf-8",
-            )
-            errors = self.validator.validate_manifest(manifest_file, skills_dir)
-            self.assertTrue(any(err.category == "MALFORMED_FIELD" for err in errors))
-
-    def test_validate_manifest_missing_declared_skill(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmppath = Path(tmpdir)
-            skills_dir = tmppath / "skills"
-            (skills_dir / "skill-a").mkdir(parents=True)
-            (skills_dir / "skill-a" / "SKILL.md").write_text("---\nname: skill-a\ndescription: Test A\n---\n")
-            (skills_dir / "skill-b").mkdir(parents=True)
-            (skills_dir / "skill-b" / "SKILL.md").write_text("---\nname: skill-b\ndescription: Test B\n---\n")
-
-            manifest_file = tmppath / "plugin.json"
-            manifest_file.write_text(
-                '{\n'
-                '  "name": "agy-matt",\n'
-                '  "skills": ["./skills/skill-a"]\n'
-                '}\n',
-                encoding="utf-8",
-            )
-            errors = self.validator.validate_manifest(manifest_file, skills_dir)
-            self.assertTrue(any(err.category == "MANIFEST_MISSING_SKILL" and "skill-b" in err.message for err in errors))
-
-    def test_validate_manifest_missing_declared_agent(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmppath = Path(tmpdir)
-            skills_dir = tmppath / "skills"
-            agents_dir = tmppath / "agents"
-            agents_dir.mkdir(parents=True)
-            (agents_dir / "agent-a.md").write_text("---\nname: agent-a\ndescription: Test A\ntools:\n  - view_file\n---\n")
-            (agents_dir / "agent-b.md").write_text("---\nname: agent-b\ndescription: Test B\ntools:\n  - view_file\n---\n")
-
-            manifest_file = tmppath / "plugin.json"
-            manifest_file.write_text(
-                '{\n'
-                '  "name": "agy-matt",\n'
-                '  "agents": ["./agents/agent-a.md"]\n'
-                '}\n',
-                encoding="utf-8",
-            )
-            errors = self.validator.validate_manifest(manifest_file, skills_dir)
-            self.assertTrue(any(err.category == "MANIFEST_MISSING_AGENT" and "agent-b.md" in err.message for err in errors))
+            self.assertTrue(any(err.category == "ILLEGAL_MANIFEST_FIELD" and "skills" in err.message for err in errors))
+            self.assertTrue(any(err.category == "ILLEGAL_MANIFEST_FIELD" and "agents" in err.message for err in errors))
 
 
 
@@ -722,8 +593,8 @@ def _create_test_png(
 
 class TestDualManifestValidator(unittest.TestCase):
     """
-    [MANIFEST-01] [ERR-MANIFEST-01] [ERR-MANIFEST-02]
-    Comprehensive tests for Dual-Compatibility plugin.json schema & binary PNG IHDR validation.
+    [MANIFEST-03] [ERR-MANIFEST-03] [ERR-MANIFEST-02]
+    Comprehensive tests for official v1 plugin.json schema & binary PNG IHDR validation.
     """
 
     def setUp(self):
@@ -732,10 +603,11 @@ class TestDualManifestValidator(unittest.TestCase):
         self.validator = ManifestValidator()
 
     def test_dual_manifest_permitted_keys_and_valid_clean(self):
-        """[MANIFEST-01] Valid manifest declaring logo, icon, and hooks conforms with zero errors."""
+        """[MANIFEST-03] Valid v1 manifest declaring $schema and logo conforms with zero errors; retired keys are excluded."""
         self.assertIn("logo", PERMITTED_MANIFEST_KEYS)
-        self.assertIn("icon", PERMITTED_MANIFEST_KEYS)
-        self.assertIn("hooks", PERMITTED_MANIFEST_KEYS)
+        self.assertIn("$schema", PERMITTED_MANIFEST_KEYS)
+        for retired in ("icon", "hooks", "agents", "skills"):
+            self.assertNotIn(retired, PERMITTED_MANIFEST_KEYS)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -751,13 +623,12 @@ class TestDualManifestValidator(unittest.TestCase):
             manifest_file = tmppath / "plugin.json"
             manifest_file.write_text(
                 '{\n'
+                '  "$schema": "https://antigravity.google/schemas/v1/plugin.json",\n'
                 '  "name": "agy-matt",\n'
-                '  "displayName": "Dual Manifest Test",\n'
-                '  "description": "Valid dual-compatibility manifest",\n'
+                '  "displayName": "V1 Manifest Test",\n'
+                '  "description": "Valid v1 manifest",\n'
                 '  "version": "0.1.0",\n'
-                '  "logo": "./icon.png",\n'
-                '  "icon": "./icon.png",\n'
-                '  "hooks": "./hooks.json"\n'
+                '  "logo": "./icon.png"\n'
                 '}\n',
                 encoding="utf-8",
             )
@@ -765,7 +636,75 @@ class TestDualManifestValidator(unittest.TestCase):
             self.assertEqual(errors, [])
 
     def test_dual_manifest_omitted_optional_v1_fields_and_missing_name(self):
-        """[STRUCT-GATE-01] Omitting legacy icon/hooks or optional logo does not trigger illegal MISSING_FIELD locks."""
+        """[STRUCT-GATE-01] Valid v1 metadata fields pass with $schema + logo; omitting name triggers MISSING_FIELD."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            skills_dir.mkdir()
+            (tmppath / "icon.png").write_bytes(_create_test_png(256, 256, 8, 6))
+
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "$schema": "https://antigravity.google/schemas/v1/plugin.json",\n'
+                '  "name": "agy-matt",\n'
+                '  "author": "satriyabajuhitam",\n'
+                '  "repository": "https://github.com/satriyabajuhitam/agy-matt",\n'
+                '  "license": "MIT",\n'
+                '  "keywords": ["tdd"],\n'
+                '  "logo": "./icon.png"\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertEqual(errors, [], f"Expected v1 manifest keys without icon/hooks to pass, got: {errors}")
+
+            manifest_file.write_text('{"$schema": "https://antigravity.google/schemas/v1/plugin.json", "logo": "./icon.png", "description": "missing name"}', encoding="utf-8")
+            missing_errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "MISSING_FIELD" and "name" in err.message for err in missing_errors))
+
+    def test_dual_manifest_non_string_types(self):
+        """[ERR-MANIFEST-03] Non-string types for logo or $schema raise MALFORMED_FIELD."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            skills_dir.mkdir()
+
+            manifest_file = tmppath / "plugin.json"
+            manifest_file.write_text(
+                '{\n'
+                '  "$schema": 123,\n'
+                '  "name": "agy-matt",\n'
+                '  "logo": 12345\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            errors = self.validator.validate_manifest(manifest_file, skills_dir)
+            self.assertTrue(any(err.category == "MALFORMED_FIELD" and "logo" in err.message for err in errors))
+            self.assertTrue(any(err.category == "MALFORMED_FIELD" and "$schema" in err.message for err in errors))
+
+    def test_dual_manifest_path_traversal_and_absolute(self):
+        """[ERR-MANIFEST-03] Absolute paths or parent traversal '..' in logo raise PATH_CONFINEMENT_VIOLATION."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            skills_dir = tmppath / "skills"
+            skills_dir.mkdir()
+
+            manifest_file = tmppath / "plugin.json"
+            for bad_logo in ("../secret/logo.png", "/etc/shadow/icon.png", "./nested/../../icon.png"):
+                manifest_file.write_text(
+                    json.dumps({
+                        "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+                        "name": "agy-matt",
+                        "logo": bad_logo,
+                    }),
+                    encoding="utf-8",
+                )
+                errors = self.validator.validate_manifest(manifest_file, skills_dir)
+                self.assertTrue(any(err.category == "PATH_CONFINEMENT_VIOLATION" and "logo" in err.message for err in errors))
+
+    def test_dual_manifest_missing_target_file(self):
+        """[ERR-MANIFEST-03] Non-existent logo target raises FILE_NOT_FOUND error."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             skills_dir = tmppath / "skills"
@@ -776,112 +715,15 @@ class TestDualManifestValidator(unittest.TestCase):
                 '{\n'
                 '  "$schema": "https://antigravity.google/schemas/v1/plugin.json",\n'
                 '  "name": "agy-matt",\n'
-                '  "author": "Matt Pocock",\n'
-                '  "repository": "https://github.com/satriyabajuhitam/agy-matt",\n'
-                '  "license": "MIT",\n'
-                '  "keywords": ["tdd"]\n'
-                '}\n',
-                encoding="utf-8",
-            )
-            errors = self.validator.validate_manifest(manifest_file, skills_dir)
-            self.assertEqual(errors, [], f"Expected v1 manifest keys without icon/hooks to pass, got: {errors}")
-
-            manifest_file.write_text('{"description": "missing name"}', encoding="utf-8")
-            missing_errors = self.validator.validate_manifest(manifest_file, skills_dir)
-            self.assertTrue(any(err.category == "MISSING_FIELD" and "name" in err.message for err in missing_errors))
-
-    def test_dual_manifest_non_string_types(self):
-        """[ERR-MANIFEST-01] Non-string types for logo, icon, or hooks raise MALFORMED_FIELD."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmppath = Path(tmpdir)
-            skills_dir = tmppath / "skills"
-            skills_dir.mkdir()
-
-            manifest_file = tmppath / "plugin.json"
-            manifest_file.write_text(
-                '{\n'
-                '  "name": "agy-matt",\n'
-                '  "logo": 12345,\n'
-                '  "icon": ["./icon.png"],\n'
-                '  "hooks": {"path": "./hooks.json"}\n'
-                '}\n',
-                encoding="utf-8",
-            )
-            errors = self.validator.validate_manifest(manifest_file, skills_dir)
-            self.assertTrue(any(err.category == "MALFORMED_FIELD" and "logo" in err.message for err in errors))
-            self.assertTrue(any(err.category == "MALFORMED_FIELD" and "icon" in err.message for err in errors))
-            self.assertTrue(any(err.category == "MALFORMED_FIELD" and "hooks" in err.message for err in errors))
-
-    def test_dual_manifest_path_traversal_and_absolute(self):
-        """[ERR-MANIFEST-01] Absolute paths or parent traversal '..' raise PATH_CONFINEMENT_VIOLATION."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmppath = Path(tmpdir)
-            skills_dir = tmppath / "skills"
-            skills_dir.mkdir()
-
-            manifest_file = tmppath / "plugin.json"
-            manifest_file.write_text(
-                '{\n'
-                '  "name": "agy-matt",\n'
-                '  "logo": "../secret/logo.png",\n'
-                '  "icon": "/etc/shadow/icon.png",\n'
-                '  "hooks": "./nested/../../hooks.json"\n'
-                '}\n',
-                encoding="utf-8",
-            )
-            errors = self.validator.validate_manifest(manifest_file, skills_dir)
-            self.assertTrue(any(err.category == "PATH_CONFINEMENT_VIOLATION" and "logo" in err.message for err in errors))
-            self.assertTrue(any(err.category == "PATH_CONFINEMENT_VIOLATION" and "icon" in err.message for err in errors))
-            self.assertTrue(any(err.category == "PATH_CONFINEMENT_VIOLATION" and "hooks" in err.message for err in errors))
-
-    def test_dual_manifest_parity_divergence(self):
-        """[ERR-MANIFEST-01] Divergent logo and icon file targets raise MANIFEST_PARITY_VIOLATION."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmppath = Path(tmpdir)
-            skills_dir = tmppath / "skills"
-            skills_dir.mkdir()
-
-            png_data = _create_test_png(256, 256, 8, 6)
-            (tmppath / "logo.png").write_bytes(png_data)
-            (tmppath / "other_icon.png").write_bytes(png_data)
-            (tmppath / "hooks.json").write_text('{}', encoding="utf-8")
-
-            manifest_file = tmppath / "plugin.json"
-            manifest_file.write_text(
-                '{\n'
-                '  "name": "agy-matt",\n'
-                '  "logo": "./logo.png",\n'
-                '  "icon": "./other_icon.png",\n'
-                '  "hooks": "./hooks.json"\n'
-                '}\n',
-                encoding="utf-8",
-            )
-            errors = self.validator.validate_manifest(manifest_file, skills_dir)
-            self.assertTrue(any(err.category == "MANIFEST_PARITY_VIOLATION" for err in errors))
-
-    def test_dual_manifest_missing_target_file(self):
-        """[ERR-MANIFEST-01] Non-existent targets raise FILE_NOT_FOUND errors."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmppath = Path(tmpdir)
-            skills_dir = tmppath / "skills"
-            skills_dir.mkdir()
-
-            manifest_file = tmppath / "plugin.json"
-            manifest_file.write_text(
-                '{\n'
-                '  "name": "agy-matt",\n'
-                '  "logo": "./missing.png",\n'
-                '  "icon": "./missing.png",\n'
-                '  "hooks": "./missing_hooks.json"\n'
+                '  "logo": "./missing.png"\n'
                 '}\n',
                 encoding="utf-8",
             )
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
             self.assertTrue(any(err.category == "FILE_NOT_FOUND" and "missing.png" in err.message for err in errors))
-            self.assertTrue(any(err.category == "FILE_NOT_FOUND" and "missing_hooks.json" in err.message for err in errors))
 
     def test_dual_manifest_truncated_png_header(self):
-        """[ERR-MANIFEST-01] PNG payload < 26 bytes raises INVALID_ICON_FORMAT without struct.error or IndexError."""
+        """[ERR-MANIFEST-03] PNG payload < 26 bytes raises INVALID_ICON_FORMAT without struct.error or IndexError."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             skills_dir = tmppath / "skills"
@@ -896,10 +738,9 @@ class TestDualManifestValidator(unittest.TestCase):
                 manifest_file = tmppath / f"plugin_{truncated_len}.json"
                 manifest_file.write_text(
                     '{\n'
+                    '  "$schema": "https://antigravity.google/schemas/v1/plugin.json",\n'
                     '  "name": "agy-matt",\n'
-                    f'  "logo": "./icon_{truncated_len}.png",\n'
-                    f'  "icon": "./icon_{truncated_len}.png",\n'
-                    '  "hooks": "./hooks.json"\n'
+                    f'  "logo": "./icon_{truncated_len}.png"\n'
                     '}\n',
                     encoding="utf-8",
                 )
@@ -907,7 +748,7 @@ class TestDualManifestValidator(unittest.TestCase):
                 self.assertTrue(any(err.category == "INVALID_ICON_FORMAT" for err in errors))
 
     def test_dual_manifest_non_png_signature(self):
-        """[ERR-MANIFEST-01] Non-PNG signature bytes raise INVALID_ICON_FORMAT."""
+        """[ERR-MANIFEST-03] Non-PNG signature bytes raise INVALID_ICON_FORMAT."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             skills_dir = tmppath / "skills"
@@ -920,10 +761,9 @@ class TestDualManifestValidator(unittest.TestCase):
             manifest_file = tmppath / "plugin.json"
             manifest_file.write_text(
                 '{\n'
+                '  "$schema": "https://antigravity.google/schemas/v1/plugin.json",\n'
                 '  "name": "agy-matt",\n'
-                '  "logo": "./icon.png",\n'
-                '  "icon": "./icon.png",\n'
-                '  "hooks": "./hooks.json"\n'
+                '  "logo": "./icon.png"\n'
                 '}\n',
                 encoding="utf-8",
             )
@@ -931,7 +771,7 @@ class TestDualManifestValidator(unittest.TestCase):
             self.assertTrue(any(err.category == "INVALID_ICON_FORMAT" for err in errors))
 
     def test_dual_manifest_non_ihdr_first_chunk(self):
-        """[ERR-MANIFEST-01] First chunk other than IHDR raises INVALID_ICON_FORMAT."""
+        """[ERR-MANIFEST-03] First chunk other than IHDR raises INVALID_ICON_FORMAT."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             skills_dir = tmppath / "skills"
@@ -944,10 +784,9 @@ class TestDualManifestValidator(unittest.TestCase):
             manifest_file = tmppath / "plugin.json"
             manifest_file.write_text(
                 '{\n'
+                '  "$schema": "https://antigravity.google/schemas/v1/plugin.json",\n'
                 '  "name": "agy-matt",\n'
-                '  "logo": "./icon.png",\n'
-                '  "icon": "./icon.png",\n'
-                '  "hooks": "./hooks.json"\n'
+                '  "logo": "./icon.png"\n'
                 '}\n',
                 encoding="utf-8",
             )
@@ -955,7 +794,7 @@ class TestDualManifestValidator(unittest.TestCase):
             self.assertTrue(any(err.category == "INVALID_ICON_FORMAT" and "IHDR" in err.message for err in errors))
 
     def test_dual_manifest_invalid_dimensions(self):
-        """[ERR-MANIFEST-01] Icon dimensions other than 256x256 raise INVALID_ICON_GEOMETRY."""
+        """[ERR-MANIFEST-03] Icon dimensions other than 256x256 raise INVALID_ICON_GEOMETRY."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             skills_dir = tmppath / "skills"
@@ -968,10 +807,9 @@ class TestDualManifestValidator(unittest.TestCase):
             manifest_file = tmppath / "plugin.json"
             manifest_file.write_text(
                 '{\n'
+                '  "$schema": "https://antigravity.google/schemas/v1/plugin.json",\n'
                 '  "name": "agy-matt",\n'
-                '  "logo": "./icon.png",\n'
-                '  "icon": "./icon.png",\n'
-                '  "hooks": "./hooks.json"\n'
+                '  "logo": "./icon.png"\n'
                 '}\n',
                 encoding="utf-8",
             )
@@ -979,7 +817,7 @@ class TestDualManifestValidator(unittest.TestCase):
             self.assertTrue(any(err.category == "INVALID_ICON_GEOMETRY" and "128x256" in err.message for err in errors))
 
     def test_dual_manifest_invalid_bit_depth_and_color_type(self):
-        """[ERR-MANIFEST-01] Bit depth other than 8 or color type other than 6 raise dedicated errors."""
+        """[ERR-MANIFEST-03] Bit depth other than 8 or color type other than 6 raise dedicated errors."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             skills_dir = tmppath / "skills"
@@ -992,10 +830,9 @@ class TestDualManifestValidator(unittest.TestCase):
             manifest_file = tmppath / "plugin.json"
             manifest_file.write_text(
                 '{\n'
+                '  "$schema": "https://antigravity.google/schemas/v1/plugin.json",\n'
                 '  "name": "agy-matt",\n'
-                '  "logo": "./icon.png",\n'
-                '  "icon": "./icon.png",\n'
-                '  "hooks": "./hooks.json"\n'
+                '  "logo": "./icon.png"\n'
                 '}\n',
                 encoding="utf-8",
             )
@@ -1004,7 +841,7 @@ class TestDualManifestValidator(unittest.TestCase):
             self.assertTrue(any(err.category == "INVALID_ICON_COLOR_TYPE" for err in errors))
 
     def test_dual_manifest_file_size_exceeded(self):
-        """[ERR-MANIFEST-01] PNG size >= 15360 bytes (15 KB) raises INVALID_ICON_SIZE."""
+        """[ERR-MANIFEST-03] PNG size >= 15360 bytes (15 KB) raises INVALID_ICON_SIZE."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             skills_dir = tmppath / "skills"
@@ -1017,10 +854,9 @@ class TestDualManifestValidator(unittest.TestCase):
             manifest_file = tmppath / "plugin.json"
             manifest_file.write_text(
                 '{\n'
+                '  "$schema": "https://antigravity.google/schemas/v1/plugin.json",\n'
                 '  "name": "agy-matt",\n'
-                '  "logo": "./icon.png",\n'
-                '  "icon": "./icon.png",\n'
-                '  "hooks": "./hooks.json"\n'
+                '  "logo": "./icon.png"\n'
                 '}\n',
                 encoding="utf-8",
             )
@@ -1028,7 +864,7 @@ class TestDualManifestValidator(unittest.TestCase):
             self.assertTrue(any(err.category == "INVALID_ICON_SIZE" for err in errors))
 
     def test_dual_manifest_hooks_malformed_json_or_non_object(self):
-        """[ERR-MANIFEST-01] Malformed JSON or non-object root in hooks raises HOOKS_MALFORMED."""
+        """[ERR-MANIFEST-03] Malformed JSON or non-object root in hooks.json raises HOOKS_MALFORMED."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             skills_dir = tmppath / "skills"
@@ -1043,10 +879,9 @@ class TestDualManifestValidator(unittest.TestCase):
             manifest_file = tmppath / "plugin.json"
             manifest_file.write_text(
                 '{\n'
+                '  "$schema": "https://antigravity.google/schemas/v1/plugin.json",\n'
                 '  "name": "agy-matt",\n'
-                '  "logo": "./icon.png",\n'
-                '  "icon": "./icon.png",\n'
-                '  "hooks": "./hooks.json"\n'
+                '  "logo": "./icon.png"\n'
                 '}\n',
                 encoding="utf-8",
             )
@@ -1058,7 +893,7 @@ class TestDualManifestValidator(unittest.TestCase):
             self.assertTrue(any(err.category == "HOOKS_MALFORMED" for err in errors))
 
     def test_dual_manifest_hooks_invalid_utf8_encoding(self):
-        """[ERR-MANIFEST-01] Non-UTF8 binary bytes in hooks.json returns HOOKS_MALFORMED without unhandled exception."""
+        """[ERR-MANIFEST-03] Non-UTF8 binary bytes in hooks.json returns HOOKS_MALFORMED without unhandled exception."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             skills_dir = tmppath / "skills"
@@ -1072,10 +907,9 @@ class TestDualManifestValidator(unittest.TestCase):
             manifest_file = tmppath / "plugin.json"
             manifest_file.write_text(
                 '{\n'
+                '  "$schema": "https://antigravity.google/schemas/v1/plugin.json",\n'
                 '  "name": "agy-matt",\n'
-                '  "logo": "./icon.png",\n'
-                '  "icon": "./icon.png",\n'
-                '  "hooks": "./hooks.json"\n'
+                '  "logo": "./icon.png"\n'
                 '}\n',
                 encoding="utf-8",
             )
@@ -1083,7 +917,7 @@ class TestDualManifestValidator(unittest.TestCase):
             self.assertTrue(any(err.category == "HOOKS_MALFORMED" for err in errors))
 
     def test_dual_manifest_symlink_escape_outside_root(self):
-        """[ERR-MANIFEST-01] Symlink targets escaping plugin root raise PATH_CONFINEMENT_VIOLATION."""
+        """[ERR-MANIFEST-03] Symlink targets escaping plugin root raise PATH_CONFINEMENT_VIOLATION."""
         with tempfile.TemporaryDirectory() as outside_dir, tempfile.TemporaryDirectory() as plugin_dir:
             outside_icon = Path(outside_dir) / "outside.png"
             outside_icon.write_bytes(_create_test_png(256, 256, 8, 6))
@@ -1099,10 +933,9 @@ class TestDualManifestValidator(unittest.TestCase):
             manifest_file = plugin_path / "plugin.json"
             manifest_file.write_text(
                 '{\n'
+                '  "$schema": "https://antigravity.google/schemas/v1/plugin.json",\n'
                 '  "name": "agy-matt",\n'
-                '  "logo": "./icon.png",\n'
-                '  "icon": "./icon.png",\n'
-                '  "hooks": "./hooks.json"\n'
+                '  "logo": "./icon.png"\n'
                 '}\n',
                 encoding="utf-8",
             )
@@ -1110,7 +943,7 @@ class TestDualManifestValidator(unittest.TestCase):
             self.assertTrue(any(err.category == "PATH_CONFINEMENT_VIOLATION" for err in errors))
 
     def test_dual_manifest_windows_drive_absolute_path(self):
-        """[ERR-MANIFEST-01] Windows drive absolute path patterns raise PATH_CONFINEMENT_VIOLATION."""
+        """[ERR-MANIFEST-03] Windows drive absolute path patterns raise PATH_CONFINEMENT_VIOLATION."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             skills_dir = tmppath / "skills"
@@ -1120,10 +953,9 @@ class TestDualManifestValidator(unittest.TestCase):
             manifest_file = tmppath / "plugin.json"
             manifest_file.write_text(
                 '{\n'
+                '  "$schema": "https://antigravity.google/schemas/v1/plugin.json",\n'
                 '  "name": "agy-matt",\n'
-                '  "logo": "C:/icon.png",\n'
-                '  "icon": "./icon.png",\n'
-                '  "hooks": "./hooks.json"\n'
+                '  "logo": "C:/icon.png"\n'
                 '}\n',
                 encoding="utf-8",
             )
@@ -1131,28 +963,25 @@ class TestDualManifestValidator(unittest.TestCase):
             self.assertTrue(any(err.category == "PATH_CONFINEMENT_VIOLATION" and "logo" in err.message for err in errors))
 
     def test_dual_manifest_logo_target_png_validation(self):
-        """[ERR-MANIFEST-01] Invalid PNG format in logo target is validated and reported."""
+        """[ERR-MANIFEST-03] Invalid PNG format in logo target is validated and reported."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             skills_dir = tmppath / "skills"
             skills_dir.mkdir()
             (tmppath / "hooks.json").write_text("{}", encoding="utf-8")
 
-            (tmppath / "icon.png").write_bytes(_create_test_png(256, 256, 8, 6))
             (tmppath / "logo.png").write_bytes(b"not a valid png file")
 
             manifest_file = tmppath / "plugin.json"
             manifest_file.write_text(
                 '{\n'
+                '  "$schema": "https://antigravity.google/schemas/v1/plugin.json",\n'
                 '  "name": "agy-matt",\n'
-                '  "logo": "./logo.png",\n'
-                '  "icon": "./icon.png",\n'
-                '  "hooks": "./hooks.json"\n'
+                '  "logo": "./logo.png"\n'
                 '}\n',
                 encoding="utf-8",
             )
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
-            self.assertTrue(any(err.category == "MANIFEST_PARITY_VIOLATION" for err in errors))
             self.assertTrue(any(err.category == "INVALID_ICON_FORMAT" for err in errors))
 
     def test_err_manifest_02_manifest_and_assets_io_error_handling(self):
@@ -1170,10 +999,9 @@ class TestDualManifestValidator(unittest.TestCase):
             manifest_file = tmppath / "plugin.json"
             manifest_file.write_text(
                 '{\n'
+                '  "$schema": "https://antigravity.google/schemas/v1/plugin.json",\n'
                 '  "name": "agy-matt",\n'
-                '  "logo": "./icon.png",\n'
-                '  "icon": "./icon.png",\n'
-                '  "hooks": "./hooks.json"\n'
+                '  "logo": "./icon.png"\n'
                 '}\n',
                 encoding="utf-8",
             )
@@ -3902,6 +3730,124 @@ class TestStructuralGateAndBodyCeiling(unittest.TestCase):
             self.assertEqual(proc.returncode, 1)
             self.assertIn("SKILL_BODY_SIZE_EXCEEDED", proc.stdout)
             self.assertIn("AGENT_BODY_SIZE_EXCEEDED", proc.stdout)
+
+
+class TestOfficialV1ManifestCompliance(unittest.TestCase):
+    """[MANIFEST-03] [ERR-MANIFEST-03] [EDGE-MANIFEST-02] Strict v1 plugin.json and zero-dependency static icon checks."""
+
+    def setUp(self) -> None:
+        self.validator = ManifestValidator()
+
+    def test_manifest_03_live_plugin_json_v1_compliance(self) -> None:
+        """[MANIFEST-03] Live plugin.json conforms strictly to official v1 schema with <=3 suggestedPrompts and zero retired keys."""
+        manifest_path = REPO_ROOT / "plugin.json"
+        skills_dir = REPO_ROOT / "skills"
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(data.get("$schema"), "https://antigravity.google/schemas/v1/plugin.json")
+        self.assertEqual(data.get("logo"), "./icon.png")
+        for metadata_key in ("author", "repository", "license", "keywords"):
+            self.assertIn(metadata_key, data, f"Missing v1 metadata key '{metadata_key}'")
+        for retired_key in ("icon", "hooks", "agents", "skills"):
+            self.assertNotIn(retired_key, data, f"Retired key '{retired_key}' must be removed from plugin.json")
+            self.assertNotIn(retired_key, PERMITTED_MANIFEST_KEYS, f"Retired key '{retired_key}' must not be permitted")
+
+        prompts = data.get("suggestedPrompts", [])
+        self.assertIsInstance(prompts, list)
+        self.assertLessEqual(len(prompts), 3)
+        self.assertGreaterEqual(len(prompts), 1)
+
+        errors = self.validator.validate_manifest(manifest_path, skills_dir)
+        self.assertEqual(errors, [], f"Live plugin.json failed v1 validation: {errors}")
+
+    def test_err_manifest_03_rejects_retired_keys_missing_schema_over_3_prompts_and_bad_logo(self) -> None:
+        """[ERR-MANIFEST-03] Validator rejects icon/hooks/agents/skills, missing $schema, >3 suggestedPrompts, and invalid/missing logo."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            skills_dir = root / "skills"
+            (skills_dir / "ask-matt").mkdir(parents=True)
+            (skills_dir / "ask-matt" / "SKILL.md").write_text("---\nname: ask-matt\ndescription: Help\n---\n", encoding="utf-8")
+            (root / "icon.png").write_bytes(_create_test_png(256, 256, 8, 6))
+            (root / "hooks.json").write_text("{}", encoding="utf-8")
+
+            # 1. Retired keys
+            for retired in ("icon", "hooks", "agents", "skills"):
+                payload: dict[str, object] = {
+                    "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+                    "name": "agy-matt",
+                    "logo": "./icon.png",
+                    retired: "./icon.png" if retired != "skills" else ["./skills/ask-matt"],
+                }
+                mf = root / "plugin.json"
+                mf.write_text(json.dumps(payload), encoding="utf-8")
+                errs = self.validator.validate_manifest(mf, skills_dir)
+                self.assertTrue(
+                    any(e.category == "ILLEGAL_MANIFEST_FIELD" and retired in e.message for e in errs),
+                    f"Expected ILLEGAL_MANIFEST_FIELD for '{retired}', got {errs}",
+                )
+
+            # 2. Missing $schema
+            mf = root / "plugin.json"
+            mf.write_text(json.dumps({"name": "agy-matt", "logo": "./icon.png"}), encoding="utf-8")
+            errs_no_schema = self.validator.validate_manifest(mf, skills_dir)
+            self.assertTrue(any(e.category == "MISSING_FIELD" and "$schema" in e.message for e in errs_no_schema))
+
+            # 3. > 3 suggestedPrompts
+            mf.write_text(
+                json.dumps({
+                    "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+                    "name": "agy-matt",
+                    "logo": "./icon.png",
+                    "suggestedPrompts": ["A", "B", "C", "D"],
+                }),
+                encoding="utf-8",
+            )
+            errs_prompts = self.validator.validate_manifest(mf, skills_dir)
+            self.assertTrue(any(e.category == "SUGGESTED_PROMPTS_LIMIT_EXCEEDED" for e in errs_prompts))
+
+            # 4. Missing logo
+            mf.write_text(
+                json.dumps({
+                    "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+                    "name": "agy-matt",
+                }),
+                encoding="utf-8",
+            )
+            errs_no_logo = self.validator.validate_manifest(mf, skills_dir)
+            self.assertTrue(any(e.category == "MISSING_FIELD" and "logo" in e.message for e in errs_no_logo))
+
+            # 5. Embedded NUL byte in logo, empty suggestedPrompts entry, non-bool disabled, and non-list keywords
+            mf.write_text(
+                json.dumps({
+                    "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+                    "name": "agy-matt",
+                    "logo": "./icon\x00.png",
+                    "suggestedPrompts": ["   "],
+                    "disabled": "false",
+                    "keywords": "tdd",
+                }),
+                encoding="utf-8",
+            )
+            errs_edge = self.validator.validate_manifest(mf, skills_dir)
+            self.assertTrue(any(e.category == "PATH_CONFINEMENT_VIOLATION" and "logo" in e.message for e in errs_edge))
+            self.assertTrue(any(e.category == "MALFORMED_FIELD" and "suggestedPrompts" in e.message for e in errs_edge))
+            self.assertTrue(any(e.category == "MALFORMED_FIELD" and "disabled" in e.message for e in errs_edge))
+            self.assertTrue(any(e.category == "MALFORMED_FIELD" and "keywords" in e.message for e in errs_edge))
+
+    def test_edge_manifest_02_static_icon_validated_without_generate_icon_module(self) -> None:
+        """[EDGE-MANIFEST-02] generate_icon.py and test_generate_icon.py are deleted and static icon.png validates cleanly."""
+        self.assertFalse((REPO_ROOT / "scripts" / "internal" / "generate_icon.py").exists())
+        self.assertFalse((REPO_ROOT / "tests" / "test_generate_icon.py").exists())
+
+        verify_src = (REPO_ROOT / "scripts" / "internal" / "verify_integrity.py").read_text(encoding="utf-8")
+        self.assertNotIn("generate_icon", verify_src)
+
+        icon_bytes = (REPO_ROOT / "icon.png").read_bytes()
+        self.assertLess(len(icon_bytes), 15360)
+        self.assertTrue(icon_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertEqual(icon_bytes[12:16], b"IHDR")
+        width, height, bit_depth, color_type = struct.unpack(">IIBB", icon_bytes[16:26])
+        self.assertEqual((width, height, bit_depth, color_type), (256, 256, 8, 6))
 
 
 if __name__ == "__main__":

@@ -426,19 +426,18 @@ class FrontmatterValidator:
         return len(skill_files), len(agent_files), all_errors
 
 
+V1_MANIFEST_SCHEMA_URL: str = "https://antigravity.google/schemas/v1/plugin.json"
+MAX_SUGGESTED_PROMPTS: int = 3
+
 PERMITTED_MANIFEST_KEYS: set[str] = {
     "$schema",
     "name",
     "displayName",
     "description",
     "version",
-    "skills",
-    "agents",
     "suggestedPrompts",
     "disabled",
     "logo",
-    "icon",
-    "hooks",
     "author",
     "homepage",
     "repository",
@@ -502,27 +501,13 @@ class ManifestValidator:
     def validate_skill_reference_navigation(self, skill_path: Path) -> list[ValidationError]:
         return FrontmatterValidator().validate_skill_reference_navigation(skill_path)
 
-    def _resolve_session_anchor_path(
-        self,
-        tracker_dir_or_feature_dir: Path | str | None,
-        feature_slug: str | None = None,
-    ) -> Path | None:
-        """Compatibility helper for scripts/internal/adaptive_gate.py until Ticket 02 decouples it."""
-        if tracker_dir_or_feature_dir is None or not str(tracker_dir_or_feature_dir).strip():
-            return None
-        raw = Path(tracker_dir_or_feature_dir)
-        if raw.name == "session.json" and raw.is_file():
-            return raw
-        base = raw.parent if raw.name == "issues" else raw
-        if feature_slug and (base / feature_slug / "session.json").is_file():
-            return base / feature_slug / "session.json"
-        return base / "session.json"
-
     def _validate_manifest_asset_path(
         self, manifest_path: Path, field_name: str, field_val: Any
     ) -> tuple[Path | None, list[ValidationError]]:
         if not isinstance(field_val, str) or not field_val.strip():
             return None, [ValidationError(manifest_path, "MALFORMED_FIELD", f"Field '{field_name}' must be a non-empty string in plugin.json")]
+        if "\x00" in field_val:
+            return None, [ValidationError(manifest_path, "PATH_CONFINEMENT_VIOLATION", f"Field '{field_name}' contains embedded NUL byte")]
         clean_val = field_val.strip()
         normalized_val = clean_val.replace("\\", "/")
         if (
@@ -543,7 +528,7 @@ class ManifestValidator:
                 return None, [ValidationError(manifest_path, "FILE_NOT_FOUND", f"Target file for '{field_name}' does not exist (expected at {rel_token})")]
         except FileNotFoundError:
             return None, [ValidationError(manifest_path, "FILE_NOT_FOUND", f"Target file for '{field_name}' does not exist (expected at {rel_token})")]
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             return None, [ValidationError(manifest_path, "FILE_READ_ERROR", f"Could not inspect target file for '{field_name}' at {rel_token}: {exc}")]
         try:
             target_path.resolve().relative_to(manifest_path.parent.resolve())
@@ -607,101 +592,75 @@ class ManifestValidator:
             if key not in PERMITTED_MANIFEST_KEYS:
                 errors.append(ValidationError(manifest_path, "ILLEGAL_MANIFEST_FIELD", f"Unrecognized top-level field '{key}' in plugin.json (permitted: {sorted(PERMITTED_MANIFEST_KEYS)})"))
 
+        schema = data.get("$schema")
+        if schema is None:
+            errors.append(ValidationError(manifest_path, "MISSING_FIELD", "Missing required field '$schema' in plugin.json"))
+        elif not isinstance(schema, str) or not schema.strip():
+            errors.append(ValidationError(manifest_path, "MALFORMED_FIELD", "Field '$schema' must be a non-empty string in plugin.json"))
+        elif schema.strip() != V1_MANIFEST_SCHEMA_URL:
+            errors.append(ValidationError(manifest_path, "INVALID_MANIFEST_SCHEMA", f"Declared '$schema' ('{schema}') must equal '{V1_MANIFEST_SCHEMA_URL}'"))
+
         name = data.get("name")
         if not name or not isinstance(name, str):
             errors.append(ValidationError(manifest_path, "MISSING_FIELD", "Missing or empty required field 'name' in plugin.json"))
         elif name != "agy-matt":
             errors.append(ValidationError(manifest_path, "MANIFEST_NAME_MISMATCH", f"Declared plugin name '{name}' does not match expected name 'agy-matt'"))
 
-        skills = data.get("skills")
-        if skills is not None:
-            if not isinstance(skills, list):
-                errors.append(ValidationError(manifest_path, "MALFORMED_FIELD", "Field 'skills' must be an array of strings"))
-            else:
-                declared_skills: set[str] = set()
-                for idx, item in enumerate(skills):
-                    if not isinstance(item, str):
-                        errors.append(ValidationError(manifest_path, "MALFORMED_FIELD", f"Entry {idx} in 'skills' must be a string"))
-                        continue
-                    clean_item = item.strip().removeprefix("./")
-                    if not (manifest_path.parent / clean_item / "SKILL.md").exists():
-                        errors.append(ValidationError(manifest_path, "ORPHANED_MANIFEST_SKILL", f"Skills manifest entry '{item}' does not exist (expected at {clean_item}/SKILL.md)"))
-                    declared_skills.add(clean_item[len("skills/") :] if clean_item.startswith("skills/") else Path(clean_item).name)
-                if skills_dir.exists():
-                    for sf in sorted(skills_dir.iterdir()):
-                        if sf.is_dir() and (sf / "SKILL.md").exists() and sf.name not in declared_skills:
-                            errors.append(ValidationError(manifest_path, "MANIFEST_MISSING_SKILL", f"Skill '{sf.name}' exists on disk but is not declared in plugin.json 'skills' array"))
-
-        agents = data.get("agents")
-        if agents is not None:
-            if not isinstance(agents, list):
-                errors.append(ValidationError(manifest_path, "MALFORMED_FIELD", "Field 'agents' must be an array of strings"))
-            else:
-                declared_agents: set[str] = set()
-                for idx, item in enumerate(agents):
-                    if not isinstance(item, str):
-                        errors.append(ValidationError(manifest_path, "MALFORMED_FIELD", f"Entry {idx} in 'agents' must be a string"))
-                        continue
-                    clean_item = item.strip().removeprefix("./")
-                    agent_target = manifest_path.parent / clean_item
-                    if not agent_target.is_file() and not clean_item.endswith(".md"):
-                        agent_target = manifest_path.parent / f"{clean_item}.md"
-                    if not agent_target.is_file():
-                        errors.append(ValidationError(manifest_path, "ORPHANED_MANIFEST_AGENT", f"Agents manifest entry '{item}' does not exist (expected at {clean_item} or {clean_item}.md)"))
-                    declared_agents.add(clean_item.removeprefix("agents/").removesuffix(".md"))
-                agents_dir = manifest_path.parent / "agents"
-                if agents_dir.exists():
-                    for af in sorted(agents_dir.glob("*.md")):
-                        if af.is_file() and af.stem not in declared_agents:
-                            errors.append(ValidationError(manifest_path, "MANIFEST_MISSING_AGENT", f"Agent '{af.name}' exists on disk but is not declared in plugin.json 'agents' array"))
-
         suggested_prompts = data.get("suggestedPrompts")
         if suggested_prompts is not None:
             if not isinstance(suggested_prompts, list):
                 errors.append(ValidationError(manifest_path, "MALFORMED_FIELD", "Field 'suggestedPrompts' must be an array of strings"))
             else:
+                if len(suggested_prompts) > MAX_SUGGESTED_PROMPTS:
+                    errors.append(
+                        ValidationError(
+                            manifest_path,
+                            "SUGGESTED_PROMPTS_LIMIT_EXCEEDED",
+                            f"Field 'suggestedPrompts' must contain at most {MAX_SUGGESTED_PROMPTS} entries (got {len(suggested_prompts)})",
+                        )
+                    )
                 for idx, item in enumerate(suggested_prompts):
-                    if not isinstance(item, str):
-                        errors.append(ValidationError(manifest_path, "MALFORMED_FIELD", f"Entry {idx} in 'suggestedPrompts' must be a string"))
+                    if not isinstance(item, str) or not item.strip():
+                        errors.append(ValidationError(manifest_path, "MALFORMED_FIELD", f"Entry {idx} in 'suggestedPrompts' must be a non-empty string"))
                         continue
                     for cmd in re.findall(r"\(/([a-zA-Z0-9_-]+)\)", item):
                         if not (skills_dir / cmd / "SKILL.md").exists():
                             errors.append(ValidationError(manifest_path, "ORPHANED_SUGGESTED_PROMPT", f"Suggested prompt references non-existent skill '/{cmd}' (expected at skills/{cmd}/SKILL.md)"))
 
-        asset_targets: dict[str, Path] = {}
-        for opt_field in ("logo", "icon", "hooks"):
-            if data.get(opt_field) is None:
-                continue
-            target_path, path_errs = self._validate_manifest_asset_path(manifest_path, opt_field, data[opt_field])
+        if "disabled" in data and not isinstance(data["disabled"], bool):
+            errors.append(ValidationError(manifest_path, "MALFORMED_FIELD", "Field 'disabled' must be a boolean in plugin.json"))
+
+        if "keywords" in data:
+            keywords_val = data["keywords"]
+            if not isinstance(keywords_val, list) or any(not isinstance(kw, str) or not kw.strip() for kw in keywords_val):
+                errors.append(ValidationError(manifest_path, "MALFORMED_FIELD", "Field 'keywords' must be an array of non-empty strings in plugin.json"))
+
+        logo_val = data.get("logo")
+        if logo_val is None:
+            errors.append(ValidationError(manifest_path, "MISSING_FIELD", "Missing required field 'logo' in plugin.json"))
+        else:
+            logo_path, path_errs = self._validate_manifest_asset_path(manifest_path, "logo", logo_val)
             errors.extend(path_errs)
-            if target_path is not None:
-                asset_targets[opt_field] = target_path
+            if logo_path is not None:
+                errors.extend(self._validate_png_icon(manifest_path, logo_path))
 
-        if "logo" in asset_targets and "icon" in asset_targets:
+        hooks_file = manifest_path.parent / "hooks.json"
+        if hooks_file.exists() or hooks_file.is_symlink():
             try:
-                if asset_targets["logo"].resolve() != asset_targets["icon"].resolve():
-                    errors.append(ValidationError(manifest_path, "MANIFEST_PARITY_VIOLATION", f"Manifest fields 'logo' ('{data.get('logo')}') and 'icon' ('{data.get('icon')}') must resolve to the identical file within plugin root"))
-            except (OSError, RuntimeError, ValueError):
-                errors.append(ValidationError(manifest_path, "MANIFEST_PARITY_VIOLATION", f"Manifest fields 'logo' ('{data.get('logo')}') and 'icon' ('{data.get('icon')}') must resolve to the identical file within plugin root"))
-
-        seen_imgs: set[Path] = set()
-        for img_field in ("logo", "icon"):
-            if img_field in asset_targets:
-                resolved_img = asset_targets[img_field].resolve()
-                if resolved_img not in seen_imgs:
-                    seen_imgs.add(resolved_img)
-                    errors.extend(self._validate_png_icon(manifest_path, asset_targets[img_field]))
-
-        if "hooks" in asset_targets:
-            hooks_file = asset_targets["hooks"]
-            try:
-                hooks_data = json.loads(hooks_file.read_text(encoding="utf-8"))
-                if not isinstance(hooks_data, dict):
-                    errors.append(ValidationError(manifest_path, "HOOKS_MALFORMED", f"Root of hooks file '{hooks_file.name}' must be a JSON object"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                errors.append(ValidationError(manifest_path, "HOOKS_MALFORMED", f"Invalid JSON or UTF-8 in hooks file '{hooks_file.name}': {exc}"))
+                hooks_file.resolve().relative_to(manifest_path.parent.resolve())
+            except (ValueError, RuntimeError):
+                errors.append(ValidationError(manifest_path, "PATH_CONFINEMENT_VIOLATION", "Root 'hooks.json' resolves outside plugin root"))
             except OSError as exc:
-                errors.append(ValidationError(manifest_path, "FILE_READ_ERROR", f"Could not read hooks file '{hooks_file.name}': {exc}"))
+                errors.append(ValidationError(manifest_path, "FILE_READ_ERROR", f"Could not inspect hooks file '{hooks_file.name}': {exc}"))
+            else:
+                try:
+                    hooks_data = json.loads(hooks_file.read_text(encoding="utf-8"))
+                    if not isinstance(hooks_data, dict):
+                        errors.append(ValidationError(manifest_path, "HOOKS_MALFORMED", f"Root of hooks file '{hooks_file.name}' must be a JSON object"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    errors.append(ValidationError(manifest_path, "HOOKS_MALFORMED", f"Invalid JSON or UTF-8 in hooks file '{hooks_file.name}': {exc}"))
+                except OSError as exc:
+                    errors.append(ValidationError(manifest_path, "FILE_READ_ERROR", f"Could not read hooks file '{hooks_file.name}': {exc}"))
         return errors
 
     def validate_hooks(self, hooks_path: Path) -> list[ValidationError]:
