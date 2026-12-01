@@ -1,7 +1,7 @@
 # ADR 0042: Installer Asset Parity, Dual-Compatibility Manifest Contract, and Identity-Matched Legacy DAG Upgrade
 
 ## Status
-Accepted — Amends ADR 0012 (Runtime Plugin Bundle Boundary) and ADR 0040 (Legacy Flat Task Graph Upgrade).
+Calibrated/Superseded in part by [ADR 0059](./0059-native-first-alignment-anti-bloat-and-structural-validation.md) (`11 -> 9` runtime assets; `generate_icon.py` retired in favor of static `icon.png` + `agy plugin validate --json`) — Originally amended ADR 0012 and ADR 0040.
 
 ## Context
 A comprehensive framework benchmark audit (`AUDIT_REPORT.md`, Track 46 Phase 1) combined with empirical codebase verification surfaced three non-obvious architectural tensions across distribution packaging, manifest schema validation, and legacy task graph migration:

@@ -1,7 +1,7 @@
 # ADR 0052: Global GitHub Install Safety, No-Project Gate Bypass, and Fresh-Clone Integrity
 
 ## Status
-Accepted — Extends [ADR 0010](./0010-workspace-scoped-plugin-distribution.md), [ADR 0011](./0011-workspace-plugin-hardening-and-context-isolation.md), and [ADR 0012](./0012-clean-standalone-plugin-distribution.md).
+Superseded by [ADR 0058](./0058-strict-workspace-scoped-github-distribution-and-isolated-self-hosting.md) (global install retired; strictly workspace-scoped `.agents/plugins/agy-matt/`; `.scratch/` link exemption preserved) — Originally extended [ADR 0010](./0010-workspace-scoped-plugin-distribution.md), [ADR 0011](./0011-workspace-plugin-hardening-and-context-isolation.md), and [ADR 0012](./0012-clean-standalone-plugin-distribution.md).
 
 ## Context
 

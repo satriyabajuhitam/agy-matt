@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # tests/test_spec_reconciliation.sh
-# Behavioral test suite for scripts/verify-spec.sh (Track 12: Living Specs)
+# Behavioral test suite for `agy-matt spec` (Living Specs & Reconciliation)
 # Verifies specification validation, Additive Scenario Merging, idempotent
-# reconciliation across simulated Git rebases, and declarative workflow DAG checking.
+# reconciliation across simulated Git rebases, diff-check, and seam verification.
 # ==============================================================================
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-VERIFY_SPEC_SCRIPT="${REPO_ROOT}/scripts/verify-spec.sh"
+AGY_MATT_BIN="${REPO_ROOT}/scripts/agy-matt"
 
 PASSED_COUNT=0
 FAILED_COUNT=0
@@ -34,30 +34,30 @@ cleanup() {
 trap cleanup EXIT
 
 echo "============================================================"
-echo "Running Behavioral Tests: scripts/verify-spec.sh"
+echo "Running Behavioral Tests: scripts/agy-matt spec"
 echo "Sandbox Directory: ${TEST_TMP_DIR}"
 echo "============================================================"
 
 # Test 1: Script existence, executable permissions, and shebang
 echo "Test 1: Script existence, executable permissions, and shebang"
-if [[ -f "${VERIFY_SPEC_SCRIPT}" && -x "${VERIFY_SPEC_SCRIPT}" ]]; then
-  FIRST_LINE=$(head -n 1 "${VERIFY_SPEC_SCRIPT}")
-  if [[ "${FIRST_LINE}" == "#!/usr/bin/env bash" || "${FIRST_LINE}" == "#!/bin/bash" ]]; then
-    pass "scripts/verify-spec.sh exists, is executable, and has valid bash shebang"
+if [[ -f "${AGY_MATT_BIN}" && -x "${AGY_MATT_BIN}" ]]; then
+  FIRST_LINE=$(head -n 1 "${AGY_MATT_BIN}")
+  if [[ "${FIRST_LINE}" == "#!/usr/bin/env python3" ]]; then
+    pass "scripts/agy-matt exists, is executable, and has valid python3 shebang"
   else
-    fail "scripts/verify-spec.sh does not have valid bash shebang (got: ${FIRST_LINE})"
+    fail "scripts/agy-matt does not have valid python3 shebang (got: ${FIRST_LINE})"
   fi
 else
-  fail "scripts/verify-spec.sh missing or not executable"
+  fail "scripts/agy-matt missing or not executable"
 fi
 
 # Test 2: Help flag (--help and -h)
 echo "Test 2: --help and -h flags"
-HELP_OUT=$("${VERIFY_SPEC_SCRIPT}" --help 2>&1 || true)
+HELP_OUT=$("${AGY_MATT_BIN}" spec --help 2>&1 || true)
 if echo "${HELP_OUT}" | grep -iq "reconcile"; then
-  pass "--help displays usage and operational subcommands"
+  pass "spec --help displays usage and operational flags"
 else
-  fail "--help did not output expected subcommands"
+  fail "spec --help did not output expected flags"
 fi
 
 # Setup fixtures in sandbox
@@ -145,13 +145,13 @@ EOF
 
 # Test 3: Spec validation with --validate (passing fixtures)
 echo "Test 3: Spec validation with --validate (passing fixtures)"
-if "${VERIFY_SPEC_SCRIPT}" --validate "${LIVING_SPEC_FILE}" >/dev/null 2>&1; then
+if "${AGY_MATT_BIN}" spec --validate "${LIVING_SPEC_FILE}" >/dev/null 2>&1; then
   pass "Valid Living Specification passed validation"
 else
   fail "Valid Living Specification unexpectedly failed validation"
 fi
 
-if "${VERIFY_SPEC_SCRIPT}" --validate "${DELTA_SPEC_FILE}" >/dev/null 2>&1; then
+if "${AGY_MATT_BIN}" spec --validate "${DELTA_SPEC_FILE}" >/dev/null 2>&1; then
   pass "Valid Delta Specification passed validation"
 else
   fail "Valid Delta Specification unexpectedly failed validation"
@@ -172,7 +172,7 @@ No domain header provided.
 - THEN something results
 EOF
 
-if "${VERIFY_SPEC_SCRIPT}" --validate "${INVALID_DOMAIN_FILE}" >/dev/null 2>&1; then
+if "${AGY_MATT_BIN}" spec --validate "${INVALID_DOMAIN_FILE}" >/dev/null 2>&1; then
   fail "Invalid specification unexpectedly passed validation"
 else
   pass "Invalid specification without domain header failed validation with non-zero exit code"
@@ -180,14 +180,14 @@ fi
 
 # Test 5: Spec validation with --json output
 echo "Test 5: Spec validation with --json structured output"
-JSON_OUT=$("${VERIFY_SPEC_SCRIPT}" --validate "${LIVING_SPEC_FILE}" --json)
+JSON_OUT=$("${AGY_MATT_BIN}" spec --validate "${LIVING_SPEC_FILE}" --json)
 if echo "${JSON_OUT}" | grep -q '"valid": true'; then
   pass "--json output reports 'valid: true' for valid specification"
 else
   fail "--json output did not contain 'valid: true'. Got: ${JSON_OUT}"
 fi
 
-JSON_FAIL=$("${VERIFY_SPEC_SCRIPT}" --validate "${INVALID_DOMAIN_FILE}" --json || true)
+JSON_FAIL=$("${AGY_MATT_BIN}" spec --validate "${INVALID_DOMAIN_FILE}" --json || true)
 if echo "${JSON_FAIL}" | grep -q '"valid": false'; then
   pass "--json output reports 'valid: false' for invalid specification"
 else
@@ -197,7 +197,7 @@ fi
 # Test 6: Additive Scenario Merging with --reconcile --dry-run
 echo "Test 6: Additive Scenario Merging with --reconcile --dry-run"
 LIVING_MD5_BEFORE=$(md5sum "${LIVING_SPEC_FILE}" | awk '{print $1}')
-DRY_RUN_OUT=$("${VERIFY_SPEC_SCRIPT}" --reconcile "${DELTA_SPEC_FILE}" --target "${LIVING_SPEC_FILE}" --dry-run)
+DRY_RUN_OUT=$("${AGY_MATT_BIN}" spec --reconcile "${DELTA_SPEC_FILE}" --target "${LIVING_SPEC_FILE}" --dry-run)
 LIVING_MD5_AFTER=$(md5sum "${LIVING_SPEC_FILE}" | awk '{print $1}')
 
 if [[ "${LIVING_MD5_BEFORE}" == "${LIVING_MD5_AFTER}" ]]; then
@@ -214,7 +214,7 @@ fi
 
 # Test 7: In-Place Reconciliation & Additive Scenario Preservation
 echo "Test 7: In-Place Reconciliation & Additive Scenario Preservation"
-"${VERIFY_SPEC_SCRIPT}" --reconcile "${DELTA_SPEC_FILE}" --target "${LIVING_SPEC_FILE}" >/dev/null 2>&1
+"${AGY_MATT_BIN}" spec --reconcile "${DELTA_SPEC_FILE}" --target "${LIVING_SPEC_FILE}" >/dev/null 2>&1
 
 RECONCILED_CONTENT=$(cat "${LIVING_SPEC_FILE}")
 
@@ -253,7 +253,7 @@ echo "Test 8: Idempotent reconciliation across simulated Git rebase states"
 FIRST_RECONCILE_CONTENT=$(cat "${LIVING_SPEC_FILE}")
 
 # Re-run reconciliation with identical delta against already-reconciled target
-"${VERIFY_SPEC_SCRIPT}" --reconcile "${DELTA_SPEC_FILE}" --target "${LIVING_SPEC_FILE}" >/dev/null 2>&1
+"${AGY_MATT_BIN}" spec --reconcile "${DELTA_SPEC_FILE}" --target "${LIVING_SPEC_FILE}" >/dev/null 2>&1
 SECOND_RECONCILE_CONTENT=$(cat "${LIVING_SPEC_FILE}")
 
 if [[ "${FIRST_RECONCILE_CONTENT}" == "${SECOND_RECONCILE_CONTENT}" ]]; then
@@ -263,15 +263,20 @@ else
   diff -u <(echo "${FIRST_RECONCILE_CONTENT}") <(echo "${SECOND_RECONCILE_CONTENT}") || true
 fi
 
-# Test 9: Declarative Workflow DAG prerequisite verification
-echo "Test 9: Declarative Workflow DAG prerequisite verification (--check-dag)"
-WORKFLOW_SCHEMA="${REPO_ROOT}/schemas/workflow-schema.json"
-DAG_OUT=$("${VERIFY_SPEC_SCRIPT}" --check-dag "${WORKFLOW_SCHEMA}" "spec" --json)
-
-if echo "${DAG_OUT}" | grep -q '"valid": true'; then
-  pass "--check-dag verified 'spec' phase prerequisites in workflow-schema.json"
+# Test 9: Diff check & seam verification via unified CLI
+echo "Test 9: Diff check and seam verification (--diff-check / --verify-seams)"
+DIFF_OUT=$("${AGY_MATT_BIN}" spec --diff-check "${DELTA_SPEC_FILE}" --target "${LIVING_SPEC_FILE}" --json || true)
+if echo "${DIFF_OUT}" | grep -q '"omitted_scenarios"'; then
+  pass "--diff-check detects omitted baseline scenarios against living spec"
 else
-  fail "--check-dag failed to verify workflow-schema.json: ${DAG_OUT}"
+  fail "--diff-check failed to emit omitted_scenarios JSON: ${DIFF_OUT}"
+fi
+
+SEAM_OUT=$("${AGY_MATT_BIN}" spec --verify-seams "${DELTA_SPEC_FILE}" --json)
+if echo "${SEAM_OUT}" | grep -q '"valid": true'; then
+  pass "--verify-seams succeeded on reconciled delta spec"
+else
+  fail "--verify-seams failed: ${SEAM_OUT}"
 fi
 
 echo "============================================================"

@@ -697,6 +697,133 @@ class TestCodemodPolyglotRunnerAutoDetection(unittest.TestCase):
             self.assertIn("not found in PATH", res.stderr + res.stdout)
 
 
+class TestCodemodSecurityRegression(unittest.TestCase):
+    """[SEC-01] Regression tests ensuring shell metacharacters are never evaluated."""
+
+    def setUp(self) -> None:
+        self.script_path = REPO_ROOT / "scripts" / "codemod.sh"
+
+    def _setup_git_repo(self, repo_dir: Path) -> None:
+        subprocess.run(["git", "init"], cwd=str(repo_dir), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Test Agent"], cwd=str(repo_dir), check=True)
+        subprocess.run(["git", "config", "user.email", "agent@example.com"], cwd=str(repo_dir), check=True)
+        (repo_dir / "sample.ts").write_text("export const x = 1;\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=str(repo_dir), check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "initial commit"], cwd=str(repo_dir), check=True, capture_output=True)
+
+    def test_sec01_target_shell_metacharacters_not_executed(self) -> None:
+        """[SEC-01] Command substitution, backticks, and quote breakouts in --target must not execute."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = Path(tmpdir) / "repo"
+            repo_dir.mkdir()
+            self._setup_git_repo(repo_dir)
+
+            transformer = repo_dir / "echo_args.py"
+            transformer.write_text(
+                "import json, sys\nprint('ARGV_JSON:' + json.dumps(sys.argv[1:]))\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "."], cwd=str(repo_dir), check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "add echo_args"], cwd=str(repo_dir), check=True, capture_output=True)
+
+            markers_dir = Path(tmpdir) / "markers"
+            markers_dir.mkdir()
+            payloads = [
+                f"$(touch {markers_dir / 'cmdsubst'})",
+                f"`touch {markers_dir / 'backtick'}`",
+                f'foo"; touch {markers_dir / "quote"}; #',
+            ]
+
+            for idx, payload in enumerate(payloads):
+                res = subprocess.run(
+                    [
+                        str(self.script_path),
+                        "--script",
+                        str(transformer),
+                        "--target",
+                        payload,
+                        "--compiler-check",
+                        "true",
+                    ],
+                    cwd=str(repo_dir),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res.returncode, 0, f"Payload #{idx} failed: {res.stderr}")
+                self.assertEqual(
+                    list(markers_dir.iterdir()),
+                    [],
+                    f"Shell injection executed for --target payload #{idx}: {payload}",
+                )
+                self.assertIn(f'"--target", "{payload.replace(chr(34), chr(92) + chr(34))}"', res.stdout)
+
+    def test_sec01_script_path_shell_metacharacters_not_executed(self) -> None:
+        """[SEC-01] Shell metacharacters in --script filename must not execute via eval."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = Path(tmpdir) / "repo"
+            repo_dir.mkdir()
+            self._setup_git_repo(repo_dir)
+
+            marker_name = "pwned_script"
+            malicious_name = f"tr_$(touch {marker_name}).py"
+            transformer = repo_dir / malicious_name
+            transformer.write_text("print('SAFE_SCRIPT_RAN')\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=str(repo_dir), check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "add script"], cwd=str(repo_dir), check=True, capture_output=True)
+
+            res = subprocess.run(
+                [
+                    str(self.script_path),
+                    "--script",
+                    str(transformer),
+                    "--compiler-check",
+                    "true",
+                ],
+                cwd=str(repo_dir),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"stderr: {res.stderr}")
+            self.assertIn("SAFE_SCRIPT_RAN", res.stdout)
+            self.assertFalse((repo_dir / marker_name).exists(), "Shell injection executed via --script filename")
+
+    def test_sec01_tier2_verify_build_with_spaces_and_dollar_in_repo_root(self) -> None:
+        """[SEC-01] Tier 2 repo_root/scripts/verify-build.sh executes safely with spaces and '$' in path."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            marker_name = "pwned_root"
+            repo_dir = Path(tmpdir) / f"repo space $(touch {marker_name})"
+            repo_dir.mkdir()
+            self._setup_git_repo(repo_dir)
+
+            scripts_dir = repo_dir / "scripts"
+            scripts_dir.mkdir()
+            verify_script = scripts_dir / "verify-build.sh"
+            verify_script.write_text("#!/usr/bin/env bash\necho 'SPACE_VERIFY_OK'\nexit 0\n", encoding="utf-8")
+            verify_script.chmod(0o755)
+
+            subdir = repo_dir / "sub"
+            subdir.mkdir()
+            transformer = subdir / "tr.py"
+            transformer.write_text("print('TR_OK')\n", encoding="utf-8")
+
+            subprocess.run(["git", "add", "."], cwd=str(repo_dir), check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "setup"], cwd=str(repo_dir), check=True, capture_output=True)
+
+            res = subprocess.run(
+                [
+                    str(self.script_path),
+                    "--script",
+                    str(transformer),
+                ],
+                cwd=str(subdir),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"stdout: {res.stdout}\nstderr: {res.stderr}")
+            self.assertIn("SPACE_VERIFY_OK", res.stdout)
+            self.assertFalse((subdir / marker_name).exists(), "Shell injection executed via repo_root path")
+
+
 if __name__ == "__main__":
     unittest.main()
 

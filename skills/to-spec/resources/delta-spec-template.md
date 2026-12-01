@@ -51,7 +51,7 @@ The {module} SHALL {state the updated behavioral guarantee replacing or amending
 
 2. **Additive Scenario Merging Invariant**:
    - In `## MODIFIED Requirements`, specify only the scenarios being added or changed.
-   - The reconciliation engine (`verify-spec.sh --reconcile`) preserves all unmentioned preexisting scenarios from the living specification.
+   - The reconciliation engine (`.agents/plugins/agy-matt/scripts/agy-matt spec reconcile`) preserves all unmentioned preexisting scenarios from the living specification.
    - Never omit existing scenarios to represent deletions. Requirements and scenarios are deleted exclusively via `## REMOVED Requirements`.
 
 3. **Strict BDD Scenario Grammar**:
@@ -62,5 +62,5 @@ The {module} SHALL {state the updated behavioral guarantee replacing or amending
 4. **Validation Gate**:
    - Validate syntax and completeness before task deconstruction:
      ```bash
-     ./scripts/verify-spec.sh --validate <path_to_spec> --strict
+     .agents/plugins/agy-matt/scripts/agy-matt spec validate <path_to_spec> --strict
      ```

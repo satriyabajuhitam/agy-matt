@@ -20,7 +20,7 @@ Every brief posted to the issue tracker during triage **must** begin with the ma
 ### 1. Durability Over Precision
 An issue or PR may sit in `ready-for-agent` for days or weeks before an agent is scheduled to execute it. In the meantime, the surrounding codebase will evolve.
 - **DO** describe stable interfaces, data models, domain types, and behavioral contracts.
-- **DO** name specific TypeScript types, exported function signatures, or configuration schema shapes.
+- **DO** name specific domain types, schemas, protocols/traits, exported function signatures, or configuration shapes (TypeScript, Python, Go, or Rust).
 - **DON'T** reference ephemeral file paths (e.g. `src/modules/billing/legacy-handler.ts`): files get moved or renamed.
 - **DON'T** cite line numbers: they shift on every unrelated commit.
 - **DON'T** assume internal directory structures will remain static.
@@ -33,7 +33,7 @@ Describe **what** the system must do, never micro-manage **how** to write the co
 - **Bad:** "Add a switch statement to the main command dispatcher function."
 
 ### 3. Complete, Independently Verifiable Acceptance Criteria
-The agent must have unambiguous criteria to determine when execution is complete. Every acceptance criterion must be independently verifiable via compiler checks (`tsc --noEmit`), automated test runs, or CLI executions.
+The agent must have unambiguous criteria to determine when execution is complete. Every acceptance criterion must be independently verifiable via static/compiler checks (`tsc --noEmit`, `python3 -m mypy`, `go vet ./...`, `cargo check`), automated test runs, or CLI executions.
 - **Good:** "Running `gh issue list --label needs-triage` returns issues that have passed initial classification."
 - **Bad:** "Triage should work properly."
 
@@ -71,7 +71,7 @@ Specify expected return types, error handling, boundary behaviors, and edge case
 - [ ] Specific, testable criterion 1
 - [ ] Specific, testable criterion 2
 - [ ] Specific, testable criterion 3
-- [ ] Type check passes cleanly without regressions (`tsc --noEmit`)
+- [ ] Static/type check passes cleanly without regressions (`tsc --noEmit`, `python3 -m mypy`, `go vet ./...`, or `cargo check`)
 - [ ] Targeted tests at the highest verified seam pass
 
 ### Out of Scope

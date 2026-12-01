@@ -1,7 +1,7 @@
 # ADR 0026: Autonomous Cross-Conversation Main Flow Engine (`implement-spec`)
 
 ## Status
-Accepted
+Superseded by [ADR 0030](./0030-return-to-manual-operator-controlled-main-flow.md) and [ADR 0050-A](./0050-decommission-implement-spec-and-swarm-main-flow-optimizations.md) (originally Accepted)
 
 ## Context
 In previous architectural iterations ([ADR 0014](0014-single-ticket-micro-swarm-orchestration.md), [ADR 0020](0020-decentralized-ticket-lifecycle-and-anti-frontier-draining.md), [ADR 0021](0021-autonomous-cross-conversation-signal-and-session-anchor.md), [ADR 0022](0022-full-cycle-phase-orchestrator-and-intelligent-routing.md), [ADR 0024](0024-unified-swarm-signal-protocol-and-lifecycle-synchronization.md)), single-ticket execution was decoupled into isolated worker sessions (`/implement <NN>`), and cross-conversation signaling via ConnectRPC (`TICKET_RESOLVED_SIGNAL`, `CODE_REVIEW_RESULT`, `SECURITY_AUDIT_RESULT`) allowed workers to report back to the Command Center (`/to-tickets`) automatically.

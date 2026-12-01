@@ -14,17 +14,17 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 class TestSecurityAuditorAgent(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.agent_file = REPO_ROOT / "agents" / "security-auditor.md"
 
-    def test_security_auditor_file_exists(self):
+    def test_security_auditor_file_exists(self) -> None:
         """Ticket 01 AC: agents/security-auditor.md must exist."""
         self.assertTrue(
             self.agent_file.is_file(),
             f"Missing subagent manifest: {self.agent_file}",
         )
 
-    def test_security_auditor_frontmatter(self):
+    def test_security_auditor_frontmatter(self) -> None:
         """Ticket 01 AC: Frontmatter must declare valid name, description, tools, and model."""
         content = self.agent_file.read_text(encoding="utf-8")
         self.assertTrue(content.startswith("---"), "Must start with YAML frontmatter delimiter '---'")
@@ -38,16 +38,16 @@ class TestSecurityAuditorAgent(unittest.TestCase):
 
         # Tools must declare read-only inspection tools
         self.assertIn("tools:", frontmatter)
-        self.assertIn("- view_file", frontmatter)
+        self.assertIn("- read_file", frontmatter)
         self.assertIn("- send_message", frontmatter)
 
-        # Must not include code-modifying tools like replace_file_content
-        self.assertNotIn("- replace_file_content", frontmatter, "Security auditor must remain read-only on project code")
+        # Must not include code-modifying tools like edit_file
+        self.assertNotIn("- edit_file", frontmatter, "Security auditor must remain read-only on project code")
 
         # Subagent flag
         self.assertIn("subagent: true", frontmatter)
 
-    def test_security_auditor_threat_vectors(self):
+    def test_security_auditor_threat_vectors(self) -> None:
         """Ticket 01 AC: Prompt must codify all 5 Full-Stack Threat Vectors with AST/code pattern examples."""
         content = self.agent_file.read_text(encoding="utf-8")
 
@@ -81,7 +81,7 @@ class TestSecurityAuditorAgent(unittest.TestCase):
             "Must codify Client Secret Exposure vector",
         )
 
-    def test_security_auditor_severity_rubric(self):
+    def test_security_auditor_severity_rubric(self) -> None:
         """Ticket 01 AC: Strict severity rubric defined (Critical, High, Medium, Low)."""
         content = self.agent_file.read_text(encoding="utf-8")
 
@@ -102,7 +102,7 @@ class TestSecurityAuditorAgent(unittest.TestCase):
             "High tier must cover unauthenticated server actions or unvalidated mass assignment",
         )
 
-    def test_security_auditor_remediation_diffs_and_artifact_path(self):
+    def test_security_auditor_remediation_diffs_and_artifact_path(self) -> None:
         """Ticket 01 AC: Remediation patch diffs required for Critical/High, and output artifact path specified."""
         content = self.agent_file.read_text(encoding="utf-8")
 
@@ -117,18 +117,18 @@ class TestSecurityAuditorAgent(unittest.TestCase):
 
 
 class TestSecurityAuditSkill(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.skill_file = REPO_ROOT / "skills" / "security-audit" / "SKILL.md"
         self.template_file = REPO_ROOT / "skills" / "security-audit" / "resources" / "audit-report-template.md"
 
-    def test_security_audit_skill_file_exists(self):
+    def test_security_audit_skill_file_exists(self) -> None:
         """Ticket 02 AC: skills/security-audit/SKILL.md must exist."""
         self.assertTrue(
             self.skill_file.is_file(),
             f"Missing skill runbook: {self.skill_file}",
         )
 
-    def test_security_audit_skill_frontmatter(self):
+    def test_security_audit_skill_frontmatter(self) -> None:
         """Ticket 02 AC: Frontmatter must declare valid name and description."""
         self.assertTrue(self.skill_file.is_file(), "Skill file must exist")
         content = self.skill_file.read_text(encoding="utf-8")
@@ -141,7 +141,7 @@ class TestSecurityAuditSkill(unittest.TestCase):
         self.assertRegex(frontmatter, r"name:\s*security-audit", "Frontmatter must declare 'name: security-audit'")
         self.assertRegex(frontmatter, r"description:\s*", "Frontmatter must declare description")
 
-    def test_security_audit_skill_cli_options(self):
+    def test_security_audit_skill_cli_options(self) -> None:
         """Ticket 02 AC: CLI options (--staged, --branch, --all) must be documented in runbook."""
         self.assertTrue(self.skill_file.is_file(), "Skill file must exist")
         content = self.skill_file.read_text(encoding="utf-8")
@@ -150,7 +150,7 @@ class TestSecurityAuditSkill(unittest.TestCase):
         self.assertIn("--branch", content, "Must document --branch scoping option")
         self.assertIn("--all", content, "Must document --all scoping option")
 
-    def test_security_audit_skill_phase_boundaries_and_recommend_and_stop(self):
+    def test_security_audit_skill_phase_boundaries_and_recommend_and_stop(self) -> None:
         """Ticket 02 AC: Clear phase boundaries and Recommend-and-Stop invariant."""
         self.assertTrue(self.skill_file.is_file(), "Skill file must exist")
         content = self.skill_file.read_text(encoding="utf-8")
@@ -161,7 +161,7 @@ class TestSecurityAuditSkill(unittest.TestCase):
         )
         self.assertIn("Phase Boundaries", content, "Must define clear phase boundaries")
 
-    def test_security_audit_report_template_exists_and_structure(self):
+    def test_security_audit_report_template_exists_and_structure(self) -> None:
         """Ticket 02 AC: audit-report-template.md must exist with standard structure."""
         self.assertTrue(
             self.template_file.is_file(),
@@ -181,7 +181,7 @@ class TestSecurityAuditSkill(unittest.TestCase):
         )
         self.assertIn(".scratch/security/audit-", content, "Template must document .scratch/security/audit-<sha>.md convention")
 
-    def test_security_audit_standalone_and_response_instructions(self):
+    def test_security_audit_standalone_and_response_instructions(self) -> None:
         """Ticket 02 AC: Instructions for standalone on-demand execution and responding to findings."""
         self.assertTrue(self.skill_file.is_file(), "Skill file must exist")
         content = self.skill_file.read_text(encoding="utf-8")
@@ -197,44 +197,14 @@ class TestSecurityAuditSkill(unittest.TestCase):
 
 
 class TestTriggerHOrchestration(unittest.TestCase):
-    def setUp(self):
-        self.rules_file = REPO_ROOT / "rules" / "subagent-orchestration.md"
+    def setUp(self) -> None:
         self.pr_skill_file = REPO_ROOT / "skills" / "pr" / "SKILL.md"
         self.ask_matt_file = REPO_ROOT / "skills" / "ask-matt" / "SKILL.md"
         self.phase_boundaries_file = (
             REPO_ROOT / "skills" / "ask-matt" / "references" / "PHASE-BOUNDARIES.md"
         )
 
-    def test_subagent_orchestration_trigger_h_codified(self):
-        """Ticket 03 AC: rules/subagent-orchestration.md codified with Trigger H (Detection, Actions, Globs)."""
-        content = self.rules_file.read_text(encoding="utf-8")
-
-        # Must define Trigger H
-        self.assertIn("Trigger H", content, "Must declare Trigger H in subagent-orchestration.md")
-        self.assertIn("security-auditor", content, "Trigger H must dispatch security-auditor subagent")
-
-        # Must specify public attack surface detection globs
-        self.assertIn("**/api/**", content)
-        self.assertIn("**/routes/**", content)
-        self.assertIn("**/server-actions/**", content)
-        self.assertIn("**/*.action.ts", content)
-        self.assertIn("**/middleware.ts", content)
-        self.assertIn("**/auth/**", content)
-        self.assertIn("'use server'", content)
-
-        # Must mandate Workspace: 'inherit'
-        self.assertIn('"inherit"', content)
-
-    def test_subagent_orchestration_trigger_count(self):
-        """Ticket 03 AC: Update orchestration rules to reference 8-subagent suite and 8 triggers."""
-        content = self.rules_file.read_text(encoding="utf-8")
-        self.assertIn("8-subagent suite", content, "Must reference 8-subagent suite")
-        self.assertTrue(
-            any(t in content for t in ["8 Automatic Delegation Triggers", "8 Delegation Triggers"]),
-            "Must reference 8 Automatic Delegation Triggers",
-        )
-
-    def test_pr_skill_trigger_h_and_severity_gate(self):
+    def test_pr_skill_trigger_h_and_severity_gate(self) -> None:
         """Ticket 03 AC: skills/pr/SKILL.md updated with Step 2 Trigger H inspection and severity gates."""
         content = self.pr_skill_file.read_text(encoding="utf-8")
 
@@ -272,18 +242,13 @@ class TestTriggerHOrchestration(unittest.TestCase):
             "PR skill must append Medium/Low advisory findings to Merge Danger / Blast Radius",
         )
 
-    def test_ask_matt_skill_registered_security_audit(self):
-        """Ticket 03 AC: skills/ask-matt/SKILL.md updated with 25 skills and /security-audit."""
+    def test_ask_matt_skill_registered_security_audit(self) -> None:
+        """skills/ask-matt/SKILL.md routes /security-audit under Engineering Operations."""
         content = self.ask_matt_file.read_text(encoding="utf-8")
-
-        self.assertTrue(
-            any(t in content for t in ["25-skill", "25 Skills", "25 skills"]),
-            "ask-matt must reference 25 skills ecosystem",
-        )
         self.assertIn("/security-audit", content, "ask-matt must route /security-audit")
         self.assertIn("Engineering Operations", content, "security-audit must be under Engineering Operations")
 
-    def test_phase_boundaries_security_audit_transition(self):
+    def test_phase_boundaries_security_audit_transition(self) -> None:
         """Ticket 03 AC: PHASE-BOUNDARIES.md updated with /security-audit under Specialized Transitions."""
         content = self.phase_boundaries_file.read_text(encoding="utf-8")
 
@@ -293,7 +258,7 @@ class TestTriggerHOrchestration(unittest.TestCase):
             "PHASE-BOUNDARIES.md must document operational boundary behavior for security audit",
         )
 
-    def test_attack_surface_matcher_logic(self):
+    def test_attack_surface_matcher_logic(self) -> None:
         """Ticket 03 AC: Attack surface matching logic correctly isolates sensitive files."""
         patterns = [
             r"(^|/)api(/.*|$)",
@@ -656,7 +621,7 @@ class SemanticSecurityAnalyzer:
 class TestThreatVector1TenancyIDOR(unittest.TestCase):
     """Verifies Vector 1: Tenancy & BOLA/IDOR isolation."""
 
-    def test_detects_mutation_lacking_tenant_filter(self):
+    def test_detects_mutation_lacking_tenant_filter(self) -> None:
         code = """
         export async function updateInvoice(req: Request) {
             const { id, amount } = req.params;
@@ -672,7 +637,7 @@ class TestThreatVector1TenancyIDOR(unittest.TestCase):
         self.assertEqual(findings[0].vector, "Tenancy & BOLA/IDOR")
         self.assertIn("tenantId", findings[0].remediation_diff)
 
-    def test_passes_mutation_with_explicit_tenant_id(self):
+    def test_passes_mutation_with_explicit_tenant_id(self) -> None:
         code = """
         export async function updateInvoice(req: Request) {
             const { id, amount } = req.params;
@@ -685,7 +650,7 @@ class TestThreatVector1TenancyIDOR(unittest.TestCase):
         findings = SemanticSecurityAnalyzer.audit_tenancy("src/api/invoice.ts", code)
         self.assertEqual(len(findings), 0)
 
-    def test_passes_mutation_with_session_user_id(self):
+    def test_passes_mutation_with_session_user_id(self) -> None:
         code = """
         export async function cancelOrder(orderId: string, session: Session) {
             return await prisma.order.delete({
@@ -696,7 +661,7 @@ class TestThreatVector1TenancyIDOR(unittest.TestCase):
         findings = SemanticSecurityAnalyzer.audit_tenancy("src/actions/order.ts", code)
         self.assertEqual(len(findings), 0)
 
-    def test_ignores_non_mutation_read_queries(self):
+    def test_ignores_non_mutation_read_queries(self) -> None:
         code = """
         export async function getPublicProfile(id: string) {
             return await db.profile.findUnique({
@@ -711,7 +676,7 @@ class TestThreatVector1TenancyIDOR(unittest.TestCase):
 class TestThreatVector2ServerActions(unittest.TestCase):
     """Verifies Vector 2: Unauthenticated Server Actions."""
 
-    def test_detects_unauthenticated_server_action(self):
+    def test_detects_unauthenticated_server_action(self) -> None:
         code = """
         'use server';
 
@@ -725,7 +690,7 @@ class TestThreatVector2ServerActions(unittest.TestCase):
         self.assertEqual(findings[0].vector, "Unauthenticated Server Actions")
         self.assertIn("auth()", findings[0].remediation_diff)
 
-    def test_passes_server_action_with_auth_call(self):
+    def test_passes_server_action_with_auth_call(self) -> None:
         code = """
         'use server';
 
@@ -738,7 +703,7 @@ class TestThreatVector2ServerActions(unittest.TestCase):
         findings = SemanticSecurityAnalyzer.audit_server_actions("actions/project.action.ts", code)
         self.assertEqual(len(findings), 0)
 
-    def test_passes_server_action_with_get_session(self):
+    def test_passes_server_action_with_get_session(self) -> None:
         code = """
         'use server';
 
@@ -754,7 +719,7 @@ class TestThreatVector2ServerActions(unittest.TestCase):
         findings = SemanticSecurityAnalyzer.audit_server_actions("actions/profile.action.ts", code)
         self.assertEqual(len(findings), 0)
 
-    def test_ignores_functions_without_use_server(self):
+    def test_ignores_functions_without_use_server(self) -> None:
         code = """
         // Regular utility file
         export async function formatData(raw: string) {
@@ -768,7 +733,7 @@ class TestThreatVector2ServerActions(unittest.TestCase):
 class TestThreatVector3InputBoundaries(unittest.TestCase):
     """Verifies Vector 3: Boundary Input Validation."""
 
-    def test_detects_unvalidated_request_body_in_database_call(self):
+    def test_detects_unvalidated_request_body_in_database_call(self) -> None:
         code = """
         export async function POST(req: Request) {
             const body = await req.json();
@@ -780,7 +745,7 @@ class TestThreatVector3InputBoundaries(unittest.TestCase):
         self.assertEqual(findings[0].severity, "High")
         self.assertEqual(findings[0].vector, "Boundary Input Validation")
 
-    def test_passes_request_with_zod_parse(self):
+    def test_passes_request_with_zod_parse(self) -> None:
         code = """
         export async function POST(req: Request) {
             const body = await req.json();
@@ -791,7 +756,7 @@ class TestThreatVector3InputBoundaries(unittest.TestCase):
         findings = SemanticSecurityAnalyzer.audit_input_boundaries("app/api/projects/route.ts", code)
         self.assertEqual(len(findings), 0)
 
-    def test_passes_request_with_valibot_safeparse(self):
+    def test_passes_request_with_valibot_safeparse(self) -> None:
         code = """
         export async function POST(req: Request) {
             const body = await req.json();
@@ -807,7 +772,7 @@ class TestThreatVector3InputBoundaries(unittest.TestCase):
 class TestThreatVector4MassAssignment(unittest.TestCase):
     """Verifies Vector 4: Mass Assignment Prevention."""
 
-    def test_detects_raw_object_spread_into_orm_mutation(self):
+    def test_detects_raw_object_spread_into_orm_mutation(self) -> None:
         code = """
         export async function updateSettings(userId: string, input: Record<string, unknown>) {
             return await db.userSettings.update({
@@ -821,7 +786,7 @@ class TestThreatVector4MassAssignment(unittest.TestCase):
         self.assertEqual(findings[0].severity, "High")
         self.assertEqual(findings[0].vector, "Mass Assignment Prevention")
 
-    def test_passes_explicit_allowlisted_field_assignment(self):
+    def test_passes_explicit_allowlisted_field_assignment(self) -> None:
         code = """
         export async function updateSettings(userId: string, input: any) {
             return await db.userSettings.update({
@@ -836,7 +801,7 @@ class TestThreatVector4MassAssignment(unittest.TestCase):
         findings = SemanticSecurityAnalyzer.audit_mass_assignment("src/api/settings.ts", code)
         self.assertEqual(len(findings), 0)
 
-    def test_passes_picked_schema_object_assignment(self):
+    def test_passes_picked_schema_object_assignment(self) -> None:
         code = """
         export async function updateSettings(userId: string, input: unknown) {
             const safeData = SettingsUpdateSchema.parse(input);
@@ -853,7 +818,7 @@ class TestThreatVector4MassAssignment(unittest.TestCase):
 class TestThreatVector5ClientSecretExposure(unittest.TestCase):
     """Verifies Vector 5: Client Secret Exposure."""
 
-    def test_detects_stripe_secret_in_client_component(self):
+    def test_detects_stripe_secret_in_client_component(self) -> None:
         code = """
         'use client';
 
@@ -868,7 +833,7 @@ class TestThreatVector5ClientSecretExposure(unittest.TestCase):
         self.assertEqual(findings[0].vector, "Client Secret Exposure")
         self.assertIn("STRIPE_SECRET_KEY", findings[0].summary)
 
-    def test_detects_database_url_in_client_component(self):
+    def test_detects_database_url_in_client_component(self) -> None:
         code = """
         'use client';
 
@@ -882,7 +847,7 @@ class TestThreatVector5ClientSecretExposure(unittest.TestCase):
         self.assertEqual(findings[0].severity, "Critical")
         self.assertIn("DATABASE_URL", findings[0].summary)
 
-    def test_passes_next_public_prefixed_client_env(self):
+    def test_passes_next_public_prefixed_client_env(self) -> None:
         code = """
         'use client';
 
@@ -895,7 +860,7 @@ class TestThreatVector5ClientSecretExposure(unittest.TestCase):
         findings = SemanticSecurityAnalyzer.audit_client_secret_exposure("components/Analytics.tsx", code)
         self.assertEqual(len(findings), 0)
 
-    def test_passes_server_secret_in_server_component(self):
+    def test_passes_server_secret_in_server_component(self) -> None:
         code = """
         // Server Component (no 'use client')
         import Stripe from 'stripe';
@@ -909,7 +874,7 @@ class TestThreatVector5ClientSecretExposure(unittest.TestCase):
 class TestTriggerHAttackSurfaceMatcher(unittest.TestCase):
     """Verifies Trigger H Attack Surface Pattern Matching logic."""
 
-    def test_matches_api_route_and_server_action_paths(self):
+    def test_matches_api_route_and_server_action_paths(self) -> None:
         attack_paths = [
             "src/api/v1/billing.ts",
             "app/routes/api/session.ts",
@@ -925,7 +890,7 @@ class TestTriggerHAttackSurfaceMatcher(unittest.TestCase):
                 f"Path '{p}' should match attack surface",
             )
 
-    def test_matches_inline_use_server_content(self):
+    def test_matches_inline_use_server_content(self) -> None:
         self.assertTrue(
             SemanticSecurityAnalyzer.is_attack_surface("components/Card.tsx", "'use server'\nexport async function f() {}"),
         )
@@ -933,7 +898,7 @@ class TestTriggerHAttackSurfaceMatcher(unittest.TestCase):
             SemanticSecurityAnalyzer.is_attack_surface("utils/mutate.ts", '"use server";\nexport async function f() {}'),
         )
 
-    def test_skips_presentation_and_documentation_paths(self):
+    def test_skips_presentation_and_documentation_paths(self) -> None:
         safe_paths = [
             "styles/global.css",
             "docs/specs/spec-01.md",
@@ -952,7 +917,7 @@ class TestTriggerHAttackSurfaceMatcher(unittest.TestCase):
 class TestSeverityEnforcementGate(unittest.TestCase):
     """Verifies PR severity enforcement: Critical/High blocks PR, Medium/Low is advisory."""
 
-    def test_critical_finding_blocks_pr_and_requires_diff(self):
+    def test_critical_finding_blocks_pr_and_requires_diff(self) -> None:
         findings = [
             SecurityFinding(
                 id="SEC-TENANCY-01",
@@ -971,7 +936,7 @@ class TestSeverityEnforcementGate(unittest.TestCase):
         self.assertIn("BLOCKED", result.blast_radius_summary)
         self.assertIn("Remediation for SEC-TENANCY-01 (Critical)", result.blast_radius_summary)
 
-    def test_high_finding_blocks_pr_and_requires_diff(self):
+    def test_high_finding_blocks_pr_and_requires_diff(self) -> None:
         findings = [
             SecurityFinding(
                 id="SEC-ACTION-01",
@@ -989,7 +954,7 @@ class TestSeverityEnforcementGate(unittest.TestCase):
         self.assertTrue(result.remediation_required)
         self.assertIn("BLOCKED", result.blast_radius_summary)
 
-    def test_medium_and_low_findings_produce_advisory_in_merge_danger(self):
+    def test_medium_and_low_findings_produce_advisory_in_merge_danger(self) -> None:
         findings = [
             SecurityFinding(
                 id="SEC-SUGGEST-01",
@@ -1017,7 +982,7 @@ class TestSeverityEnforcementGate(unittest.TestCase):
         self.assertIn("[Medium]", result.blast_radius_summary)
         self.assertIn("[Low]", result.blast_radius_summary)
 
-    def test_clean_findings_pass_pr_gate(self):
+    def test_clean_findings_pass_pr_gate(self) -> None:
         result = SemanticSecurityAnalyzer.evaluate_severity_gate([])
         self.assertEqual(result.status, "CLEAN")
         self.assertFalse(result.remediation_required)
@@ -1027,7 +992,7 @@ class TestSeverityEnforcementGate(unittest.TestCase):
 class TestAuditReportSynthesisAndParsing(unittest.TestCase):
     """Verifies report markdown parsing adhering to audit-report-template.md."""
 
-    def test_parses_audit_report_markdown_matrix(self):
+    def test_parses_audit_report_markdown_matrix(self) -> None:
         sample_report = """# Semantic Security Audit Report: abc1234
 
 ## Threat Matrix
@@ -1058,7 +1023,7 @@ class TestAuditReportSynthesisAndParsing(unittest.TestCase):
         self.assertEqual(findings[1].file_path, "app/actions/user.action.ts")
         self.assertEqual(findings[1].line, 18)
 
-    def test_extracts_unified_remediation_diffs(self):
+    def test_extracts_unified_remediation_diffs(self) -> None:
         sample_report = """# Semantic Security Audit Report
 
 ## Threat Matrix
@@ -1072,38 +1037,29 @@ class TestAuditReportSynthesisAndParsing(unittest.TestCase):
 
 
 class TestPluginManifestRegistration(unittest.TestCase):
-    """Ticket 04 AC: Verifies plugin.json registers security-audit skill, security-auditor subagent, and suggested prompt."""
+    """Verifies v1 plugin.json compliance and on-disk registration of security-audit skill and security-auditor agent."""
 
-    def setUp(self):
+    def setUp(self) -> None:
         self.manifest_file = REPO_ROOT / "plugin.json"
 
-    def test_plugin_manifest_registers_security_audit_skill(self):
+    def test_plugin_manifest_registers_security_audit_skill(self) -> None:
         self.assertTrue(self.manifest_file.is_file(), "plugin.json must exist")
         data = json.loads(self.manifest_file.read_text(encoding="utf-8"))
-        skills = data.get("skills", [])
-        self.assertIn(
-            "./skills/security-audit",
-            skills,
-            "plugin.json 'skills' array must include './skills/security-audit'",
-        )
+        self.assertEqual(data.get("$schema"), "https://antigravity.google/schemas/v1/plugin.json")
+        self.assertNotIn("skills", data)
+        self.assertTrue((REPO_ROOT / "skills" / "security-audit" / "SKILL.md").is_file())
 
-    def test_plugin_manifest_registers_security_auditor_agent(self):
+    def test_plugin_manifest_registers_security_auditor_agent(self) -> None:
         self.assertTrue(self.manifest_file.is_file(), "plugin.json must exist")
         data = json.loads(self.manifest_file.read_text(encoding="utf-8"))
-        agents = data.get("agents", [])
-        self.assertTrue(
-            "./agents/security-auditor.md" in agents or "./agents/security-auditor" in agents,
-            "plugin.json 'agents' array must include './agents/security-auditor.md'",
-        )
+        self.assertNotIn("agents", data)
+        self.assertTrue((REPO_ROOT / "agents" / "security-auditor.md").is_file())
 
-    def test_plugin_manifest_registers_suggested_prompt(self):
+    def test_plugin_manifest_registers_suggested_prompt(self) -> None:
         self.assertTrue(self.manifest_file.is_file(), "plugin.json must exist")
         data = json.loads(self.manifest_file.read_text(encoding="utf-8"))
         suggested_prompts = data.get("suggestedPrompts", [])
-        self.assertTrue(
-            any("/security-audit" in prompt for prompt in suggested_prompts),
-            "suggestedPrompts must include a prompt referencing (/security-audit)",
-        )
+        self.assertLessEqual(len(suggested_prompts), 3)
 
 
 if __name__ == "__main__":

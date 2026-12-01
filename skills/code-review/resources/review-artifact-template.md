@@ -1,7 +1,6 @@
 # Code Review On-Disk Report Template
 
-Authoritative on-disk report template for synthesizing two-axis code review findings directly to disk.
-In accordance with ADR 0035, Antigravity Brain UI Artifact cards (`<appDataDir>/brain/<conversation-id>/code-review.md`) and `ArtifactMetadata` are permanently deprecated. Detailed review reports are written directly and exclusively to `.scratch/<feature-slug>/code-review.md` on the workspace filesystem using `write_file` without `ArtifactMetadata` (or fallback `.scratch/reports/code-review-<timestamp>.md` if `.scratch/<feature-slug>/` cannot be resolved).
+Write two-axis code review reports directly to `.scratch/<feature-slug>/code-review.md` via `write_file` without `ArtifactMetadata` (fallback: `.scratch/reports/code-review-<timestamp>.md`). Brain UI Artifact cards and `ArtifactMetadata` are deprecated.
 
 ---
 
@@ -17,7 +16,7 @@ In accordance with ADR 0035, Antigravity Brain UI Artifact cards (`<appDataDir>/
 ## 1. Standards Review Axis
 
 > [!NOTE]
-> Evaluates adherence to documented project rules (`rules/AGENTS.md`, `CODING_STANDARDS.md`) and the 13 Fowler Code Smells.
+> Evaluates adherence to documented project rules (`rules/AGENTS.md` and workspace language rules) and the 13 Fowler Code Smells.
 
 ### Documented Standards Findings
 - **Status**: {Compliant | Violations Detected}

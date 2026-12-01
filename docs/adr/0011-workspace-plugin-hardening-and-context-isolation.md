@@ -1,5 +1,8 @@
 # ADR 0011: Workspace Plugin Hardening, Context Isolation, and Activation Lifecycle
 
+## Status
+Superseded by [ADR 0012](./0012-clean-standalone-plugin-distribution.md) and [ADR 0058](./0058-strict-workspace-scoped-github-distribution-and-isolated-self-hosting.md)
+
 ## Context
 Following the implementation of ADR 0010 (Workspace-Scoped Plugin Distribution) and its empirical verification in PR #10, an architectural review and grilling session (`/grill-with-docs`) stress-tested the operational boundaries of `agy-matt` across real-world downstream consumer workspaces (`agy-memory`, `agy-switcher`, `agy-telemote`).
 

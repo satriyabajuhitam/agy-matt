@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# scripts/setup-worktree-env.sh
+# .agents/plugins/agy-matt/scripts/setup-worktree-env.sh
 # Automated Worktree Environment Provisioner Utility
 #
 # Sets up ephemeral Git worktrees for subagents:
 # 1. Copies .env.test (or fallback .env.example / .env) into worktree as .env
-# 2. Symlinks node_modules from parent repository into worktree root if present
+# 2. Symlinks node_modules / .venv from parent repository into worktree root if present
 # 3. Injects isolated database identifiers (TEST_DB_NAME, DATABASE_URL, PGLITE_DATA_DIR)
-#    to prevent multi-agent lock contention and redundant gigabyte npm downloads.
+#    to prevent multi-agent lock contention and redundant gigabyte package downloads.
 # ==============================================================================
 
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PLUGIN_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 WORKTREE_DIR=""
 PARENT_DIR=""
@@ -20,7 +23,7 @@ VERBOSE=false
 
 usage() {
   cat << 'EOF'
-Usage: scripts/setup-worktree-env.sh --worktree-dir <path> [OPTIONS]
+Usage: .agents/plugins/agy-matt/scripts/setup-worktree-env.sh --worktree-dir <path> [OPTIONS]
 
 Options:
   -w, --worktree-dir <path>   Path to the ephemeral Git worktree root (required)
@@ -260,6 +263,19 @@ if [[ -d "${PARENT_MODULES}" ]]; then
   fi
 else
   log_verbose "Parent repository has no node_modules directory at ${PARENT_MODULES}; skipping symlink"
+fi
+
+# Symlink Python .venv from parent repository if available
+PARENT_VENV="${PARENT_DIR}/.venv"
+WT_VENV="${WORKTREE_DIR}/.venv"
+
+if [[ -d "${PARENT_VENV}" ]]; then
+  if [[ -e "${WT_VENV}" || -L "${WT_VENV}" ]]; then
+    log_verbose "Worktree .venv already exists at ${WT_VENV}; skipping symlink"
+  else
+    ln -s "${PARENT_VENV}" "${WT_VENV}"
+    log_info "✓ Symlinked .venv: ${PARENT_VENV} -> ${WT_VENV}"
+  fi
 fi
 
 exit 0

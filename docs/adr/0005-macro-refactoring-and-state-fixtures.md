@@ -1,5 +1,8 @@
 # ADR 0005: Macro-Refactoring Engine & Type-Safe State Fixtures
 
+## Status
+Accepted — Extended by [ADR 0045](./0045-polyglot-quality-standards-and-ast-fixture-automation.md)
+
 ## Context
 As the `agy-matt` plugin expanded into full-stack application development (Track 5), two critical execution bottlenecks emerged when scaling agentic workflows to large codebases:
 1. **The Caller Migration Token Trap**:

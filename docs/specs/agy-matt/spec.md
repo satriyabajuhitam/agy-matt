@@ -326,7 +326,7 @@ The Command Center session SHALL synthesize enriched, contextual starter briefs 
 - AND the Command Center MUST prompt the operator to fetch the base branch or checkout a valid feature branch before proceeding
 
 ### Requirement: Canonical 11-Asset Installer Parity and Mechanical Distribution Gate
-All four plugin distribution channels (`install.sh`, `scripts/install.sh` branch archive fallback, `scripts/enable-in-project.sh` standalone copy mode, and `scripts/package-bundle.sh`) SHALL uphold **Installer Asset Parity** by deploying the exact canonical 11-asset **Runtime Plugin Bundle** (`plugin.json`, `hooks.json`, `icon.png`, `README.md`, `skills`, `agents`, `rules`, `scripts`, `hooks`, `templates`, `schemas`), where the `scripts` runtime asset MUST bundle the executable `scripts/agy-matt` **Unified Plugin CLI** (`+x`) and the complete `scripts/agy_matt/` **Plugin-Private Runtime Namespace** package (including `scripts/agy_matt/updater.py`), recursively stripping all `__pycache__/` directories and `*.pyc` files across both `scripts/agy_matt/` and `scripts/internal/` as well as OS temporary files (`.DS_Store`, `Thumbs.db`, `*.swp`), excluding authoring-only directories and root state files (`evals/`, `tests/`, `docs/`, `.git/`, `.scratch/`, `.agents/`, `PROJECT_STATE.md`, `ARCHITECTURE.md`, `CODING_STANDARDS.md`, `GLOSSARY.md`), aborting with a non-zero exit code if any required source runtime asset is missing or unreadable (including broken/cyclic symlinks), and enforcing executable (`+x`) permissions on `scripts/` and `hooks/`. Root `install.sh` SHALL default strictly to workspace-scoped physical copy mode (`--project . --copy`) while hard-rejecting `--global`, `-g`, `--symlink`, `-s`, and `--dev` with exit code `1`. `ManifestValidator.validate_installer_asset_parity()` in `scripts/internal/verify_integrity.py` (invoked via `./scripts/verify-plugin-integrity.sh`) SHALL verify 11-asset parity across all four `INSTALLER_CHANNELS`, verify physical presence and executability of `scripts/agy-matt`, verify presence of `scripts/agy_matt/__init__.py` and `scripts/agy_matt/updater.py` alongside `update` subcommand registration in `scripts/agy_matt/cli.py`, and mechanically reject regressions re-introducing default `SCOPE="global"` in `install.sh` or `uninstall.sh`, `link_global_cli` or `.local/bin/agy-matt` symlink creation in `install.sh` or `scripts/install.sh`, or self-hosting `ln -sfn ../..` in `scripts/enable-in-project.sh`.
+All four plugin distribution channels (`install.sh`, `scripts/install.sh` branch archive fallback, `scripts/enable-in-project.sh` standalone copy mode, and `scripts/package-bundle.sh`) SHALL uphold **Installer Asset Parity** by deploying the exact canonical **9-asset** **Runtime Plugin Bundle** (`plugin.json`, `hooks.json`, `icon.png`, `README.md`, `skills`, `agents`, `rules`, `scripts`, `templates` — retiring `hooks` and `schemas` per `AUD-008`, `AUD-011`, `AUD-021`), removing all hardcoded `"25 Skills"` / `"7 rules"` counters across `install.sh`, `scripts/package-bundle.sh`, and `scripts/agy_matt/cli.py`, deduplicating shared installer helper logic between `scripts/enable-in-project.sh` and `scripts/install.sh`, upgrading `scripts/enable-in-project.sh --verify` to execute `agy plugin validate --json` when `agy` is available on `PATH`, and verifying `9`-asset parity across all channels in `scripts/internal/verify_integrity.py` (`AUD-009`, `AUD-011`, `AUD-021`).
 
 #### Scenario: [PARITY-01] Complete 11-asset standalone bundle deployment with bytecode sanitization and executable hook permissions
 - GIVEN a source plugin workspace containing all 11 canonical runtime assets (`plugin.json`, `hooks.json`, `icon.png`, `README.md`, `skills`, `agents`, `rules`, `scripts`, `hooks`, `templates`, `schemas`) alongside authoring artifacts (`tests/`, `evals/`, `docs/`, `.scratch/`, `.agents/`, `PROJECT_STATE.md`, `ARCHITECTURE.md`) and `__pycache__/*.pyc` or `.DS_Store` files inside `scripts/internal/`
@@ -385,8 +385,23 @@ All four plugin distribution channels (`install.sh`, `scripts/install.sh` branch
 - WHEN `ManifestValidator.validate_installer_asset_parity()` executes
 - THEN validation MUST fail with exit code `1` and emit `ValidationError` diagnostics with code `INSTALLER_PARITY_VIOLATION` pinpointing the exact offending file and regressed pattern or missing updater seam
 
+#### Scenario: [PARITY-05] Canonical 9-asset bundle parity, dynamic metadata counts, deduplicated helpers, and agy plugin validate in --verify
+- GIVEN the four distribution scripts (`install.sh`, `scripts/install.sh`, `scripts/enable-in-project.sh`, `scripts/package-bundle.sh`) and `scripts/agy_matt/updater.py#CANONICAL_RUNTIME_ASSETS`
+- WHEN deploying to `<consumer>/.agents/plugins/agy-matt`, running `./scripts/enable-in-project.sh <consumer> --verify`, and running `./scripts/verify-plugin-integrity.sh`
+- THEN every channel MUST deploy strictly the `9` canonical runtime assets (`plugin.json`, `hooks.json`, `icon.png`, `README.md`, `skills`, `agents`, `rules`, `scripts`, `templates`) with zero `hooks/` or `schemas/` directories, zero hardcoded `"25 Skills"` or `"7 rules"` banners, deduplicated helper invocation in `enable-in-project.sh`, and `agy plugin validate` verification in `--verify`
+
+#### Scenario: [ERR-PARITY-05] Parity validator and --verify reject 11-asset hooks/schemas drift, hardcoded counts, or invalid plugin bundle
+- GIVEN an installer script or `CANONICAL_RUNTIME_ASSETS` that retains `hooks` or `schemas`, reintroduces hardcoded `"25 Skills"` / `"7 rules"`, or targets a consumer bundle failing `agy plugin validate --json` under `--verify`
+- WHEN `ManifestValidator.validate_installer_asset_parity()` or `scripts/enable-in-project.sh <consumer> --verify` executes
+- THEN validation MUST fail with exit code `1` pinpointing the drifted asset declaration, hardcoded count, or `agy plugin validate` diagnostic
+
+#### Scenario: [EDGE-PARITY-03] Idempotent 9-asset upgrade cleans up legacy hooks and schemas directories in existing consumer installations
+- GIVEN a consumer workspace previously installed with an `11`-asset `.agents/plugins/agy-matt/` bundle containing legacy `hooks/` and `schemas/` directories
+- WHEN `.agents/plugins/agy-matt/scripts/agy-matt update` or `scripts/install.sh <consumer>` executes
+- THEN the atomic swap MUST replace the installation with the clean `9`-asset bundle containing zero residual `hooks/` or `schemas/` directories
+
 ### Requirement: Dual-Compatibility Plugin Manifest and Zero-Dependency Icon Validation
-`plugin.json` MUST implement the **Dual-Compatibility Plugin Manifest** contract by declaring `"logo": "./icon.png"` (for native Google Antigravity Customizations UI rendering) alongside `"icon": "./icon.png"` and `"hooks": "./hooks.json"` (for cross-ecosystem manifest schema conformance). A greenfield zero-dependency Python 3 stdlib module `scripts/internal/generate_icon.py` (using `zlib` and `struct`, routed for vertical slice scaffolding via public function `generate_icon(output_path: Path | str) -> Path` and CLI entrypoint) MUST deterministically synthesize `/srv/agy-workspaces/booster/agy-matt/icon.png` as a `256x256` 8-bit RGBA PNG (`< 15360` bytes) featuring an approximately 10% transparent outer safe-zone margin. `PERMITTED_MANIFEST_KEYS` and `ManifestValidator.validate_manifest()` in `scripts/internal/verify_integrity.py` MUST whitelist `"logo"`, `"icon"`, and `"hooks"`, enforce non-empty string types and relative workspace path confinement without `..` traversal, verify physical file existence and `"logo"`/`"icon"` parity, validate that PNG payloads contain at least `26` header bytes starting with the 8-byte PNG signature (`\x89PNG\r\n\x1a\n`) followed by an `IHDR` chunk declaring `256x256` dimensions, bit depth `8`, and RGBA color type `6` with total file size `< 15360` bytes, and validate that `"hooks"` resolves to a valid JSON object hook configuration file.
+`plugin.json` SHALL conform strictly to the official Google Antigravity v1 schema (`https://antigravity.google/schemas/v1/plugin.json`) by declaring `"$schema": "https://antigravity.google/schemas/v1/plugin.json"` and `"logo": "./icon.png"` (plus standard metadata such as `author`/`repository`/`license` where permitted), removing all unknown/ignored top-level fields rejected or warned by `agy plugin validate` (`"icon"`, `"hooks"`, `"agents"`, and redundant `"skills"` array), and capping `"suggestedPrompts"` to at most `3` high-leverage items (`maxItems: 3`), while retiring `scripts/internal/generate_icon.py` (`AUD-003`, `AUD-028`). `ManifestValidator.validate_manifest()` in `scripts/internal/verify_integrity.py` MUST validate v1 schema conformance, relative workspace path confinement for `"logo"`, valid `256x256` RGBA PNG header integrity on `icon.png` (`< 15360` bytes), valid `hooks.json` syntax, and `len(suggestedPrompts) <= 3` without requiring retired `"icon"`, `"hooks"`, `"agents"`, or `"skills"` fields in `plugin.json`.
 
 #### Scenario: [MANIFEST-01] Dual-compatibility manifest validation for logo, icon, and hooks declarations
 - GIVEN `plugin.json` at the workspace root declaring `"logo": "./icon.png"`, `"icon": "./icon.png"`, and `"hooks": "./hooks.json"`, with valid `./icon.png` and `./hooks.json` files present on disk
@@ -416,8 +431,26 @@ All four plugin distribution channels (`install.sh`, `scripts/install.sh` branch
 - WHEN `python3 scripts/internal/generate_icon.py` is executed multiple times sequentially against the same output path
 - THEN every invocation MUST produce a byte-for-byte identical SHA-256 digest with zero timestamp or non-deterministic header jitter, leaving `git status --porcelain` completely clean on repeat runs
 
+#### Scenario: [MANIFEST-03] Strict official v1 plugin.json compliance passes agy plugin validate with 0 warnings
+- GIVEN `plugin.json` declaring `"$schema": "https://antigravity.google/schemas/v1/plugin.json"`, `"logo": "./icon.png"`, `<= 3` `"suggestedPrompts"`, and zero `"icon"`, `"hooks"`, `"agents"`, or `"skills"` keys, with `scripts/internal/generate_icon.py` deleted
+- WHEN `agy plugin validate --json` and `ManifestValidator.validate_manifest()` inspect `plugin.json` and `icon.png`
+- THEN `agy plugin validate` MUST emit `0` errors and `0` warnings for `plugin.json` and `validate_manifest()` MUST exit `0`
+
+#### Scenario: [ERR-MANIFEST-03] Validator rejects illegal plugin.json keys, missing $schema, > 3 suggestedPrompts, or malformed icon.png
+- GIVEN a `plugin.json` reintroducing `"icon"`, `"hooks"`, `"agents"`, or `"skills"`, omitting `"$schema"`, listing `4+` `"suggestedPrompts"`, or referencing a truncated/missing/escaping `"logo"` PNG
+- WHEN `agy plugin validate --json` or `ManifestValidator.validate_manifest()` executes
+- THEN validation MUST fail with non-zero exit code identifying the schema violation, unsupported key, `maxItems: 3` overrun, or PNG/path failure
+
+#### Scenario: [EDGE-MANIFEST-02] Pre-built static icon.png validated directly without generate_icon.py runtime module
+- GIVEN a clean repository where `scripts/internal/generate_icon.py` and `tests/test_generate_icon.py` have been retired
+- WHEN `ManifestValidator.validate_manifest()` and packaging channels inspect `icon.png`
+- THEN `icon.png` MUST remain intact on disk (`256x256` 8-bit RGBA PNG `< 15360` bytes) and pass manifest and `9`-asset parity validation without importing `generate_icon.py`
+
 ### Requirement: Polyglot Subagent Verification Invariant
-Core implementation, diagnostic, and review subagent prompts (`agents/spec-implementer.md` at lines 32, 65, 70, and 85; `agents/bug-diagnoser.md` at line 111; and `agents/code-reviewer.md` at lines 32 and 75) MUST enforce the **Polyglot Verification Invariant** across all six compiler/test instruction sites in place of hardcoded TypeScript-only `tsc --noEmit` and `npm` mandates: subagents MUST execute the active ticket's explicit `Verification:` command contract first, falling back to the repository's 4-tier verification cascade (`./scripts/verify-build.sh`, `./scripts/verify-plugin-integrity.sh`, `.agents/matt-gate.json` / `CONSTRAINTS.md`, or detected ecosystem toolchains such as `tsc --noEmit`, `python3 -m mypy`, `python3 -m unittest` / `pytest`, `cargo check`, `go vet`), while strictly prohibiting blind type-suppression directives across languages (`any`, `@ts-ignore`, `@ts-expect-error` without justification, `@ts-nocheck`, bare `# type: ignore` without specific bracketed error codes, and blind `#[allow(...)]` / `//nolint` suppressions) and preserving existing `[HYG-01]` targeted test runner flags (`-t` / `--bail 1`, `-k` / `-f`), `[IMPR-01]` / `[IMPR-02]` Active Improvement Worker markers, and `[TYPE-01]` static typechecking rigor. `ManifestValidator` in `scripts/internal/verify_integrity.py` MUST mechanically audit all three subagent definitions to prevent regressions back to hardcoded TypeScript-only compiler mandates.
+All skills and bundled subagents SHALL enforce true polyglot parity (`TypeScript`, `Python`, `Go`, `Rust`) and Antigravity platform hygiene (`AUD-017`, `AUD-023`):
+1. `skills/codemod/SKILL.md` (integrating `skills/codemod/resources/python-ast-transformer.py`), `skills/tdd/SKILL.md`, `skills/diagnosing-bugs/SKILL.md`, `skills/triage/SKILL.md`, and `agents/design-explorer.md` MUST treat Python, Go, Rust, and TypeScript symmetrically without TS-only blind spots.
+2. All `skills/**`, `agents/**`, and `templates/**` MUST purge personal identifiers (`"Bang Ben"`), local workstation paths (`/srv/agy-workspaces/...`), legacy `Model: "pro"` / `Model: "flash"` pins, obsolete `session.json` references (`-> state.json`), dead `agentapi_client.py` references, legacy `.sh` shim citations, and deprecated tool names (`view_file`, `replace_file_content`, `write_to_file`, `read_url_content` -> `read_file`, `edit_file`, `write_file`).
+3. `agents/spec-implementer.md` MUST align its description and workspace guidance with `Workspace: "inherit"` in `/implement` (and `Workspace: "share"` only under `/swarm`), while `agents/security-auditor.md` MUST remove the invalid `role:` YAML frontmatter key, replace broken relative `../docs/adr/` and `../GLOSSARY.md` links, and stay strictly `< 24,000` bytes (`<= 18 KB`).
 
 #### Scenario: [POLY-01] Ticket-first dynamic verification contract and cross-language type-suppression ban across all six subagent prompt sites
 - GIVEN the bundled subagent definitions `agents/spec-implementer.md`, `agents/bug-diagnoser.md`, and `agents/code-reviewer.md`
@@ -435,35 +468,23 @@ Core implementation, diagnostic, and review subagent prompts (`agents/spec-imple
 - WHEN a subagent or `scripts/adaptive-gate.sh` (`scripts/internal/adaptive_gate.py`) resolves the verification gate for an active ticket
 - THEN in the Python/Bash workspace, the cascade MUST resolve cleanly to the ticket's `Verification:` command or Tier 1 repository verification entrypoint (`./scripts/verify-plugin-integrity.sh` / `python3 -m unittest`) without failing on missing `npm` or `tsc` binaries, whereas in the TypeScript workspace `tsc --noEmit` MUST remain strictly enforced per `[TYPE-01]`
 
-### Requirement: Subagent Orchestration Modularization and Include Architecture
-The orchestration subsystem in `rules/` MUST modularize the monolithic `rules/subagent-orchestration.md` into thematic, single-responsibility trigger rule documents under `rules/orchestration/` (`trigger-a-spec-and-implementation.md`, `trigger-b-code-review.md`, `trigger-c-bug-diagnosis.md`, `trigger-d-f-research-and-spikes.md`, `trigger-e-design-swarm.md`, and `trigger-g-h-triage-and-security.md`), maintaining `rules/subagent-orchestration.md` as the canonical master entrypoint composing them via Antigravity native include directives (`@[trigger-label](orchestration/<trigger-file>.md)`). The composed rules architecture and all individual and expanded include trees MUST comply with the mechanical size ceiling of `<= 20,000` bytes (`MAX_EXPANDED_RULE_BYTES`), while `ManifestValidator.validate_rules()` and `ManifestValidator.validate_rule_size_limit()` in `scripts/internal/verify_integrity.py` enforce referential integrity and size bounds across all orchestration modules.
+#### Scenario: [POLY-02] Polyglot parity, clean tool aliases, and aligned spec-implementer and security-auditor schemas
+- GIVEN all `skills/**` and `agents/*.md` after synchronization
+- WHEN `agy plugin validate --json`, `FrontmatterValidator`, and `LinkIntegrityValidator` audit skills and agents
+- THEN `agents/security-auditor.md` MUST omit `role:`, measure `<= 18 KB`, and have `0` broken links; `agents/spec-implementer.md` MUST align cleanly with `/implement` (`inherit`) and `/swarm` (`share`); `codemod`, `tdd`, `diagnosing-bugs`, `triage`, and `design-explorer.md` MUST document polyglot workflows; and zero `"Bang Ben"`, `/srv/agy-workspaces/...`, `session.json`, `agentapi_client.py`, `Model: "pro"/"flash"`, or legacy tool names MUST remain in consumer plugin files
 
-#### Scenario: [ORCH-MOD-01] Modular decomposition into rules/orchestration/ and composition via native include directives
-- GIVEN the monolithic orchestration rule `rules/subagent-orchestration.md` containing Triggers A through H
-- WHEN the orchestration subsystem is refactored into modular subagent rules under `rules/orchestration/`
-- THEN `rules/subagent-orchestration.md` MUST retain canonical preamble contracts (Anti-Monolithic Invariant, 6-field Structured Subagent Brief contract, and context hygiene rules) and compose the modular triggers via native Antigravity include directives (`@[trigger-a](orchestration/trigger-a-spec-and-implementation.md)`, `@[trigger-b](orchestration/trigger-b-code-review.md)`, `@[trigger-c](orchestration/trigger-c-bug-diagnosis.md)`, `@[trigger-d-f](orchestration/trigger-d-f-research-and-spikes.md)`, `@[trigger-e](orchestration/trigger-e-design-swarm.md)`, `@[trigger-g-h](orchestration/trigger-g-h-triage-and-security.md)`)
-- AND each decomposed trigger module in `rules/orchestration/` MUST be a self-contained, valid Markdown rule preserving all behavioral constraints, sub-trigger invariants, and subagent mappings
+#### Scenario: [ERR-POLY-02] Validator rejects personal/host leaks, illegal agent frontmatter keys, or legacy tool/state drift
+- GIVEN a skill or agent markdown file under `skills/` or `agents/` containing `"Bang Ben"`, `/srv/agy-workspaces/`, `role:` in agent frontmatter, `Model: "pro"` / `"flash"`, `session.json`, or `view_file` / `replace_file_content` / `write_to_file` / `read_url_content`
+- WHEN `verify_integrity.py` or `agy plugin validate --json` validates the workspace
+- THEN validation MUST fail with non-zero exit code identifying the exact offending file and drifted field or pattern
 
-#### Scenario: [ERR-ORCH-MOD-01] Missing or malformed trigger include target error rejection
-- GIVEN `rules/subagent-orchestration.md` containing an include directive `@\[label\](target)` pointing to a non-existent file or malformed path (such as `orchestration/missing-trigger.md`)
-- WHEN `ManifestValidator.validate_rules()` or `ManifestValidator.validate_rule_size_limit()` in `scripts/internal/verify_integrity.py` (via `./scripts/verify-plugin-integrity.sh`) validates rules architecture
-- THEN the validator MUST detect the broken include target and emit an explicit `ValidationError` with code `RULE_INCLUDE_TARGET_NOT_FOUND`
-- AND the validation process MUST fail with a non-zero exit code (`1`) identifying the referencing file, label, and missing target path
-
-#### Scenario: [EDGE-ORCH-MOD-01] Composed rule size ceiling boundary compliance under 20,000 bytes
-- GIVEN the Master Composer `rules/AGENTS.md` and all included modular rules including `rules/subagent-orchestration.md` and its decomposed modules in `rules/orchestration/`
-- WHEN `ManifestValidator.validate_rule_size_limit()` recursively expands all `@\[label\](path)` directives across the rules tree
-- THEN each recursively expanded top-level rule document MUST measure strictly less than or equal to `20,000` UTF-8 bytes (`MAX_EXPANDED_RULE_BYTES`)
-- AND any expanded document exceeding `20,000` bytes MUST be rejected with a `RULE_SIZE_LIMIT_EXCEEDED` `ValidationError` detailing the exact byte count and overflow amount
-
-#### Scenario: [ERR-ORCH-MOD-02] Circular include recursion and unreadable rule permission failure rejection
-- GIVEN modular trigger rule documents in `rules/orchestration/` containing a circular include directive (such as `trigger-a-spec-and-implementation.md` referencing `../subagent-orchestration.md` or a cyclic dependency between trigger files) or an unreadable rule file due to filesystem permission failure
-- WHEN `ManifestValidator.validate_rule_size_limit()` recursively expands the include graph during integrity verification
-- THEN the validator MUST detect the circular reference or unreadable rule file and emit an explicit `ValidationError` with code `RULE_CIRCULAR_INCLUDE` or `FILE_READ_ERROR`
-- AND the validation process MUST fail with a non-zero exit code (`1`) identifying the offending file and circular cycle path, preventing unbounded recursion and silent truncation
+#### Scenario: [EDGE-POLY-02] Spec-implementer preserves Level-2 depth and Double-Verification isolation across both inherit and share workspaces
+- GIVEN `agents/spec-implementer.md` invoked by `/implement` (`Workspace: "inherit"`) or by `/swarm` (`Workspace: "share"`)
+- WHEN inspecting its operational invariants
+- THEN `spec-implementer.md` MUST preserve `[DEPTH-01]`, `[HYG-01]`, `[HYG-02]`, `[GATE-01]` (no ticket resolution), `[PRUNE-01]` (no intermediate `git commit`), and ticket-first polyglot verification in both workspace modes
 
 ### Requirement: Progressive Disclosure Ceiling for Primary Skills
-The primary engineering skill runbooks (`skills/implement/SKILL.md` and `skills/diagnosing-bugs/SKILL.md`) MUST enforce the **Progressive Disclosure Ceiling** by maintaining concise core operational guidance strictly below or equal to `250` lines, offloading high-volume error recovery cascades, fallback matrices, probe registries, and diagnostic catalogs into dedicated reference documents under `skills/<skill>/references/` (`skills/implement/references/error-handling-and-recovery.md` and `skills/diagnosing-bugs/references/probe-catalogue-and-falsification.md`), connected via verified relative markdown links while preserving core execution step sequences, milestone notifications, and double-verification gates.
+ALL skill runbooks (`skills/*/SKILL.md`) and ALL bundled subagent definitions (`agents/*.md`) SHALL strictly enforce Antigravity's **24,000-byte body load ceiling** (targeting `<= 14–18 KB` per body) via progressive disclosure into `skills/<skill>/references/` and anti-bloat pruning (`AUD-001`, `AUD-016`, `AUD-020`), specifically un-truncating all six actively truncated files (`skills/to-tickets/SKILL.md` `40.3 KB`, `skills/to-spec/SKILL.md` `36.2 KB`, `skills/implement/SKILL.md` `32.2 KB`, `skills/security-audit/SKILL.md` `27.8 KB`, `skills/improve-codebase-architecture/SKILL.md` `28.1 KB`, and `agents/security-auditor.md` `29.9 KB`) as well as slimming cliff-watchlist skills (`skills/code-review/SKILL.md`, `skills/ask-matt/SKILL.md`, `skills/research/SKILL.md`, `skills/pr/SKILL.md`) strictly to `<= 18 KB` while preserving all workflow steps, routing matrices, Double-Verification Gates, and Recommend-and-Stop boundaries.
 
 #### Scenario: [PROG-DISC-01] Soft ceiling <= 250 lines for primary skills with extraction to references
 - GIVEN the primary skill runbooks `skills/implement/SKILL.md` and `skills/diagnosing-bugs/SKILL.md` exceeding 400 lines
@@ -497,6 +518,21 @@ The primary engineering skill runbooks (`skills/implement/SKILL.md` and `skills/
 - WHEN an agent or developer navigates between the primary `SKILL.md` runbook and its extracted reference documents
 - THEN each extracted reference document MUST include a verified backlink navigating back to its canonical parent `SKILL.md` runbook
 - AND all heading anchors across both parent `SKILL.md` and reference documents MUST be collision-free, ensuring unambiguous intra-skill referencing and idempotent navigation without cyclical dead ends
+
+#### Scenario: [PROG-DISC-03] All SKILL.md and agents/*.md bodies stay strictly below 24,000 bytes with <= 18 KB progressive disclosure target
+- GIVEN all `25` `skills/*/SKILL.md` files and all `8` `agents/*.md` files after offloading heavy templates, bash gates, severity rubrics, and fallback matrices into `skills/*/references/`
+- WHEN `agy plugin validate --json` and `FrontmatterValidator` measure UTF-8 body byte sizes and `LinkIntegrityValidator` checks relative `references/` links
+- THEN zero `SKILL.md` or `agents/*.md` files MUST trigger a `24,000`-byte truncation warning in `agy plugin validate`, every refactored primary skill and agent MUST measure `<= 18 KB` (`<= 18,432` bytes), and all extracted `references/*.md` links MUST resolve cleanly
+
+#### Scenario: [ERR-PROG-DISC-03] Byte-ceiling gate rejects any SKILL.md or agent prompt exceeding 24,000 bytes or containing broken reference links
+- GIVEN a modified `skills/*/SKILL.md` or `agents/*.md` whose body exceeds `24,000` UTF-8 bytes OR links to a missing `references/*.md` file
+- WHEN `agy plugin validate --json` or `verify_integrity.py` validates the plugin
+- THEN validation MUST flag the exact file, byte overflow beyond `24,000` bytes, or broken relative reference link and exit non-zero (`1`)
+
+#### Scenario: [EDGE-PROG-DISC-03] Slimmed workflows preserve trailing gates, routing matrices, and security rubrics via verified references
+- GIVEN `skills/to-tickets/SKILL.md`, `skills/to-spec/SKILL.md`, `skills/implement/SKILL.md`, `skills/security-audit/SKILL.md`, `skills/improve-codebase-architecture/SKILL.md`, and `agents/security-auditor.md` slimmed below `18 KB`
+- WHEN inspecting each core `SKILL.md` / agent prompt alongside its `references/` files
+- THEN every core `SKILL.md` MUST retain all sequential steps, Double-Verification Gate, and Recommend-and-Stop termination rules inline, while detailed rubrics/matrices remain accessible in verified `references/*.md` links
 
 ### Requirement: Skill Self-Containment and Local Resource Harmonization
 All domain-specific template assets (`templates/codemod/` and `templates/scenario/`) MUST be relocated from the root `templates/` directory into their canonical skill resource directories (`skills/codemod/resources/` and `skills/scenario/resources/`) upholding **Skill Self-Containment**, all relative asset and documentation references across skill runbooks and tests MUST be updated to point to the canonical local resource locations, and `ManifestValidator.validate_templates()` in `scripts/internal/verify_integrity.py` MUST discover and validate template assets with syntactic, non-empty, and schema parity across both repository root `templates/` and local `skills/<skill>/resources/`.
@@ -772,11 +808,10 @@ The Adaptive Quality Gate (`scripts/internal/adaptive_gate.py`, via `resolve_tar
 - AND existing template placeholder exemptions (`*-template.md`, `templates/`, `resources/` with `./issues/`, `issues/`, `<slug>`, `<feature-slug>`) MUST remain 100% preserved
 
 ### Requirement: Workspace Boundary Guard and Shell Pre-Check in Lifecycle Hooks
-The `hooks.json` lifecycle hook configuration MUST wrap command invocations in POSIX shell pre-checks:
-- `matt-quality-gate`: `bash -c '[ -f "./scripts/adaptive-gate.sh" ] && exec ./scripts/adaptive-gate.sh || exit 0'`
-- `matt-research-cache`: `bash -c '[ -f "./hooks/research-cache.sh" ] && exec ./hooks/research-cache.sh || exit 0'`
-
-When executed in an environment where `PWD` is set to a foreign project workspace lacking these relative scripts, the shell wrapper MUST exit with code `0` immediately in under 5 milliseconds without emitting shell error messages or blocking Antigravity lifecycle events. When the target script exists on disk, the shell wrapper MUST `exec` the target script, preserving process replacement, stdin streaming, exit code semantics, and timeout contracts (`60` seconds for `matt-quality-gate` and `30` seconds for `matt-research-cache`).
+The Adaptive Quality Gate (`scripts/internal/adaptive_gate.py`) and `hooks.json` SHALL enforce live Antigravity `Stop` hook contract parity (`AUD-007`, `AUD-010`, `AUD-026`):
+1. `should_bypass(payload)` MUST execute checks on both `NO_TOOL_CALL` and live `"model_stop"` (`reason not in ("NO_TOOL_CALL", "model_stop")`) and MUST bypass (`return True`) whenever `payload.get("fullyIdle") is False` so active background tasks/subagents are never interrupted.
+2. `hooks.json` MUST set `matt-quality-gate` `Stop` `timeout` to `180` seconds (matching `DEFAULT_TIMEOUT = 180` in `adaptive_gate.py`) and MUST remove the obsolete `matt-research-cache` (`PreToolUse`) hook block (`AUD-008`).
+3. `adaptive_gate.py` MUST remove all legacy imports from `scripts/internal/{execution_state,resolve_ticket,verify_integrity}.py`, delegating ticket/state queries strictly to `scripts/agy_matt/` (so retiring `scripts/internal/` monoliths leaves `adaptive_gate.py` 100% functional).
 
 #### Scenario: [HOOK-PRECHECK-01] Missing local script in foreign workspace PWD exits 0 immediately without error
 - GIVEN an active session in a foreign project workspace where `./scripts/adaptive-gate.sh` and `./hooks/research-cache.sh` do not exist in the working directory (`PWD`)
@@ -813,6 +848,21 @@ When executed in an environment where `PWD` is set to a foreign project workspac
 - WHEN Antigravity invokes the `hooks.json` shell pre-check wrapper in `PWD`
 - THEN the test expression `[ -f "./scripts/adaptive-gate.sh" ]` MUST evaluate cleanly without shell quoting or word-splitting errors
 - AND the subshell MUST proceed to `exec` the script or exit `0` cleanly
+
+#### Scenario: [HOOK-BOUND-02] Adaptive Stop gate handles model_stop and fullyIdle=False, aligns 180s timeout, and decouples from legacy monoliths
+- GIVEN `hooks.json` declaring strictly `matt-quality-gate` with `timeout: 180` and `scripts/internal/adaptive_gate.py` importing zero symbols from `resolve_ticket.py`, `execution_state.py`, or `ManifestValidator`
+- WHEN `should_bypass()` evaluates `{"terminationReason": "model_stop", "fullyIdle": True}`, `{"terminationReason": "model_stop"}` (omitted `fullyIdle`), `{"terminationReason": "NO_TOOL_CALL", "fullyIdle": True}`, and `{"terminationReason": "model_stop", "fullyIdle": False}`
+- THEN `"model_stop"` and `"NO_TOOL_CALL"` with `fullyIdle: True` OR omitted `fullyIdle` MUST NOT bypass (`should_bypass() == False`), whereas `fullyIdle: False` (`payload.get("fullyIdle") is False`) MUST bypass (`should_bypass() == True`) cleanly
+
+#### Scenario: [ERR-HOOK-BOUND-02] Stop hook disarms cleanly on USER_CANCELED, ERROR, missing payload fields, or missing agy_matt state
+- GIVEN payloads with `"terminationReason": "USER_CANCELED"`, `"ERROR"`, `"unknown"`, missing `"terminationReason"`, `AGY_MATT_SKIP_GATE=1`, or unreadable `.scratch/` state when `adaptive_gate.py` checks unsignaled commits
+- WHEN `should_bypass()` or `run_adaptive_gate()` executes
+- THEN `should_bypass()` MUST return `True` without invoking test runners, and `run_adaptive_gate()` MUST fail safe with `{}` on `stdout` and exit code `0` without raising `ImportError` or unhandled tracebacks
+
+#### Scenario: [EDGE-HOOK-BOUND-02] hooks.json contains zero PreToolUse research-cache entries and retains clean 0-overhead non-project exit
+- GIVEN `hooks.json` after Clean-Cut removal of `matt-research-cache` and deletion of `hooks/research-cache.sh`
+- WHEN `agy plugin validate --json` and `tests/test_adaptive_gate.py` validate `hooks.json` and non-project `Stop` invocations
+- THEN `hooks.json` MUST validate cleanly with zero `matt-research-cache` entries and `bash -c '[ -f "./scripts/adaptive-gate.sh" ] ...'` MUST exit `0` cleanly in foreign projects
 
 ### Requirement: Workspace Qualification Heuristic in Adaptive Quality Gate
 The Adaptive Quality Gate engine (`scripts/internal/adaptive_gate.py`, via `resolve_target_repo()`, `is_qualified_workspace()`, `run_adaptive_gate()`, and `check_unsignaled_ticket_commits()`) MUST validate any candidate target workspace against the **3 Canonical Workspace Markers**:
@@ -857,45 +907,6 @@ When `resolve_target_repo(repo_dir=None, payload=...)` processes an Antigravity 
 - WHEN `resolve_target_repo()` and `is_qualified_workspace()` evaluate the candidate path
 - THEN the path MUST be normalized and canonicalized via `.resolve()`
 - AND marker detection MUST inspect the canonical target directory to qualify or disarm the workspace deterministically
-
-### Requirement: Non-Polluting Cache Isolation in Research Cache Hook
-The web research cache hook (`hooks/research-cache.sh`) MUST enforce non-polluting cache isolation. Before executing `mkdir -p "${CACHE_DIR}"`, reading cache files, or writing HTTP response payloads to disk, the hook MUST verify that the target repository (`BASE_DIR="${REPO_ROOT:-$(pwd)}"`) is a qualified `agy-matt` workspace (satisfying at least one of the 3 canonical markers or containing an existing `.scratch/` directory). If the active workspace is an unqualified foreign project, the hook MUST immediately exit with code `0` without creating `.scratch/cache` or any filesystem artifacts. When the workspace is qualified, the hook MUST manage the cache directory normally, handling SHA-256 URL hashing, HTTP 304 conditional revalidation with ETag headers (returning exit code 2 on hit), and fresh HTTP 200 payload storage (exiting with code 0).
-
-#### Scenario: [CACHE-ISOL-01] Qualified agy-matt workspace creates cache directory and handles HTTP 304 revalidation
-- GIVEN a qualified `agy-matt` workspace (source repo, `.agents/plugins/agy-matt/`, `CONSTRAINTS.md`, or existing `.scratch/`)
-- WHEN `hooks/research-cache.sh` is invoked with a valid HTTP/HTTPS URL
-- THEN the hook MUST ensure `${BASE_DIR}/.scratch/cache` exists, compute the SHA-256 URL hash, and perform HTTP conditional revalidation
-- AND on HTTP 304 Not Modified, it MUST output cached content and exit with code `2`
-
-#### Scenario: [CACHE-NOPOLL-01] Unqualified foreign workspace exits 0 immediately without creating .scratch/cache
-- GIVEN an unqualified foreign repository where none of the canonical `agy-matt` markers or `.scratch/` directories exist
-- WHEN `hooks/research-cache.sh` is invoked with a tool-call payload for `read_url_content`
-- THEN the hook MUST evaluate workspace qualification and exit with code `0` immediately
-- AND no `.scratch/` or `.scratch/cache/` directory MUST be created on disk
-
-#### Scenario: [ERR-CACHE-IO-01] Read-only filesystem or permission-denied cache directory fails safe with exit 0
-- GIVEN a qualified workspace situated on a read-only filesystem or possessing a `.scratch/` directory with revoked write permissions (`chmod 555`)
-- WHEN `hooks/research-cache.sh` attempts cache directory creation or file writing
-- THEN any `mkdir` or write failures MUST fail safe without terminating with a fatal script error
-- AND the hook MUST exit with code `0`, allowing the web fetch tool to proceed without cache acceleration
-
-#### Scenario: [EDGE-CACHE-MALFORMED-INPUT-01] Malformed stdin JSON, non-HTTP URLs, or missing toolCall arguments exit 0 without cache creation
-- GIVEN an active session in a qualified or unqualified workspace where `hooks/research-cache.sh` receives empty input, non-JSON text, truncated JSON, toolCall missing `Url` arguments, or a non-HTTP protocol URI (such as `file:///etc/hosts` or `data:...`)
-- WHEN `hooks/research-cache.sh` processes the input
-- THEN the script MUST parse the input safely without throwing shell or Python exceptions
-- AND the hook MUST exit with code `0` immediately without creating cache directories or writing cache files
-
-#### Scenario: [EDGE-CACHE-EXISTING-SCRATCH-01] Pre-existing .scratch directory in consumer project qualifies workspace for caching
-- GIVEN a project workspace that does not contain `plugin.json` or `.agents/plugins/agy-matt/`, but contains an existing `.scratch/` directory from active agent execution
-- WHEN `hooks/research-cache.sh` is invoked with a valid HTTP URL
-- THEN the hook MUST recognize the existing `.scratch/` directory as an authorized cache root
-- AND it MUST create `${BASE_DIR}/.scratch/cache` and store the HTTP response payload without polluting outside `.scratch/`
-
-#### Scenario: [ERR-CACHE-CORRUPT-ENTRY-01] Corrupted existing cache JSON file falls back to fresh HTTP fetch without failing
-- GIVEN a qualified workspace where an existing cache entry (`.scratch/cache/<hash>.json`) contains truncated or corrupted JSON data
-- WHEN `hooks/research-cache.sh` executes conditional revalidation for the URL
-- THEN the hook MUST catch the JSON parsing failure gracefully without exiting with a fatal error
-- AND the hook MUST proceed to fetch fresh content or exit `0`, allowing the web fetch tool to complete
 
 ### Requirement: Plugin-Private Modular Runtime Namespace and Integrity Decoupling
 The Main Flow orchestration runtime MUST reside inside an isolated **Plugin-Private Runtime Namespace** (`scripts/agy_matt/` containing `__init__.py`, `state.py`, `dag.py`, `renderer.py`, `phase.py`, and `cli.py`) implemented exclusively with Python 3 standard library modules and strict package-relative / `__file__`-rooted plugin imports so that host consumer workspaces containing their own `scripts/internal/` directory can NEVER shadow plugin runtime code. Every greenfield module under `scripts/agy_matt/` MUST expose explicit, strictly typed public interfaces (dataclasses, typed exceptions, and public entry functions) testable strictly at public module boundaries without private helper mocking, passing `python3 -m mypy --strict --explicit-package-bases scripts/agy_matt/` with zero unchecked `Any` casts and zero bare `# type: ignore` directives (`[TYPE-01]`, `[POLY-RULE-02]`), and enforcing the **Path Confinement Invariant** (`.resolve().is_relative_to(...)`) on all user-supplied `--root`, `--tracker-dir`, `--feature-dir`, and feature slug inputs.
@@ -1043,7 +1054,10 @@ The local ticket template `skills/to-tickets/resources/ticket-template-local.md`
 - THEN validation MUST fail with exit code `1` emitting `UPSTREAM_TICKET_STANDARDS_VIOLATION` identifying the regressed template file
 
 ### Requirement: Unified Plugin CLI and Thin Backward-Compatible Shims
-The plugin SHALL provide a single executable, strictly workspace-scoped **Unified Plugin CLI** at `scripts/agy-matt` (invoked in consumer workspaces as `.agents/plugins/agy-matt/scripts/agy-matt <subcommand>`) backed by `scripts/agy_matt/cli.py` (and `scripts/agy_matt/phase.py`, `scripts/agy_matt/spawner.py`, `scripts/agy_matt/updater.py`) exposing 9 canonical subcommands: `spawn`, `claim`, `resolve`, `report`, `render`, `reconcile`, `spec`, `status`, and `update`. All subcommands MUST bootstrap Python imports strictly from the plugin's own `scripts/agy_matt/` namespace regardless of caller working directory, support explicit `--feature <slug>` fail-fast targeting where feature-scoped without silent alphabetical fallback, preserve sanitized worker stdout and conspicuous `🛑 STOP TURN` phase banners, and maintain the 3-stage `state.json` (`PHASE_KEYS = ("1".."7")`) evaluation boundaries rejecting `"retro"` / `"8"` on `report` and `--validate-phase-prerequisites`. Existing shell entrypoints (`scripts/resolve-ticket.sh`, `scripts/claim-ticket.sh`, `scripts/report-phase.sh`, `scripts/implement-spawn.sh`, and `scripts/verify-spec.sh`) SHALL remain thin backward-compatible delegating shims (`0755`, `#!/usr/bin/env bash`, `set -euo pipefail`) routing cleanly to `scripts/agy-matt` without pre-truncating commit SHAs in Bash. Global CLI symlink exposure (`~/.local/bin/agy-matt`) SHALL be permanently retired from `install.sh` and `scripts/install.sh`; all Main Flow skill runbooks (`skills/to-spec/SKILL.md`, `skills/to-tickets/SKILL.md`, `skills/implement/SKILL.md` + `skills/implement/references/*.md`, `skills/implement-spawn/SKILL.md`, `skills/code-review/SKILL.md`, `skills/security-audit/SKILL.md`, `skills/pr/SKILL.md`) and ticket templates MUST standardize on prefix-approvable workspace-scoped `.agents/plugins/agy-matt/scripts/agy-matt <subcommand>` invocations without shell fallback chains or `~/.local/bin/agy-matt` assumptions; coupled validators `ManifestValidator.validate_track_32_invariants()`, `validate_execution_state_invariants()` (`STRICT_PR_AIRGAP_VIOLATION`), `validate_track_12_invariants()` (accepting `agy-matt spec` / `agy-matt spec --reconcile`), and `validate_upstream_ticket_standards()` MUST enforce this canonical CLI usage and reject legacy shell fallback chain regressions.
+Under ADR 0059 **Clean-Cut Migration Posture**, `agy-matt` SHALL retire all thin backward-compatible shell wrapper shims and legacy `scripts/internal/` monoliths (`AUD-019`–`AUD-021`, `AUD-025`, `AUD-028`, `AUD-029`):
+1. Complete migration of `spawn` (from `implement_spawn.py` into `scripts/agy_matt/spawner.py` + `cli.py`) and `spec` (from `verify_spec.py` into `scripts/agy_matt/spec.py` + `cli.py`, including `spec --preflight`), plus `research --validate` into `scripts/agy_matt/cli.py`.
+2. Clean-Cut deletion of all `7` legacy `.sh` shims (`scripts/claim-ticket.sh`, `scripts/implement-spawn.sh`, `scripts/report-phase.sh`, `scripts/resolve-ticket.sh`, `scripts/verify-spec.sh`, `scripts/serve-report.sh`, `scripts/verify-research.sh`), all `4` legacy `scripts/internal/` monoliths (`resolve_ticket.py`, `implement_spawn.py`, `execution_state.py`, `report_phase.py`), all `3` dead modules (`search_provider.py`, `report_server.py`, `generate_icon.py`), `schemas/workflow-schema.json` (emptying `schemas/`), `6` obsolete/duplicate `templates/` files (`definition-of-done.md`, `templates/hooks/feedback-hooks.json`, `templates/plugins.json`, `templates/session-anchor.json`, `templates/specs/delta-spec-template.md`, `templates/specs/living-spec-template.md`), and `5` obsolete skill resources/scripts (`skills/to-spec/resources/spec-template.md`, `skills/to-tickets/resources/dag-visualizer-template.md`, `skills/implement/scripts/verify-build.sh`, `skills/improve-codebase-architecture/resources/architecture-report-template.html`, `skills/scenario/resources/factory-template.py`).
+3. `scripts/codemod.sh` and `scripts/setup-worktree-env.sh` SHALL be synchronized for consumer `.agents/plugins/agy-matt/` invocation paths and polyglot scope while keeping `scripts/adaptive-gate.sh` and `scripts/prune-worktrees.sh` clean.
 
 #### Scenario: [CLI-01] Unified scripts/agy-matt subcommand dispatch across all nine canonical subcommands
 - GIVEN an executable `scripts/agy-matt` in either the `agy-matt` source repository or `<consumer>/.agents/plugins/agy-matt/scripts/agy-matt`
@@ -1114,6 +1128,21 @@ The plugin SHALL provide a single executable, strictly workspace-scoped **Unifie
 - GIVEN invocations of `scripts/agy-matt update --repo "invalid repo!"`, `scripts/agy-matt update --branch "../escape"`, `scripts/agy-matt update --root /nonexistent/path/xyz`, or `scripts/agy-matt update --unknown-flag`
 - WHEN `scripts/agy_matt/cli.py` and `scripts/agy_matt/updater.py` validate arguments
 - THEN the CLI MUST fail fast with non-zero exit code (`2` for schema/CLI usage validation errors, `1` for missing target errors), print an actionable diagnostic to `stderr`, and perform zero network calls or filesystem mutations
+
+#### Scenario: [CLI-07] Self-contained scripts/agy_matt handles all canonical subcommands natively after retiring shims and monoliths
+- GIVEN a repository where all `7` `.sh` shims, `4` `scripts/internal/` monoliths, `3` dead modules, `schemas/`, `6` obsolete/duplicate `templates/`, and `5` obsolete skill resources/scripts have been deleted
+- WHEN `scripts/agy-matt` executes `claim`, `resolve`, `report`, `render`, `reconcile`, `spec` (including `--preflight`, `validate`, `diff-check`, `verify-seams`, `reconcile`, `check-coverage`), `status`, `spawn`, `research --validate`, and `update` alongside `python3 -m mypy --strict --explicit-package-bases scripts/agy_matt/`
+- THEN every subcommand MUST execute purely inside `scripts/agy_matt/` with zero imports from deleted `scripts/internal/` monoliths and pass `mypy --strict` with `0` errors
+
+#### Scenario: [ERR-CLI-05] Integrity check rejects dangling references to retired .sh shims, deleted internal monoliths, or dead assets
+- GIVEN any active `skills/**/*.md`, `agents/*.md`, `templates/*`, or `scripts/**/*.py` referencing retired `./scripts/{resolve-ticket,claim-ticket,report-phase,implement-spawn,verify-spec,serve-report,verify-research}.sh`, deleted `scripts/internal/{resolve_ticket,implement_spawn,execution_state,report_phase,search_provider,report_server,generate_icon}.py`, or deleted `schemas/workflow-schema.json`
+- WHEN `LinkIntegrityValidator` or `verify_integrity.py` audits the repository
+- THEN validation MUST fail with exit code `1` pinpointing the exact stale reference so zero dead entrypoints survive cleanup
+
+#### Scenario: [EDGE-CLI-04] Consumer scripts codemod.sh and setup-worktree-env.sh operate cleanly from .agents/plugins/agy-matt/
+- GIVEN a consumer project invoking `.agents/plugins/agy-matt/scripts/codemod.sh` (across TS or Python AST targets) or `.agents/plugins/agy-matt/scripts/setup-worktree-env.sh`
+- WHEN executed from a consumer root or worktree
+- THEN both scripts MUST resolve plugin resources cleanly relative to their installed bundle path without requiring root `scripts/` shims or authoring-repo paths
 
 ### Requirement: Consumer Workspace Script-Drift Detection in Installer and Verifier
 Both `scripts/install.sh` (during single-project and `--update-projects` consumer installations) and `scripts/enable-in-project.sh --verify` MUST inspect the target consumer workspace root for stale legacy plugin scripts residing outside `.agents/plugins/agy-matt/`—specifically `<project>/scripts/internal/resolve_ticket.py`, `<project>/scripts/internal/verify_integrity.py`, `<project>/scripts/internal/implement_spawn.py`, and `<project>/scripts/internal/report_phase.py`. This check MUST skip self-hosting authoring checkouts of `agy-matt` itself (identified by root `plugin.json` declaring `"name": "agy-matt"`). Whenever one or more stale legacy script copies exist outside `.agents/plugins/agy-matt/` in a consumer workspace, the installer or verifier MUST emit an explicit, actionable `[DRIFT-WARNING]` diagnostic listing every stale relative path and instructing the operator to remove the shadowed copies and invoke `.agents/plugins/agy-matt/scripts/agy-matt`, without automatically deleting files outside `.agents/plugins/agy-matt/`.
@@ -1561,7 +1590,11 @@ The plugin MUST provide a zero-dependency Python 3 stdlib **Atomic Plugin Self-U
 - AND `--verify` on the uninitialized empty submodule directory MUST fail with exit code `1` instructing `git submodule update --init --recursive .agents/plugins/agy-matt`
 
 ### Requirement: Authoring-Only Root Manifesto and Workspace-Scoped Documentation Hygiene
-Root `AGENTS.md` MUST implement the **Authoring-Only Root Manifesto** contract: its file size MUST be `<= 4096` bytes (target ~2–3 KB), removing the duplicated 25-skill, 8-subagent, and 7-rule catalogs already defined in `PROJECT_STATE.md`, `ARCHITECTURE.md`, `plugin.json`, and `rules/AGENTS.md`, while preserving strictly authoring-repository invariants: Decoupled Plugin Architecture, Language Policy (Indonesian conversational with Bang Ben; English codebase/docs/artifacts), Autonomous State Tracking (`PROJECT_STATE.md`), Session Startup Protocol (`PROJECT_STATE.md` and `ARCHITECTURE.md`), Pure Plugin Layout (no `package.json`/`npm`/`node_modules`; verification via `./scripts/verify-plugin-integrity.sh`), updated Operational Invariant #6 (GitHub-First Workspace-Scoped Release & Sync Protocol using `.agents/plugins/agy-matt/scripts/agy-matt update` and `./scripts/install.sh --update-projects <workspace-root>`, strictly without `--global`, `git -C ~/.gemini/config/plugins/agy-matt pull`, or `~/.local/bin/agy-matt`), and `docs/agents/*` pointers. Across `README.md`, `ARCHITECTURE.md`, `skills/**/*.md`, and `rules/**/*.md`, all installation and CLI usage documentation MUST be audited to remove obsolete `--global`, `~/.local/bin/agy-matt`, and `--dev`/`--symlink` installation instructions, standardize CLI invocations on workspace-scoped `.agents/plugins/agy-matt/scripts/agy-matt <subcommand>`, and document `.agents/plugins/agy-matt/scripts/agy-matt update` and `./uninstall.sh --purge-global`. Intentional defense-in-depth boundary guard references to `~/.gemini/config/plugins/agy-matt` inside `skills/retro/SKILL.md` and `skills/retro/resources/retro-artifact-template.md` MUST be strictly preserved.
+Root and knowledge-layer documentation MUST eliminate Turn-1 context bloat and synchronize all metadata to the post-audit architecture (`AUD-004`, `AUD-005`, `AUD-015`, `AUD-031`–`AUD-033`):
+1. `PROJECT_STATE.md` MUST be compacted to `<= 15 KB` (removing duplicate Track sections and stale counters, archiving historical Tracks 1–46 into `docs/archive/PROJECT_STATE_HISTORY.md`).
+2. `ARCHITECTURE.md` MUST be rewritten cleanly to `<= 10 KB` (eliminating `"Bang Ben"`, `research-cache.sh`, stale `7 rules` / `10 ADRs` / `25 skills` locks).
+3. `README.md`, `CODING_STANDARDS.md` (housing authoring-only `[ANCHOR-RULE-01]` and `-> None` test conventions while removing dead rule links and the incorrect hook rule), `GLOSSARY.md` (updating `session.json`, `research-cache.sh`, `workflow-schema.json` pointers), and `docs/agents/{domain,issue-tracker}.md` MUST synchronize with the `9`-asset bundle, `agy-matt` CLI, and 3-tier `.scratch/` policy.
+4. All `25` flagged ADRs (`0001`–`0011`, `0015`, `0016` missing `## Status`; `0021`, `0022`, `0024`, `0026`, `0027`, `0033`, `0036`, `0042`, `0043`, `0052` superseded/calibrated) MUST gain accurate `## Status` headers, both `docs/adr/0050-*` files MUST retain their filenames per `DEC-04` with explicit `0050-A` / `0050-B` cross-reference banners, obsolete specs (`docs/specs/implement-spec/spec.md`, `docs/specs/lean-rules-architecture/spec.md`) MUST be marked `Deprecated` (or retired per `AUD-033`), and `docs/specs/agy-matt/spec.md` MUST be reconciled via `agy-matt spec reconcile`.
 
 #### Scenario: [DOC-HYG-01] Root AGENTS.md conforms to Authoring-Only Root Manifesto size ceiling and required invariants
 - GIVEN the trimmed root `AGENTS.md` in the `agy-matt` repository
@@ -1585,3 +1618,119 @@ Root `AGENTS.md` MUST implement the **Authoring-Only Root Manifesto** contract: 
 - WHEN `./scripts/verify-plugin-integrity.sh` executes repeatedly across the repository
 - THEN the documentation hygiene validator MUST NOT emit false-positive errors on `skills/retro/` boundary guard clauses
 - AND `./scripts/verify-plugin-integrity.sh` MUST continue passing with exit code `0` while keeping `Consumer Plugin Boundary Guard` protections intact
+
+#### Scenario: [DOC-HYG-03] Lean Turn-1 documentation budget, synced guides, ADR status hygiene, and reconciled living spec
+- GIVEN compacted `PROJECT_STATE.md` (`<= 15 KB`) + `docs/archive/PROJECT_STATE_HISTORY.md`, rewritten `ARCHITECTURE.md` (`<= 10 KB`), synced `README.md` / `CODING_STANDARDS.md` / `GLOSSARY.md` / `docs/agents/*`, annotated ADRs (`25` updated + `0050-A`/`0050-B` banners), deprecated obsolete specs, and reconciled `docs/specs/agy-matt/spec.md`
+- WHEN auditing root startup byte budgets (`AGENTS.md` + `PROJECT_STATE.md` + `ARCHITECTURE.md`) and `LinkIntegrityValidator`
+- THEN Turn-1 root documentation (`PROJECT_STATE.md` + `ARCHITECTURE.md`) MUST total `<= 25 KB`, `LinkIntegrityValidator` MUST exit `0` with zero dead links, and all `0050-*` ADRs and obsolete specs MUST carry explicit status headers
+
+#### Scenario: [ERR-DOC-HYG-02] Hygiene gate rejects PROJECT_STATE or ARCHITECTURE byte bloat or broken archived/ADR cross-links
+- GIVEN a workspace where `PROJECT_STATE.md` exceeds `15 KB`, `ARCHITECTURE.md` exceeds `10 KB`, or `docs/archive/PROJECT_STATE_HISTORY.md` / `docs/adr/` contains broken relative links
+- WHEN `verify_integrity.py` and `LinkIntegrityValidator` validate root documentation
+- THEN validation MUST fail with exit code `1` reporting the byte budget violation or broken documentation link
+
+#### Scenario: [EDGE-DOC-HYG-02] Preserved 0050-* ADR filenames maintain backward link compatibility alongside 0050-A and 0050-B disambiguation
+- GIVEN `docs/adr/0050-decommission-implement-spec-and-swarm-main-flow-optimizations.md` (`0050-A`) and `docs/adr/0050-filesystem-background-watcher-and-reactive-auto-chaining.md` (`0050-B`) kept at their original paths per `DEC-04`
+- WHEN existing specs, ADRs, and tests resolve links to either `docs/adr/0050-*` file
+- THEN both filenames MUST remain intact on disk with explicit `0050-A` / `0050-B` cross-reference banners at the top of each document
+
+### Requirement: Native Antigravity Platform Validation and Structural Integrity Gate
+The repository verification entrypoint (`scripts/verify-plugin-integrity.sh`) and structural validator (`scripts/internal/verify_integrity.py`) MUST delegate Antigravity manifest, rule-frontmatter, hook-schema, and 24,000-byte payload validation directly to the native `agy plugin validate --json` CLI when available, strip `verify_integrity.py` strictly below `2,000` lines by removing obsolete/prose-coupled Buckets A–D (`ManifestValidator` rules/manifest conflicts, stranded `session.json`/ConnectRPC runtime assertions, brittle markdown prose regexes, and `workflow-schema.json`/`"25 skills"` locks), execute full unit test discovery via `python3 -m unittest discover -s tests -p "test_*.py"` under `--run-tests` (removing the `test_research_cache.sh` step), and retire the `16` obsolete monolith/prose test files while slimming the `27` mixed suites to public-seam structural and behavioral tests (`AUD-006`, `AUD-024`, `AUD-027`, `AUD-030`).
+
+#### Scenario: [PLAT-VAL-01] Native agy plugin validate and full unittest discover pass inside integrity gate
+- GIVEN a remediated `agy-matt` repository with v1-compliant `plugin.json`, valid `trigger: glob` rules, `<= 18 KB` skills/agents, and pruned obsolete test suites
+- WHEN `./scripts/verify-plugin-integrity.sh --run-tests` executes
+- THEN `scripts/verify-plugin-integrity.sh` MUST invoke `agy plugin validate --json` (reporting `0` errors and `0` warnings) when `agy` is on `PATH`, run `verify_integrity.py` (`< 2,000` lines), run `verify_routing.py` (`0` collisions), run `mypy --strict` across synced `MYPY_TARGETS`, and execute `python3 -m unittest discover -s tests -p "test_*.py"` covering 100% of remaining `tests/test_*.py` suites with exit code `0`
+
+#### Scenario: [STRUCT-GATE-01] Stripped structural validator enforces schemas, frontmatter, links, and byte ceilings without prose-regex buckets
+- GIVEN `scripts/internal/verify_integrity.py` after removal of Buckets A–D (`14,085 L -> < 2,000 L`) and deletion of the `16` obsolete `tests/` files (`34,543 L`)
+- WHEN `run_integrity_check()` executes against the repository root
+- THEN `verify_integrity.py` MUST validate exclusively structural contracts (`FrontmatterValidator`, `LinkIntegrityValidator`, 24,000-byte body limits, `CANONICAL_RUNTIME_ASSETS` installer parity, template syntax, and shell permissions) and MUST contain zero prose-regex checks against retired `rules/*` or legacy `session.json` / `"25 skills"` locks
+
+#### Scenario: [ERR-PLAT-VAL-01] Integrity gate fails fast on agy plugin validate diagnostics or prose-regex bucket regressions
+- GIVEN a workspace where `agy plugin validate --json` exits non-zero (e.g., invalid `plugin.json` field, missing rule `trigger:`, or `SKILL.md > 24,000` bytes) OR `verify-plugin-integrity.sh --run-tests` encounters a failing test discovered outside the former 2-file subset
+- WHEN `./scripts/verify-plugin-integrity.sh --run-tests` executes
+- THEN the integrity gate MUST exit with non-zero code (`1`), surface the exact `agy plugin validate` JSON error/warning or failing `unittest` test identifier on `stderr`, and NEVER emit a false-green pass banner
+
+#### Scenario: [EDGE-PLAT-VAL-01] Deterministic structural validation when agy CLI binary is absent in minimal CI containers
+- GIVEN an isolated CI or consumer test environment where `agy` is not installed on `PATH`
+- WHEN `./scripts/verify-plugin-integrity.sh` executes
+- THEN the script MUST emit an explicit informational notice that native `agy plugin validate` was skipped due to missing `agy` binary while still enforcing full `verify_integrity.py` structural checks (including the 24,000-byte body ceiling, `plugin.json` v1 schema keys, and rule frontmatter validation), `verify_routing.py`, `mypy --strict`, and `unittest discover` cleanly
+
+#### Scenario: [EDGE-PLAT-VAL-02] Synced MYPY_TARGETS and pruned unittest discovery prevent broken imports after monolith deletion
+- GIVEN all `16` obsolete `tests/` files and `7` retired `scripts/internal/` modules (`resolve_ticket.py`, `implement_spawn.py`, `execution_state.py`, `report_phase.py`, `search_provider.py`, `report_server.py`, `generate_icon.py`) are deleted and `test_research_cache.sh` is removed from `scripts/verify-plugin-integrity.sh`
+- WHEN `./scripts/verify-plugin-integrity.sh --run-tests` runs `mypy --strict` and `python3 -m unittest discover -s tests -p "test_*.py"`
+- THEN `MYPY_TARGETS` MUST NOT reference deleted `scripts/internal/search_provider.py`, and every remaining suite in `tests/` MUST load with zero `ImportError` / `ModuleNotFoundError` against retired monoliths and exit `0`
+
+### Requirement: Native Glob-Triggered Rules Architecture and Always-On Context Budget
+The `rules/` directory MUST adopt Antigravity's native 1-level rule loader and `trigger: glob` frontmatter architecture per `DEC-03` (`5` files total): universal engineering, phase-boundary, and behavioral invariants MUST be consolidated directly into `rules/AGENTS.md` within an always-on budget of `<= 7,000` UTF-8 bytes (target `~6 KB`, omitting workflow micro-ceremonies owned by `skills/` and moving authoring-only invariants such as `[ANCHOR-RULE-01]` to `CODING_STANDARDS.md`), while language-specific standards MUST be split into four independent root-level files (`rules/typescript-standards.md`, `rules/python-standards.md`, `rules/go-standards.md`, `rules/rust-standards.md`) carrying valid YAML `trigger: glob` and per-extension `globs:` frontmatter (`AUD-012`, `AUD-013`, `AUD-014`).
+
+#### Scenario: [GLOB-RULE-01] Consolidated 7 KB always-on rules/AGENTS.md and four per-language trigger: glob rules pass agy plugin validate
+- GIVEN `rules/AGENTS.md` (`<= 7,000` UTF-8 bytes) alongside `rules/typescript-standards.md` (`**/*.ts, **/*.tsx, **/*.mts, **/*.cts`), `rules/python-standards.md` (`**/*.py`), `rules/go-standards.md` (`**/*.go`), and `rules/rust-standards.md` (`**/*.rs`) with valid `trigger: glob` YAML frontmatter and zero `@[...]` includes or nested `rules/orchestration/` files
+- WHEN `agy plugin validate --json` and `FrontmatterValidator` audit `rules/`
+- THEN `agy plugin validate` MUST load all rule files cleanly with `0` rule errors and `0` warnings
+- AND `rules/AGENTS.md` MUST measure `<= 7,000` UTF-8 bytes with zero workflow micro-ceremony tag dumps (`[BIFUR-*]`, `[IMPR-*]`, `[DASH-*]`) or `[ANCHOR-RULE-01]` authoring rules
+
+#### Scenario: [ERR-GLOB-RULE-01] Validator rejects missing trigger frontmatter, nested rules subdirectories, or > 7,000 B rules/AGENTS.md bloat
+- GIVEN a modified `rules/` directory where (a) a language rule omits `trigger: glob` or `globs:`, (b) a file or subdirectory is placed under `rules/orchestration/`, OR (c) `rules/AGENTS.md` exceeds `7,000` UTF-8 bytes
+- WHEN `agy plugin validate --json` or `verify_integrity.py` validates `rules/`
+- THEN validation MUST fail with exit code `1` pinpointing the invalid frontmatter, disallowed nested rule path, or byte budget overflow
+
+#### Scenario: [EDGE-GLOB-RULE-01] Language glob isolation prevents cross-ecosystem token waste
+- GIVEN separate TypeScript-only, Python-only, Go-only, and Rust-only workspaces consuming `agy-matt`
+- WHEN inspecting `rules/*.md` `globs:` patterns
+- THEN each language rule file MUST scope strictly to its own ecosystem extensions (`*.ts/*.tsx/*.mts/*.cts`, `*.py`, `*.go`, `*.rs`), ensuring non-matching ecosystems pay zero context tokens for unrelated language standards
+
+### Requirement: Native-First Platform Primitives Adoption and CLI Consolidation
+The plugin MUST adopt current Google Antigravity native primitives and consolidate active CLI workflows under `scripts/agy_matt/` (`AUD-016`, `AUD-018`, `AUD-022`, `AUD-023`, `AUD-028`):
+1. **Primary `generative_ui` Renderer (`DEC-01`)**: `skills/prototype/SKILL.md` and `skills/improve-codebase-architecture/SKILL.md` MUST designate native `generative_ui` / interactive HTML Artifacts as the primary UI/report rendering path without local HTTP preview servers, retaining `templates/report-template.html` purely as a static HTML reference.
+2. **Explicit Invocation Guard (`disable-model-invocation: true`)**: Explicit-only workflow commands (`skills/setup-matt-pocock-skills/SKILL.md`, `skills/implement-spawn/SKILL.md`, `skills/retro/SKILL.md`, and evaluated Main Flow commands `to-spec`/`to-tickets`/`pr`) MUST declare `disable-model-invocation: true` in YAML frontmatter where explicit user slash invocation is intended, without breaking `verify_routing.py` (`>= 95%` accuracy, `0` collisions).
+3. **Unified `agy-matt spec --preflight` & `agy-matt research --validate`**: `scripts/agy_matt/spec.py` (greenfield migration of `verify_spec.py`) MUST extract `skills/to-spec/SKILL.md` Step 1's 150-line inline bash gate into a deterministic `agy-matt spec --preflight <feature-slug>` subcommand; `skills/to-spec/SKILL.md` MUST fix stale CLI flags (`agy-matt spec validate`, `diff-check`, `verify-seams`); and `scripts/agy_matt/cli.py` MUST expose `agy-matt research --validate` backed by slimmed `verify_research.py` (`< 300 L`).
+4. **Updated Platform Guidance**: `skills/ask-matt/SKILL.md`, `skills/implement-spawn/SKILL.md`, `skills/to-tickets/SKILL.md`, and [ADR 0055](../../adr/0055-antigravity-2x-multi-engine-orchestration-and-gemini-4-calibration.md) MUST update outdated `run_workflow` approval-denial claims per live `dynamic-workflows.md` (preserving the `parallel()` sibling-cancellation constraint), while `skills/writing-for-agents/SKILL.md` MUST document the `24,000`-byte ceiling, `trigger: glob` rules, `disable-model-invocation: true`, and `agy plugin validate`.
+
+#### Scenario: [NAT-PRIM-01] Native generative_ui primary rendering, disable-model-invocation frontmatter, and updated platform docs
+- GIVEN `skills/prototype/SKILL.md`, `skills/improve-codebase-architecture/SKILL.md`, `skills/setup-matt-pocock-skills/SKILL.md`, `skills/implement-spawn/SKILL.md`, `skills/retro/SKILL.md`, `skills/ask-matt/SKILL.md`, `skills/to-tickets/SKILL.md`, and `skills/writing-for-agents/SKILL.md`
+- WHEN audited by `agy plugin validate --json`, `verify_integrity.py`, and `verify_routing.py`
+- THEN `prototype` and `improve-codebase-architecture` MUST use native `generative_ui` / HTML Artifacts without `serve-report.sh` or `report_server.py`, explicit-only skills MUST carry valid `disable-model-invocation: true`, `run_workflow` notes MUST reflect current approval support alongside sibling cancellation, `writing-for-agents` MUST document the `24,000`-byte limit and `agy plugin validate`, and `verify_routing.py` MUST pass with `0` collisions
+
+#### Scenario: [NAT-CLI-01] Unified agy-matt spec --preflight and agy-matt research --validate execution
+- GIVEN a clean Git repository on `main` and a markdown research note conforming to `verify_research.py` schema
+- WHEN `.agents/plugins/agy-matt/scripts/agy-matt spec --preflight my-feature` and `.agents/plugins/agy-matt/scripts/agy-matt research --validate <note.md>` execute
+- THEN `spec --preflight` MUST validate the kebab-case slug, base branch alignment (`main`/`master`/`feat/<slug>`), working tree cleanliness with inception-doc whitelist (`GLOSSARY.md`, `GLOSSARY-MAP.md`, `CONTEXT.md`, `docs/adr/*`, `docs/agents/domain.md` targets), and Git lock absence, then create/checkout `feat/my-feature` before committing pending inception docs
+- AND `research --validate` MUST execute structural note validation (`< 300 L` engine) and exit `0`
+
+#### Scenario: [ERR-NAT-CLI-01] Preflight gate rejects invalid slugs, mixed dirty trees, nested branches, and git lock IO errors cleanly
+- GIVEN a repository where `agy-matt spec --preflight` is invoked with (a) an invalid slug (`Bad_Slug!`), (b) an unrelated branch (`feat/other`), (c) dirty non-inception code files (`src/app.py`) alone or mixed with `CONTEXT.md`, OR (d) an active `.git/index.lock`
+- WHEN `agy-matt spec --preflight` executes
+- THEN execution MUST exit non-zero (`1` or `2`) emitting `[ERR-BRANCH-SLUG]`, `[ERR-BRANCH-NESTED]`, `[ERR-BRANCH-DIRTY]`, or `[ERR-BRANCH-LOCK]` to `stderr` before switching branches or creating commits on `main`
+
+#### Scenario: [EDGE-NAT-PRIM-01] Static HTML report template preserved for artifact reference without background HTTP daemon
+- GIVEN `templates/report-template.html` retained after deprecating `serve-report.sh`, `report_server.py`, and `architecture-report-template.html`
+- WHEN `skills/improve-codebase-architecture/SKILL.md` generates an architecture report
+- THEN the skill MUST render inline via native `generative_ui` / HTML Artifact (referencing `templates/report-template.html` solely as optional static HTML structure) with zero background HTTP server processes or port bindings
+
+#### Scenario: [EDGE-NAT-CLI-01] Idempotent agy-matt spec --preflight re-entry on existing feat/<slug> branch
+- GIVEN a repository already checked out on `feat/my-feature` (or where `feat/my-feature` exists locally) with clean working tree or only whitelisted inception docs modified
+- WHEN `.agents/plugins/agy-matt/scripts/agy-matt spec --preflight my-feature` executes repeatedly
+- THEN `spec --preflight` MUST cleanly switch to or stay on `feat/my-feature` without failing on duplicate branch creation and emit deterministic JSON/status output with exit code `0`
+
+### Requirement: Ephemeral Workspace Three-Tier Retention Policy
+The repository governance documentation (`docs/agents/issue-tracker.md` and `README.md` / `.gitignore` guidance) MUST codify a **Three-Tier `.scratch/` Retention Policy** per `DEC-05` (`AUD-034`):
+- **Tier 1 (Active Feature Tracks & Audits)**: `.scratch/<feature-slug>/` (`spec.md`, `issues/*.md`, `state.json`, `task-graph.md`, audit reports) retained until PR merge/archival.
+- **Tier 2 (Completed Track Residuals)**: Archived or pruned cleanly upon Phase 7 `/pr` merge completion.
+- **Tier 3 (Throwaway Labs & Caches)**: Ad-hoc benchmark labs, cloned reference repos, and local fetch caches (`.scratch/boost-lab`, `.scratch/cache`, `.scratch/agent-skills-repo`) MUST NOT accumulate across sessions and MUST be reclaimed (`~43.6 MB` freed) without affecting active `.scratch/repo-audit/` or `.scratch/repo-audit-remediation/`.
+
+#### Scenario: [SCRATCH-RET-01] Throwaway lab and cache reclamation preserves active audit and spec directories
+- GIVEN a local `.scratch/` workspace containing throwaway directories (`boost-lab`, `cache`, `agent-skills-repo`, `~43.6 MB`) alongside active directories (`.scratch/repo-audit/`, `.scratch/repo-audit-remediation/`)
+- WHEN Tier 3 `.scratch/` retention cleanup executes and retention rules are codified in `docs/agents/issue-tracker.md`
+- THEN `.scratch/boost-lab`, `.scratch/cache`, and `.scratch/agent-skills-repo` MUST be removed (`~43.6 MB` reclaimed), `.scratch/repo-audit/` and `.scratch/repo-audit-remediation/` MUST remain 100% intact, and `docs/agents/issue-tracker.md` MUST document the 3-tier retention policy
+
+#### Scenario: [ERR-SCRATCH-01] Retention policy prohibits deleting Tier 1 active tracks or paths escaping .scratch
+- GIVEN an operator or cleanup script evaluating `.scratch/` retention rules against an active Tier 1 feature directory (`.scratch/repo-audit-remediation/`) or an out-of-bounds path (`../docs`)
+- WHEN Tier 3 retention pruning executes
+- THEN active Tier 1 directories containing unresolved specs/tickets and any path outside `.scratch/` MUST be strictly preserved and never deleted
+
+#### Scenario: [EDGE-SCRATCH-01] Idempotent cleanup when Tier 3 throwaway directories are already absent
+- GIVEN a workspace where `.scratch/boost-lab`, `.scratch/cache`, and `.scratch/agent-skills-repo` have already been removed
+- WHEN Tier 3 retention cleanup is re-verified
+- THEN cleanup verification MUST pass idempotently with zero errors and active `.scratch/repo-audit/` and `.scratch/repo-audit-remediation/` directories untouched

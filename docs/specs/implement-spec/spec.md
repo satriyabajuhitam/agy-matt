@@ -1,7 +1,9 @@
 # Spec: Guarded Autonomous Swarm Pipeline & Anti-Tautology Invariants
 
 Domain: implement-spec
-Status: ready-for-agent
+Status: Deprecated
+
+> **Deprecated (`AUD-033`)**: `/implement-spec` was formally decommissioned by [ADR 0050-A](../../adr/0050-decommission-implement-spec-and-swarm-main-flow-optimizations.md). Multi-ticket orchestration now uses native `/swarm` or `/implement-spawn` alongside single-ticket `/implement`. Retained solely as historical reference.
 
 ## Context & Motivation
 Following [ADR 0030](../../adr/0030-return-to-manual-operator-controlled-main-flow.md), cross-conversation ConnectRPC signaling was formally deprecated, returning the `agy-matt` workflow to a manual, operator-controlled main flow. While this manual flow eliminated socket timeouts and preserved context windows, empirical usage across multi-ticket specifications introduced acute operator fatigue: human developers were forced to act as human couriers, repeatedly copying and pasting `/implement <NN>` commands, waiting for ticket completion, and manually invoking review and publish phases.

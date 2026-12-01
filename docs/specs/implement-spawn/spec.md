@@ -4,9 +4,9 @@ Domain: implement-spawn
 Status: ready-for-agent
 
 ## Context & Motivation
-In [ADR 0030](file:///srv/agy-workspaces/booster/agy-matt/docs/adr/0030-return-to-manual-operator-controlled-main-flow.md), the system decommissioned fragile cross-conversation IPC signaling (ConnectRPC sockets, background daemons, and automatic wake-up loops) in favor of the **Manual Operator-Controlled Main Flow**. This change restored complete developer agency, eliminated socket dropouts and non-deterministic port collisions, and anchored execution to the **Filesystem-as-Truth Lifecycle**.
+In [ADR 0030](../../../docs/adr/0030-return-to-manual-operator-controlled-main-flow.md), the system decommissioned fragile cross-conversation IPC signaling (ConnectRPC sockets, background daemons, and automatic wake-up loops) in favor of the **Manual Operator-Controlled Main Flow**. This change restored complete developer agency, eliminated socket dropouts and non-deterministic port collisions, and anchored execution to the **Filesystem-as-Truth Lifecycle**.
 
-Subsequently, in [ADR 0037](file:///srv/agy-workspaces/booster/agy-matt/docs/adr/0037-operator-command-center-and-contextual-fresh-session-prompts.md), [ADR 0044](file:///srv/agy-workspaces/booster/agy-matt/docs/adr/0044-command-center-prompt-exclusivity-and-worker-termination-protocol.md), and [ADR 0047](file:///srv/agy-workspaces/booster/agy-matt/docs/adr/0047-ultra-lean-command-center-handoff-and-sediment-elimination.md), the system established **Command Center Prompt Exclusivity** and the **Ultra-Lean Handoff Architecture**. The Operator Command Center (CC) session acts as the sole authoritative hub for calculating DAG frontiers and emitting copy-pasteable 1-line execution commands (`/implement .scratch/<feature-slug>/issues/<NN>-<slug>.md`), while workers run in fresh, isolated sessions and terminate under **Recommend-and-Stop** without cross-conversation IPC.
+Subsequently, in [ADR 0037](../../../docs/adr/0037-operator-command-center-and-contextual-fresh-session-prompts.md), [ADR 0044](../../../docs/adr/0044-command-center-prompt-exclusivity-and-worker-termination-protocol.md), and [ADR 0047](../../../docs/adr/0047-ultra-lean-command-center-handoff-and-sediment-elimination.md), the system established **Command Center Prompt Exclusivity** and the **Ultra-Lean Handoff Architecture**. The Operator Command Center (CC) session acts as the sole authoritative hub for calculating DAG frontiers and emitting copy-pasteable 1-line execution commands (`/implement .scratch/<feature-slug>/issues/<NN>-<slug>.md`), while workers run in fresh, isolated sessions and terminate under **Recommend-and-Stop** without cross-conversation IPC.
 
 However, during active implementation across large ticket DAGs (e.g., 5 to 20 tickets), mechanical friction remains in the operator's loop:
 1. The operator reads the unblocked frontier in the Command Center.
@@ -18,7 +18,7 @@ While preserving human oversight and manual phase transition is deliberate and n
 
 Google Antigravity bundles the official `agentapi` CLI binary, providing `agentapi new-conversation`. This binary can programmatically initialize a new conversation tab inside the active workspace and deliver an initial prompt payload.
 
-Codified in [ADR 0049](file:///srv/agy-workspaces/booster/agy-matt/docs/adr/0049-command-center-tab-spawner-and-one-way-ticket-orchestration.md), this specification establishes the **Implement-Spawn Engine** (`/implement-spawn`) and **One-Way Tab Spawning Architecture**. Operating exclusively from the Command Center, the engine combines **Autonomous Pre-Flight Reconcile**, strict **Ticket Ingestion & Blocker Validation Gate**, atomic disk-state claiming, and fire-and-forget programmatic tab creation via `agentapi new-conversation`. By strictly adhering to One-Way Tab Spawning (zero return IPC, zero background daemons), the system eliminates manual clipboard overhead while maintaining pristine worker context windows, zero socket fragility, and complete human operator agency.
+Codified in [ADR 0049](../../../docs/adr/0049-command-center-tab-spawner-and-one-way-ticket-orchestration.md), this specification establishes the **Implement-Spawn Engine** (`/implement-spawn`) and **One-Way Tab Spawning Architecture**. Operating exclusively from the Command Center, the engine combines **Autonomous Pre-Flight Reconcile**, strict **Ticket Ingestion & Blocker Validation Gate**, atomic disk-state claiming, and fire-and-forget programmatic tab creation via `agentapi new-conversation`. By strictly adhering to One-Way Tab Spawning (zero return IPC, zero background daemons), the system eliminates manual clipboard overhead while maintaining pristine worker context windows, zero socket fragility, and complete human operator agency.
 
 ```mermaid
 sequenceDiagram
@@ -178,7 +178,7 @@ The `/implement-spawn` engine MUST spawn new conversation tabs using the `agenta
 - GIVEN a ticket file located at `.scratch/<feature-slug>/issues/<NN>-<slug>.md`
 - WHEN the engine synthesizes the prompt argument for `agentapi new-conversation`
 - THEN it passes strictly the ultra-lean 1-line execution command: `/implement .scratch/<feature-slug>/issues/<NN>-<slug>.md`
-- AND excludes all narrative prompt sediment, conversational Indonesian text, and duplicated metadata blocks per [ADR 0047](file:///srv/agy-workspaces/booster/agy-matt/docs/adr/0047-ultra-lean-command-center-handoff-and-sediment-elimination.md)
+- AND excludes all narrative prompt sediment, conversational Indonesian text, and duplicated metadata blocks per [ADR 0047](../../../docs/adr/0047-ultra-lean-command-center-handoff-and-sediment-elimination.md)
 
 #### Scenario: [SPAWN-03] Worker termination without cross-conversation IPC
 - GIVEN a worker tab executing the spawned `/implement` command

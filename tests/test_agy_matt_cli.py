@@ -26,12 +26,24 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 AGY_MATT_BIN = REPO_ROOT / "scripts" / "agy-matt"
-SHIM_NAMES = (
+RETIRED_SHIMS = (
     "resolve-ticket.sh",
     "claim-ticket.sh",
     "report-phase.sh",
     "implement-spawn.sh",
     "verify-spec.sh",
+    "serve-report.sh",
+    "verify-research.sh",
+)
+RETIRED_INTERNAL_MODULES = (
+    "resolve_ticket.py",
+    "implement_spawn.py",
+    "execution_state.py",
+    "report_phase.py",
+    "search_provider.py",
+    "report_server.py",
+    "verify_spec.py",
+    "generate_icon.py",
 )
 
 
@@ -126,7 +138,7 @@ def _create_living_spec(living_path: Path) -> None:
 
 
 def _install_plugin_copy(dest_plugin_root: Path) -> Path:
-    """Copy scripts/agy-matt, scripts/agy_matt/, scripts/internal/, and shims into a consumer bundle."""
+    """Copy scripts/agy-matt, scripts/agy_matt/, and active internal validators into a consumer bundle."""
     dest_scripts = dest_plugin_root / "scripts"
     dest_pkg = dest_scripts / "agy_matt"
     dest_internal = dest_scripts / "internal"
@@ -136,7 +148,7 @@ def _install_plugin_copy(dest_plugin_root: Path) -> Path:
     for py_file in (REPO_ROOT / "scripts" / "agy_matt").glob("*.py"):
         shutil.copy2(py_file, dest_pkg / py_file.name)
 
-    for internal_name in ("__init__.py", "verify_spec.py", "implement_spawn.py", "execution_state.py", "verify_integrity.py", "resolve_ticket.py"):
+    for internal_name in ("__init__.py", "verify_research.py", "verify_integrity.py"):
         src_internal = REPO_ROOT / "scripts" / "internal" / internal_name
         if src_internal.is_file():
             shutil.copy2(src_internal, dest_internal / internal_name)
@@ -145,10 +157,11 @@ def _install_plugin_copy(dest_plugin_root: Path) -> Path:
         shutil.copy2(AGY_MATT_BIN, dest_scripts / "agy-matt")
         os.chmod(dest_scripts / "agy-matt", 0o755)
 
-    for shim in SHIM_NAMES:
-        src_shim = REPO_ROOT / "scripts" / shim
-        shutil.copy2(src_shim, dest_scripts / shim)
-        os.chmod(dest_scripts / shim, 0o755)
+    for util_name in ("codemod.sh", "setup-worktree-env.sh", "adaptive-gate.sh", "prune-worktrees.sh"):
+        src_util = REPO_ROOT / "scripts" / util_name
+        if src_util.is_file():
+            shutil.copy2(src_util, dest_scripts / util_name)
+            os.chmod(dest_scripts / util_name, 0o755)
 
     (dest_plugin_root / "plugin.json").write_text(
         json.dumps({"name": "agy-matt", "version": "1.0.0"}),
@@ -360,41 +373,27 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertEqual(proc_spawn.returncode, 0, msg=proc_spawn.stderr)
             self.assertIn("--frontier", proc_spawn.stdout)
 
-    def test_cli_02_thin_shell_shims_preserve_flags_and_full_sha_fidelity(self) -> None:
+    def test_cli_02_unified_cli_preserves_flags_and_full_sha_fidelity(self) -> None:
         """
-        [CLI-02]: Legacy shell shims retain 0755, #!/usr/bin/env bash, set -euo pipefail,
-        preserve flag compatibility, sanitized stdout on resolve, STOP TURN on report,
-        and full 40-char SHA fidelity in state.json (zero Bash 7-char pre-truncation).
+        [CLI-07]: Unified scripts/agy-matt preserves flag compatibility, sanitized stdout on resolve,
+        STOP TURN on report, and full 40-char SHA fidelity in state.json without legacy shims.
         """
-        for shim in SHIM_NAMES:
-            shim_path = REPO_ROOT / "scripts" / shim
-            self.assertTrue(shim_path.is_file(), f"Missing shim {shim}")
-            self.assertEqual(shim_path.stat().st_mode & 0o777, 0o755, f"{shim} must be 0755")
-            text = shim_path.read_text(encoding="utf-8")
-            lines = text.splitlines()
-            self.assertEqual(lines[0].strip(), "#!/usr/bin/env bash", f"{shim} bad shebang")
-            self.assertTrue(any("set -euo pipefail" in ln for ln in lines), f"{shim} missing strict mode")
-
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir) / "workspace"
             root.mkdir()
             feat_dir, sha_01 = _seed_feature_workspace(root, with_git=True, with_initial_state=True)
             self.assertEqual(len(sha_01), 40)
 
-            scripts_dir = REPO_ROOT / "scripts"
-
-            # claim-ticket.sh 01 & --unclaim
             res_claim = subprocess.run(
-                [str(scripts_dir / "claim-ticket.sh"), "01", "--root", str(root)],
+                [str(AGY_MATT_BIN), "claim", "01", "--root", str(root)],
                 cwd=str(root),
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(res_claim.returncode, 0, msg=res_claim.stderr)
 
-            # --validate-concurrency on claimed ticket 01 should fail (exit 1), on 02 should pass (exit 0)
             res_conc_busy = subprocess.run(
-                [str(scripts_dir / "resolve-ticket.sh"), "--validate-concurrency", "01", "--root", str(root)],
+                [str(AGY_MATT_BIN), "resolve", "--validate-concurrency", "01", "--root", str(root)],
                 cwd=str(root),
                 capture_output=True,
                 text=True,
@@ -402,7 +401,7 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertEqual(res_conc_busy.returncode, 1)
 
             res_conc_free = subprocess.run(
-                [str(scripts_dir / "resolve-ticket.sh"), "--validate-concurrency", "02", "--root", str(root)],
+                [str(AGY_MATT_BIN), "resolve", "--validate-concurrency", "02", "--root", str(root)],
                 cwd=str(root),
                 capture_output=True,
                 text=True,
@@ -410,7 +409,7 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertEqual(res_conc_free.returncode, 0, msg=res_conc_free.stderr)
 
             res_unclaim = subprocess.run(
-                [str(scripts_dir / "claim-ticket.sh"), "01", "--unclaim", "--root", str(root)],
+                [str(AGY_MATT_BIN), "claim", "01", "--unclaim", "--root", str(root)],
                 cwd=str(root),
                 capture_output=True,
                 text=True,
@@ -419,18 +418,16 @@ class TestUnifiedCli(unittest.TestCase):
             state_unclaimed = json.loads((feat_dir / "state.json").read_text(encoding="utf-8"))
             self.assertEqual(state_unclaimed["tickets"]["01"]["status"], "ready-for-agent")
 
-            # --validate-phase-prerequisites code-review before tickets resolved -> exit 1
             res_prereq_fail = subprocess.run(
-                [str(scripts_dir / "resolve-ticket.sh"), "--validate-phase-prerequisites", "code-review", "--root", str(root)],
+                [str(AGY_MATT_BIN), "resolve", "--validate-phase-prerequisites", "code-review", "--root", str(root)],
                 cwd=str(root),
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(res_prereq_fail.returncode, 1)
 
-            # resolve-ticket.sh 01 <40-char-sha> -> stores full 40-char SHA, sanitized stdout
             res_resolve = subprocess.run(
-                [str(scripts_dir / "resolve-ticket.sh"), "01", sha_01, "--root", str(root)],
+                [str(AGY_MATT_BIN), "resolve", "01", sha_01, "--root", str(root)],
                 cwd=str(root),
                 capture_output=True,
                 text=True,
@@ -444,9 +441,8 @@ class TestUnifiedCli(unittest.TestCase):
             state_res = json.loads((feat_dir / "state.json").read_text(encoding="utf-8"))
             self.assertEqual(state_res["tickets"]["01"]["commitSha"], sha_01)
 
-            # resolve-ticket.sh --render-dashboard
             res_dash = subprocess.run(
-                [str(scripts_dir / "resolve-ticket.sh"), "--render-dashboard", "--root", str(root)],
+                [str(AGY_MATT_BIN), "resolve", "--render-dashboard", "--root", str(root)],
                 cwd=str(root),
                 capture_output=True,
                 text=True,
@@ -454,30 +450,27 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertEqual(res_dash.returncode, 0, msg=res_dash.stderr)
             self.assertIn("01: Core Runtime", (feat_dir / "task-graph.md").read_text(encoding="utf-8"))
 
-            # Commit ticket 02 and test resolve-ticket.sh --reconcile
             (root / "second.py").write_text("X = 2\n", encoding="utf-8")
             _git(root, "add", "second.py")
             _git(root, "commit", "-m", "feat(demo): complete [02]")
             res_recon = subprocess.run(
-                [str(scripts_dir / "resolve-ticket.sh"), "--reconcile", "--root", str(root)],
+                [str(AGY_MATT_BIN), "resolve", "--reconcile", "--root", str(root)],
                 cwd=str(root),
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(res_recon.returncode, 0, msg=res_recon.stderr)
 
-            # Now --validate-phase-prerequisites code-review passes
             res_prereq_ok = subprocess.run(
-                [str(scripts_dir / "resolve-ticket.sh"), "--validate-phase-prerequisites", "code-review", "--root", str(root)],
+                [str(AGY_MATT_BIN), "resolve", "--validate-phase-prerequisites", "code-review", "--root", str(root)],
                 cwd=str(root),
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(res_prereq_ok.returncode, 0, msg=res_prereq_ok.stderr)
 
-            # report-phase.sh code-review PASS
             res_report = subprocess.run(
-                [str(scripts_dir / "report-phase.sh"), "code-review", "PASS", "--root", str(root)],
+                [str(AGY_MATT_BIN), "report", "code-review", "PASS", "--root", str(root)],
                 cwd=str(root),
                 capture_output=True,
                 text=True,
@@ -485,19 +478,17 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertEqual(res_report.returncode, 0, msg=res_report.stderr)
             self.assertIn("🛑 STOP TURN", res_report.stdout)
 
-            # implement-spawn.sh --help
             res_spawn = subprocess.run(
-                [str(scripts_dir / "implement-spawn.sh"), "--help"],
+                [str(AGY_MATT_BIN), "spawn", "--help"],
                 cwd=str(root),
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(res_spawn.returncode, 0, msg=res_spawn.stderr)
-            self.assertIn("Usage: ./scripts/implement-spawn.sh", res_spawn.stdout)
+            self.assertIn("--frontier", res_spawn.stdout)
 
-            # verify-spec.sh --validate, --diff-check, --reconcile
             res_spec_val = subprocess.run(
-                [str(scripts_dir / "verify-spec.sh"), "--validate", str(feat_dir / "spec.md"), "--strict"],
+                [str(AGY_MATT_BIN), "spec", "validate", str(feat_dir / "spec.md"), "--strict"],
                 cwd=str(root),
                 capture_output=True,
                 text=True,
@@ -505,7 +496,7 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertEqual(res_spec_val.returncode, 0, msg=res_spec_val.stderr)
 
             res_spec_diff = subprocess.run(
-                [str(scripts_dir / "verify-spec.sh"), "--diff-check", str(feat_dir / "spec.md"), "--target", str(root / "docs" / "specs" / "demo" / "spec.md")],
+                [str(AGY_MATT_BIN), "spec", "diff-check", str(feat_dir / "spec.md"), "--target", str(root / "docs" / "specs" / "demo" / "spec.md")],
                 cwd=str(root),
                 capture_output=True,
                 text=True,
@@ -513,7 +504,7 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertEqual(res_spec_diff.returncode, 0, msg=res_spec_diff.stderr)
 
             res_spec_rec = subprocess.run(
-                [str(scripts_dir / "verify-spec.sh"), "--reconcile", str(feat_dir / "spec.md"), "--target", str(root / "docs" / "specs" / "demo" / "spec.md"), "--dry-run"],
+                [str(AGY_MATT_BIN), "spec", "reconcile", str(feat_dir / "spec.md"), "--target", str(root / "docs" / "specs" / "demo" / "spec.md"), "--dry-run"],
                 cwd=str(root),
                 capture_output=True,
                 text=True,
@@ -857,16 +848,16 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertEqual(boot_state["tickets"]["02"]["blockers"], ["01"])
             self.assertEqual(boot_state["tickets"]["02"]["seam"], "`scripts/agy_matt/cli.py#build_parser`")
 
-            # 2. resolve-ticket.sh --render-dashboard targeting issues/
+            # 2. agy-matt resolve --render-dashboard targeting issues/
             proc_dash_issues = subprocess.run(
-                [str(REPO_ROOT / "scripts" / "resolve-ticket.sh"), "--render-dashboard", str(issues_dir), "--root", str(root)],
+                [str(AGY_MATT_BIN), "resolve", "--render-dashboard", str(issues_dir), "--root", str(root)],
                 cwd=str(root),
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(proc_dash_issues.returncode, 0, msg=proc_dash_issues.stderr)
 
-            # 3. Legacy suppressed flags on resolve-ticket.sh & report-phase.sh
+            # 3. Legacy suppressed flags on agy-matt resolve & agy-matt report
             (root / "work2.py").write_text("Y = 2\n", encoding="utf-8")
             _git(root, "add", "work2.py")
             _git(root, "commit", "-m", "feat(compat): complete [02]")
@@ -874,7 +865,8 @@ class TestUnifiedCli(unittest.TestCase):
 
             proc_legacy_recon = subprocess.run(
                 [
-                    str(REPO_ROOT / "scripts" / "resolve-ticket.sh"),
+                    str(AGY_MATT_BIN),
+                    "resolve",
                     "--reconcile",
                     "01, 02",
                     "--root",
@@ -893,10 +885,11 @@ class TestUnifiedCli(unittest.TestCase):
             self.assertEqual(state_after_recon["tickets"]["02"]["status"], "resolved")
             self.assertEqual(state_after_recon["tickets"]["02"]["commitSha"], sha_02)
 
-            # 4. resolve-ticket.sh --reconcile 02 <40-char-sha> must not treat <sha> as a ticket ID
+            # 4. agy-matt resolve --reconcile 02 <40-char-sha> must not treat <sha> as a ticket ID
             proc_recon_with_sha = subprocess.run(
                 [
-                    str(REPO_ROOT / "scripts" / "resolve-ticket.sh"),
+                    str(AGY_MATT_BIN),
+                    "resolve",
                     "--reconcile",
                     "02",
                     sha_02,
@@ -909,10 +902,11 @@ class TestUnifiedCli(unittest.TestCase):
             )
             self.assertEqual(proc_recon_with_sha.returncode, 0, msg=proc_recon_with_sha.stderr)
 
-            # 5. report-phase.sh with legacy suppressed flags
+            # 5. agy-matt report with legacy suppressed flags
             proc_legacy_rep = subprocess.run(
                 [
-                    str(REPO_ROOT / "scripts" / "report-phase.sh"),
+                    str(AGY_MATT_BIN),
+                    "report",
                     "code-review",
                     "PASS",
                     "--root",
@@ -1258,16 +1252,16 @@ class TestUnifiedCli(unittest.TestCase):
         for flag in ("--feature", "--feature-slug", "--allow-shared-tree", "--single-wave"):
             self.assertIn(flag, spawn_opts, f"cli.py spawn parser missing {flag}")
 
-        proc_sh_help = subprocess.run(
-            [str(REPO_ROOT / "scripts" / "implement-spawn.sh"), "--help"],
+        proc_spawn_help = subprocess.run(
+            [str(AGY_MATT_BIN), "spawn", "--help"],
             capture_output=True,
             text=True,
         )
-        self.assertEqual(proc_sh_help.returncode, 0, msg=proc_sh_help.stderr)
-        self.assertIn("--feature", proc_sh_help.stdout)
-        self.assertIn("--allow-shared-tree", proc_sh_help.stdout)
-        self.assertIn("--single-wave", proc_sh_help.stdout)
-        self.assertIn("default: 600", proc_sh_help.stdout)
+        self.assertEqual(proc_spawn_help.returncode, 0, msg=proc_spawn_help.stderr)
+        self.assertIn("--feature", proc_spawn_help.stdout)
+        self.assertIn("--allow-shared-tree", proc_spawn_help.stdout)
+        self.assertIn("--single-wave", proc_spawn_help.stdout)
+        self.assertIn("600", proc_spawn_help.stdout)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir) / "workspace"
@@ -1412,6 +1406,329 @@ class TestUnifiedCli(unittest.TestCase):
                     )
                     self.assertTrue(proc.stderr.strip())
                     self.assertNotIn("Traceback", proc.stderr)
+
+
+class TestTicket04CliConsolidation(unittest.TestCase):
+    """Public-seam behavioral tests for Ticket 04: Unified agy_matt CLI, Spec Preflight, Research & Monolith Retirement."""
+
+    def test_nat_cli_01_spec_preflight_and_research_validate(self) -> None:
+        """[NAT-CLI-01]: Unified agy-matt spec --preflight <slug> and agy-matt research --validate execute via stdlib agy_matt."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "repo"
+            root.mkdir()
+            _init_git_repo(root, branch="main")
+
+            # Seed whitelisted inception docs + custom domain doc declared in docs/agents/domain.md
+            (root / "docs" / "agents").mkdir(parents=True)
+            (root / "docs" / "agents" / "domain.md").write_text(
+                "Domain map: `docs/DOMAIN_NOTES.md`\n",
+                encoding="utf-8",
+            )
+            _git(root, "add", "docs/agents/domain.md")
+            _git(root, "commit", "-m", "docs: add domain config")
+
+            (root / "GLOSSARY.md").write_text("# Glossary\n- **Slug**: Feature ID.\n", encoding="utf-8")
+            (root / "CONTEXT.md").write_text("# Context\nSettled decisions.\n", encoding="utf-8")
+            (root / "docs" / "adr").mkdir(parents=True, exist_ok=True)
+            (root / "docs" / "adr" / "0001-init.md").write_text("# ADR 0001\n", encoding="utf-8")
+            (root / "docs" / "DOMAIN_NOTES.md").write_text("# Domain Notes\n", encoding="utf-8")
+
+            main_sha_before = _git(root, "rev-parse", "main").stdout.strip()
+
+            proc_pre = subprocess.run(
+                [str(AGY_MATT_BIN), "spec", "--preflight", "my-feature", "--root", str(root), "--json"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_pre.returncode, 0, msg=f"STDOUT: {proc_pre.stdout}\nSTDERR: {proc_pre.stderr}")
+            payload = json.loads(proc_pre.stdout)
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["branch"], "feat/my-feature")
+            self.assertEqual(payload["action"], "created")
+            self.assertEqual(_git(root, "branch", "--show-current").stdout.strip(), "feat/my-feature")
+            self.assertEqual(_git(root, "rev-parse", "main").stdout.strip(), main_sha_before)
+            self.assertEqual(_git(root, "status", "--porcelain").stdout.strip(), "")
+
+            # Verify agy-matt research --validate works on compliant note
+            note_path = root / "research-note.md"
+            note_path.write_text(
+                "# Research Note: CLI Consolidation\n\n"
+                "**Date:** 2026-12-01\n"
+                "**Target Framework:** Python\n"
+                "**Status:** Verified\n\n"
+                "## Executive Summary\n"
+                "Python stdlib argparse handles subcommands deterministically.\n\n"
+                "## Technical Findings & Verified Behavior\n\n"
+                "```python\n"
+                "import argparse\n"
+                "```\n\n"
+                "## Citation & Evidence Table\n\n"
+                "| Claim | Primary Source | Exact URL Anchor | Source Tier |\n"
+                "| --- | --- | --- | --- |\n"
+                "| Argparse docs | Python Docs | https://docs.python.org/3/library/argparse.html | Tier 1 |\n\n"
+                "## Invalidation & Antithesis Audit\n\n"
+                "Verified against Python 3 stdlib. [GROUNDED]\n\n"
+                "## Caveats, Constraints & Breaking Changes\n\n"
+                "None.\n\n"
+                "## Recommended Next Step\n\n"
+                "Proceed to /to-spec.\n",
+                encoding="utf-8",
+            )
+            proc_res = subprocess.run(
+                [str(AGY_MATT_BIN), "research", "--validate", str(note_path), "--strict", "--json"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_res.returncode, 0, msg=f"STDOUT: {proc_res.stdout}\nSTDERR: {proc_res.stderr}")
+            res_payload = json.loads(proc_res.stdout)
+            self.assertTrue(res_payload["valid"])
+
+    def test_err_nat_cli_01_spec_preflight_rejects_invalid_slug_nested_dirty_and_lock(self) -> None:
+        """[ERR-NAT-CLI-01]: Rejects malformed slugs, unrelated branches, mixed dirty trees, and git locks cleanly."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "repo"
+            root.mkdir()
+            _init_git_repo(root, branch="main")
+            main_sha = _git(root, "rev-parse", "main").stdout.strip()
+
+            # (a) Malformed slug
+            proc_slug = subprocess.run(
+                [str(AGY_MATT_BIN), "spec", "--preflight", "Bad_Slug!", "--root", str(root)],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn(proc_slug.returncode, (1, 2))
+            self.assertIn("[ERR-BRANCH-SLUG]", proc_slug.stderr)
+            self.assertEqual(_git(root, "branch", "--show-current").stdout.strip(), "main")
+
+            # (b) Unrelated branch feat/other
+            _git(root, "checkout", "-b", "feat/other")
+            proc_nested = subprocess.run(
+                [str(AGY_MATT_BIN), "spec", "--preflight", "my-feature", "--root", str(root)],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn(proc_nested.returncode, (1, 2))
+            self.assertIn("[ERR-BRANCH-NESTED]", proc_nested.stderr)
+            self.assertEqual(_git(root, "branch", "--show-current").stdout.strip(), "feat/other")
+
+            # (c) Mixed dirty tree on main (CONTEXT.md + src/app.py)
+            _git(root, "checkout", "main")
+            (root / "src").mkdir()
+            (root / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+            (root / "CONTEXT.md").write_text("notes\n", encoding="utf-8")
+            proc_dirty = subprocess.run(
+                [str(AGY_MATT_BIN), "spec", "--preflight", "my-feature", "--root", str(root)],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn(proc_dirty.returncode, (1, 2))
+            self.assertIn("[ERR-BRANCH-DIRTY]", proc_dirty.stderr)
+            self.assertEqual(_git(root, "branch", "--show-current").stdout.strip(), "main")
+            self.assertEqual(_git(root, "rev-parse", "main").stdout.strip(), main_sha)
+            (root / "src" / "app.py").unlink()
+            (root / "CONTEXT.md").unlink()
+
+            # (d) Active .git/index.lock
+            lock_file = root / ".git" / "index.lock"
+            lock_file.write_text("", encoding="utf-8")
+            try:
+                proc_lock = subprocess.run(
+                    [str(AGY_MATT_BIN), "spec", "--preflight", "my-feature", "--root", str(root)],
+                    cwd=str(root),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertIn(proc_lock.returncode, (1, 2))
+                self.assertIn("[ERR-BRANCH-LOCK]", proc_lock.stderr)
+                self.assertEqual(_git(root, "branch", "--show-current").stdout.strip(), "main")
+            finally:
+                lock_file.unlink(missing_ok=True)
+
+    def test_edge_nat_cli_01_spec_preflight_idempotent_on_existing_branch(self) -> None:
+        """[EDGE-NAT-CLI-01]: Re-entry on existing feat/<slug> (from main or already checked out) succeeds idempotently."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "repo"
+            root.mkdir()
+            _init_git_repo(root, branch="main")
+            _git(root, "checkout", "-b", "feat/my-feature")
+
+            # Run 1: already on feat/my-feature
+            p1 = subprocess.run(
+                [str(AGY_MATT_BIN), "spec", "--preflight", "my-feature", "--root", str(root), "--json"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(p1.returncode, 0, msg=p1.stderr)
+            d1 = json.loads(p1.stdout)
+            self.assertTrue(d1["ok"])
+            self.assertEqual(d1["branch"], "feat/my-feature")
+            self.assertEqual(d1["action"], "already-on-branch")
+
+            # Run 2: from main when feat/my-feature already exists
+            _git(root, "checkout", "main")
+            p2 = subprocess.run(
+                [str(AGY_MATT_BIN), "spec", "--preflight", "my-feature", "--root", str(root), "--json"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(p2.returncode, 0, msg=p2.stderr)
+            d2 = json.loads(p2.stdout)
+            self.assertTrue(d2["ok"])
+            self.assertEqual(d2["branch"], "feat/my-feature")
+            self.assertEqual(d2["action"], "checked-out")
+            self.assertEqual(_git(root, "branch", "--show-current").stdout.strip(), "feat/my-feature")
+
+    def test_cli_07_and_err_cli_05_monolith_retirement_and_zero_dangling_refs(self) -> None:
+        """[CLI-07] & [ERR-CLI-05]: Retired shims/monoliths/dead modules deleted and unreferenced across scripts/agy_matt/."""
+        for shim in RETIRED_SHIMS:
+            self.assertFalse((REPO_ROOT / "scripts" / shim).exists(), f"Retired shim still on disk: scripts/{shim}")
+        for mod in RETIRED_INTERNAL_MODULES:
+            self.assertFalse(
+                (REPO_ROOT / "scripts" / "internal" / mod).exists(),
+                f"Retired internal module still on disk: scripts/internal/{mod}",
+            )
+
+        # Verify scripts/agy_matt/*.py has zero imports or dynamic bridges to deleted monoliths/shims
+        for py_file in (REPO_ROOT / "scripts" / "agy_matt").glob("*.py"):
+            content = py_file.read_text(encoding="utf-8")
+            self.assertNotIn(
+                "_load_plugin_internal_module",
+                content,
+                f"{py_file.name} retains dynamic internal module loader bridge",
+            )
+            for mod in RETIRED_INTERNAL_MODULES:
+                stem = mod[:-3]
+                self.assertNotIn(mod, content, f"{py_file.name} retains reference to retired {mod}")
+                self.assertNotIn(
+                    f"scripts.internal.{stem}",
+                    content,
+                    f"{py_file.name} retains import of retired scripts.internal.{stem}",
+                )
+            for shim in RETIRED_SHIMS:
+                self.assertNotIn(shim, content, f"{py_file.name} retains reference to retired {shim}")
+            non_guard_lines = "\n".join(
+                line for line in content.splitlines()
+                if "IPC instruction" not in line and "_ONE_WAY_IPC_PATTERNS" not in line
+            )
+            self.assertNotIn("agentapi_client", non_guard_lines, f"{py_file.name} retains dead agentapi_client reference")
+
+        # Verify slimmed internal validators meet line budgets
+        vr_lines = len((REPO_ROOT / "scripts" / "internal" / "verify_research.py").read_text(encoding="utf-8").splitlines())
+        vaw_lines = len((REPO_ROOT / "scripts" / "internal" / "verify_architecture_workspace.py").read_text(encoding="utf-8").splitlines())
+        self.assertLess(vr_lines, 300, f"verify_research.py must be < 300 lines (got {vr_lines})")
+        self.assertLess(vaw_lines, 400, f"verify_architecture_workspace.py must be < 400 lines (got {vaw_lines})")
+
+        # Verify all 10 canonical subcommands registered in parser
+        from scripts.agy_matt.cli import build_parser
+        from scripts.internal.verify_integrity import ManifestValidator
+
+        subparsers_action = next(
+            a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction)
+        )
+        for cmd in ("claim", "resolve", "report", "render", "reconcile", "spec", "status", "spawn", "update", "research"):
+            self.assertIn(cmd, subparsers_action.choices)
+
+        # [ERR-CLI-05]: Verify ManifestValidator rejects dangling retired references in runtime Python scripts
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_scripts = Path(tmpdir) / "scripts"
+            (fake_scripts / "agy_matt").mkdir(parents=True)
+            (fake_scripts / "internal").mkdir(parents=True)
+            (fake_scripts / "agy_matt" / "bad.py").write_text(
+                "CMD = './scripts/verify-spec.sh'\n", encoding="utf-8"
+            )
+            (fake_scripts / "internal" / "stale.py").write_text(
+                "from scripts.internal.resolve_ticket import main\n", encoding="utf-8"
+            )
+            _, val_errors = ManifestValidator().validate_scripts(fake_scripts)
+            ret_errors = [e for e in val_errors if e.category == "RETIRED_ASSET_REFERENCE"]
+            self.assertEqual(len(ret_errors), 2, msg=[e.message for e in val_errors])
+
+    def test_nat_cli_01_custom_domain_doc_newline_delimited_preflight(self) -> None:
+        """[NAT-CLI-01]: _extract_custom_domain_paths splits across newlines cleanly without dropping or corrupting paths."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "repo"
+            root.mkdir()
+            _init_git_repo(root, branch="main")
+            (root / "docs" / "agents").mkdir(parents=True)
+            (root / "docs" / "agents" / "domain.md").write_text(
+                "See\ndocs/DOMAIN_NOTES.md\nfor domain context.\n",
+                encoding="utf-8",
+            )
+            _git(root, "add", "docs/agents/domain.md")
+            _git(root, "commit", "-m", "docs: add domain config")
+            (root / "docs" / "DOMAIN_NOTES.md").write_text("# Domain Notes\n", encoding="utf-8")
+
+            proc = subprocess.run(
+                [str(AGY_MATT_BIN), "spec", "--preflight", "newline-domain", "--root", str(root), "--json"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"STDOUT: {proc.stdout}\nSTDERR: {proc.stderr}")
+            payload = json.loads(proc.stdout)
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["committed_inception_docs"], ["docs/DOMAIN_NOTES.md"])
+
+    def test_edge_cli_04_consumer_codemod_and_setup_worktree_from_bundle(self) -> None:
+        """[EDGE-CLI-04]: Consumer .agents/plugins/agy-matt/scripts/{codemod.sh,setup-worktree-env.sh} operate cleanly."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            consumer_root = base / "consumer-polyglot"
+            consumer_root.mkdir()
+            _init_git_repo(consumer_root, branch="main")
+            plugin_root = _install_plugin_copy(consumer_root / ".agents" / "plugins" / "agy-matt")
+
+            # Add a plugin-local script resource inside consumer bundle to test bundle-relative resolution
+            bundle_script = plugin_root / "scripts" / "_sample_transform.py"
+            bundle_script.write_text("from pathlib import Path\nPath('app.py').write_text('VALUE = 2\\n')\n", encoding="utf-8")
+            (consumer_root / "pyproject.toml").write_text("[project]\nname = 'demo'\n", encoding="utf-8")
+            _git(consumer_root, "add", ".")
+            _git(consumer_root, "commit", "-m", "chore: seed consumer")
+
+            # Run codemod.sh from consumer root with bundle-relative script path and --compiler-check true
+            proc_cm = subprocess.run(
+                [
+                    str(plugin_root / "scripts" / "codemod.sh"),
+                    "--script",
+                    "scripts/_sample_transform.py",
+                    "--compiler-check",
+                    "true",
+                    "--dry-run",
+                ],
+                cwd=str(consumer_root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_cm.returncode, 0, msg=f"STDOUT: {proc_cm.stdout}\nSTDERR: {proc_cm.stderr}")
+            self.assertIn("[DRY-RUN]", proc_cm.stdout)
+
+            # Run setup-worktree-env.sh from consumer bundle for a worktree
+            wt_dir = base / "wt-04-demo"
+            wt_dir.mkdir()
+            (consumer_root / ".env.test").write_text("DATABASE_URL=sqlite://test.db\n", encoding="utf-8")
+            proc_wt = subprocess.run(
+                [
+                    str(plugin_root / "scripts" / "setup-worktree-env.sh"),
+                    "--worktree-dir",
+                    str(wt_dir),
+                    "--parent-dir",
+                    str(consumer_root),
+                ],
+                cwd=str(consumer_root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_wt.returncode, 0, msg=f"STDOUT: {proc_wt.stdout}\nSTDERR: {proc_wt.stderr}")
+            self.assertTrue((wt_dir / ".env").is_file())
+            self.assertIn("test_wt_04_demo", (wt_dir / ".env").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

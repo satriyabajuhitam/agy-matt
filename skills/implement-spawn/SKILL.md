@@ -5,6 +5,7 @@ description: >-
   Initializes fresh conversation tabs via agentapi new-conversation, enforces pre-flight reconcile,
   blocker validation gates, atomic claiming, seam collision guards, and mechanical hook-gated auto-chaining.
   Use when spawning isolated worker conversation tabs for unblocked tickets from the Command Center.
+disable-model-invocation: true
 ---
 
 # Implement-Spawn: Command Center Tab Spawner & One-Way Orchestration Engine
@@ -67,7 +68,7 @@ sequenceDiagram
    - **Frontier Size 1**: Routes directly to `/implement` (1-turn `invoke_subagent` micro-swarm).
    - **Native `/swarm` (`workspace: "share"`) — Primary Engine for Parallel Waves (`>= 2` orthogonal tickets)**: Spawns parallel `@author` workers in isolated Git worktrees (`workspace: "share"`) with explicit `Owns` (`**Seam:**`) and `Must Not Touch` boundaries, live Swarm UI observability, dynamic model switching, and sibling fault isolation. Enforces **Lazy Verifier Activation**: `@verifier` is NOT added via `swarm{action: "add"}` on Turn 1 alongside `@author` (preventing premature wakeups wasting ~16,000 input tokens), scaling 1 `@verifier` per 2–4 `@author` workers.
    - **Hardened `/implement-spawn` (`.agents/plugins/agy-matt/scripts/agy-matt spawn --feature <slug>`) — Standalone Sidebar-Tab Engine**: Used when operators want persistent top-level sidebar tabs or standalone shared-tree execution (`/implement-spawn --feature <slug> --frontier --auto` at serial `concurrency=1`, `--allow-shared-tree` opt-in for `> 1`, `--single-wave` opt-in, `[PROGRESS]` `stall_timeout=600s`).
-   - **`run_workflow` — Strictly Read-Only Discovery & Evaluation Fan-Outs**: Restricted exclusively to read-only research and evaluation fan-outs (e.g., parallel codebase research, 2-axis code review + security audit aggregation). Documented constraints: (a) workflow agents cannot prompt users for ungranted approvals (calls are denied), and (b) any single failure inside `parallel()` cancels all sibling agents. Mutable multi-ticket implementation waves MUST NOT be routed to `run_workflow`.
+   - **`run_workflow` — Strictly Read-Only Discovery & Evaluation Fan-Outs**: Restricted exclusively to read-only research and evaluation fan-outs (e.g., parallel codebase research, 2-axis code review + security audit aggregation). Documented constraints: (a) each workflow agent follows the active permission preset and pauses to request ungranted approvals in its own conversation until answered, and (b) any single failure inside `parallel()` cancels all sibling agents. Mutable multi-ticket implementation waves MUST NOT be routed to `run_workflow`.
 
 ---
 
@@ -78,7 +79,7 @@ sequenceDiagram
 | **Frontier Size `1`** (Single Ticket) | `/implement` | Single-ticket 1-turn `invoke_subagent` micro-swarm; avoids multi-agent board overhead. |
 | **Parallel Wave (`>= 2` orthogonal tickets)** | **Native `/swarm`** (`workspace: "share"`) *(Primary)* | Isolated Git worktrees (`workspace: "share"`), live Swarm UI, dynamic model switching, sibling fault isolation, Lazy Verifier Activation (`[SWARM-COMP-01]`). |
 | **Standalone Sidebar Tabs / Shared Tree** | **`/implement-spawn`** (`.agents/plugins/agy-matt/scripts/agy-matt spawn --feature <slug>`) | Persistent sidebar tabs; safe default `concurrency=1` (`--allow-shared-tree` opt-in for `> 1`), `--frontier --auto` / `--native-watch` multi-wave loop (`--single-wave` opt-in), `[PROGRESS]` (`stall_timeout=600s`). |
-| **Read-Only Discovery & Evaluation Fan-Out** | **`run_workflow`** *(Read-Only Only)* | Research or 2-axis review + security audit aggregation only. Constraints: cannot prompt users for ungranted approvals; any single failure inside `parallel()` cancels all sibling agents. Mutable implementation waves strictly barred. |
+| **Read-Only Discovery & Evaluation Fan-Out** | **`run_workflow`** *(Read-Only Only)* | Research or 2-axis review + security audit aggregation only. Constraints: workflow agents follow the permission preset (pausing in their own conversation for ungranted approvals); any single failure inside `parallel()` cancels all sibling agents. Mutable implementation waves strictly barred. |
 
 ## Native /swarm Multi-Frontier Composition Protocol ([SWARM-COMP-01])
 

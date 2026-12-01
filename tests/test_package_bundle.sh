@@ -52,10 +52,11 @@ fi
 
 # Test 2: --help and -h flags
 echo "Test 2: --help and -h flags"
-if "$PACKAGE_SCRIPT" --help 2>&1 | grep -iq "package-bundle"; then
-  pass "--help displays usage and package description"
+HELP_OUT=$("$PACKAGE_SCRIPT" --help 2>&1 || true)
+if echo "$HELP_OUT" | grep -iq "package-bundle" && ! echo "$HELP_OUT" | grep -qiE "25\s+([a-z-]+\s+){0,3}skills|7\s+([a-z-]+\s+){0,3}rules"; then
+  pass "--help displays usage and package description without hardcoded skill/rule counts"
 else
-  fail "--help did not output expected description"
+  fail "--help output unexpected or contained hardcoded skill/rule counts"
 fi
 
 if "$PACKAGE_SCRIPT" -h 2>&1 | grep -iq "Usage"; then
@@ -129,8 +130,8 @@ fi
 echo "Test 7: Strict archive contents inspection"
 TAR_LIST=$(tar -tzf "$TAR_FILE")
 
-# Check required runtime assets are present
-RUNTIME_REQUIRED=("plugin.json" "hooks.json" "icon.png" "README.md" "skills/" "agents/" "rules/" "scripts/" "hooks/" "templates/" "schemas/")
+# Check required runtime assets are present (9 canonical assets, zero hooks/ or schemas/)
+RUNTIME_REQUIRED=("plugin.json" "hooks.json" "icon.png" "README.md" "skills/" "agents/" "rules/" "scripts/" "templates/")
 MISSING_ASSETS=()
 for asset in "${RUNTIME_REQUIRED[@]}"; do
   if ! echo "$TAR_LIST" | grep -q "^${asset}"; then
@@ -138,10 +139,10 @@ for asset in "${RUNTIME_REQUIRED[@]}"; do
   fi
 done
 
-if [[ ${#MISSING_ASSETS[@]} -eq 0 ]]; then
-  pass "All runtime asset root entries present in tarball"
+if [[ ${#MISSING_ASSETS[@]} -eq 0 ]] && ! echo "$TAR_LIST" | grep -qE "^(hooks|schemas)/"; then
+  pass "All 9 canonical runtime asset root entries present in tarball (zero hooks/ or schemas/)"
 else
-  fail "Missing required runtime assets: ${MISSING_ASSETS[*]}"
+  fail "Canonical 9-asset tarball check failed (missing=${MISSING_ASSETS[*]:-none})"
 fi
 
 # Check blacklisted authoring / development files are strictly excluded
@@ -214,14 +215,13 @@ else
   fail "Expected 8 subagents, found ${AGENT_COUNT}"
 fi
 
-# Check executable permissions on unpacked scripts and hooks
+# Check executable permissions on unpacked scripts and absence of legacy hooks/schemas
 SCRIPTS_NON_EXEC=$(find "${UNPACK_DIR}/scripts" -name "*.sh" ! -executable)
-HOOKS_NON_EXEC=$(find "${UNPACK_DIR}/hooks" -name "*.sh" ! -executable)
 
-if [[ -z "$SCRIPTS_NON_EXEC" && -z "$HOOKS_NON_EXEC" ]]; then
-  pass "All unpacked scripts and hooks have executable permissions"
+if [[ -z "$SCRIPTS_NON_EXEC" && ! -e "${UNPACK_DIR}/hooks" && ! -e "${UNPACK_DIR}/schemas" ]]; then
+  pass "All unpacked scripts have executable permissions and zero legacy hooks/ or schemas/ exist"
 else
-  fail "Some unpacked scripts or hooks are not executable: ${SCRIPTS_NON_EXEC} ${HOOKS_NON_EXEC}"
+  fail "Unpacked scripts/permissions or legacy hooks/schemas check failed: ${SCRIPTS_NON_EXEC}"
 fi
 
 # Test 9: Gitignore verification for dist/
@@ -255,7 +255,7 @@ chmod +x "${MOCK_REPO}/scripts/package-bundle.sh"
 echo '{"name": "agy-matt"}' > "${MOCK_REPO}/plugin.json"
 echo '{"hooks": []}' > "${MOCK_REPO}/hooks.json"
 echo "# agy-matt" > "${MOCK_REPO}/README.md"
-mkdir -p "${MOCK_REPO}/skills" "${MOCK_REPO}/agents" "${MOCK_REPO}/rules" "${MOCK_REPO}/hooks" "${MOCK_REPO}/templates" "${MOCK_REPO}/schemas"
+mkdir -p "${MOCK_REPO}/skills" "${MOCK_REPO}/agents" "${MOCK_REPO}/rules" "${MOCK_REPO}/templates"
 
 ERR_DIST="${TEST_TMP_DIR}/err_dist_11"
 set +e
@@ -322,7 +322,7 @@ echo '{"name": "agy-matt"}' > "${MOCK_P3_REPO}/plugin.json"
 echo '{"hooks": []}' > "${MOCK_P3_REPO}/hooks.json"
 echo "fake-icon" > "${MOCK_P3_REPO}/icon.png"
 echo "# agy-matt" > "${MOCK_P3_REPO}/README.md"
-mkdir -p "${MOCK_P3_REPO}/skills" "${MOCK_P3_REPO}/agents" "${MOCK_P3_REPO}/rules" "${MOCK_P3_REPO}/hooks" "${MOCK_P3_REPO}/templates" "${MOCK_P3_REPO}/schemas"
+mkdir -p "${MOCK_P3_REPO}/skills" "${MOCK_P3_REPO}/agents" "${MOCK_P3_REPO}/rules" "${MOCK_P3_REPO}/templates"
 printf '#!/usr/bin/env python3\nprint("ok")\n' > "${MOCK_P3_REPO}/scripts/agy-matt"
 chmod 644 "${MOCK_P3_REPO}/scripts/agy-matt"
 echo "" > "${MOCK_P3_REPO}/scripts/agy_matt/__init__.py"

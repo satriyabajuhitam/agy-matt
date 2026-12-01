@@ -26,12 +26,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 class TestMacroFixturesIntegration(unittest.TestCase):
     """Integration test suite connecting scenario fixture generation and codemod transformations."""
 
-    def setUp(self):
+    def setUp(self) -> None:
         self.codemod_script = REPO_ROOT / "scripts" / "codemod.sh"
         self.assertTrue(self.codemod_script.exists(), "scripts/codemod.sh must exist")
         self.assertTrue(os.access(self.codemod_script, os.X_OK), "scripts/codemod.sh must be executable")
 
-    def _setup_git_repo(self, repo_dir: Path):
+    def _setup_git_repo(self, repo_dir: Path) -> None:
         """Initializes a clean git repository for testing auto-rollback and transforms."""
         subprocess.run(["git", "init"], cwd=str(repo_dir), check=True, capture_output=True)
         subprocess.run(["git", "config", "user.name", "Test Agent"], cwd=str(repo_dir), check=True)
@@ -40,7 +40,7 @@ class TestMacroFixturesIntegration(unittest.TestCase):
         subprocess.run(["git", "add", "package.json"], cwd=str(repo_dir), check=True, capture_output=True)
         subprocess.run(["git", "commit", "-m", "chore: setup repo and package.json"], cwd=str(repo_dir), check=True, capture_output=True)
 
-    def test_end_to_end_scenario_generation_codemod_and_auto_rollback(self):
+    def test_end_to_end_scenario_generation_codemod_and_auto_rollback(self) -> None:
         """
         Tests the complete end-to-end workflow:
         1. Scaffold a type-safe scenario fixture under tests/factories/
@@ -193,7 +193,7 @@ class TestMacroFixturesIntegration(unittest.TestCase):
             self.assertEqual(restored_fixture, pre_break_fixture, "Fixture must be restored byte-for-byte to clean state")
             self.assertEqual(restored_consumer, pre_break_consumer, "Consumer must be restored byte-for-byte to clean state")
 
-    def test_dry_run_preview_on_scenario_fixture(self):
+    def test_dry_run_preview_on_scenario_fixture(self) -> None:
         """Verifies that --dry-run prints a git diff --stat preview and automatically restores git state."""
         with tempfile.TemporaryDirectory() as tmpdir:
             repo_dir = Path(tmpdir)
@@ -241,30 +241,20 @@ class TestMacroFixturesIntegration(unittest.TestCase):
             self.assertEqual(status_res.stdout.strip(), "")
             self.assertEqual(fixture_file.read_text(encoding="utf-8"), original_content)
 
-    def test_plugin_manifest_registers_codemod_and_scenario(self):
-        """Acceptance Criteria 1: plugin.json registers codemod & scenario and includes suggested prompts."""
+    def test_plugin_manifest_registers_codemod_and_scenario(self) -> None:
+        """Acceptance Criteria 1: v1 plugin.json conforms to schema and codemod & scenario skills exist on disk."""
         manifest_path = REPO_ROOT / "plugin.json"
         self.assertTrue(manifest_path.exists(), "plugin.json must exist")
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
 
-        # Verify skills manifest array
-        self.assertIn("skills", data, "plugin.json must contain 'skills' array")
-        skills = data.get("skills", [])
-        self.assertIn("./skills/codemod", skills, "plugin.json skills array must include './skills/codemod'")
-        self.assertIn("./skills/scenario", skills, "plugin.json skills array must include './skills/scenario'")
-
-        # Verify suggestedPrompts
+        self.assertEqual(data.get("$schema"), "https://antigravity.google/schemas/v1/plugin.json")
+        self.assertNotIn("skills", data, "v1 plugin.json must omit redundant 'skills' array")
+        self.assertTrue((REPO_ROOT / "skills" / "codemod" / "SKILL.md").is_file())
+        self.assertTrue((REPO_ROOT / "skills" / "scenario" / "SKILL.md").is_file())
         suggested_prompts = data.get("suggestedPrompts", [])
-        self.assertTrue(
-            any("/codemod" in prompt for prompt in suggested_prompts),
-            "suggestedPrompts must include an entry for (/codemod)",
-        )
-        self.assertTrue(
-            any("/scenario" in prompt for prompt in suggested_prompts),
-            "suggestedPrompts must include an entry for (/scenario)",
-        )
+        self.assertLessEqual(len(suggested_prompts), 3)
 
-    def test_user_stories_cross_component_verification(self):
+    def test_user_stories_cross_component_verification(self) -> None:
         """Verifies end-to-end fulfillment of all 10 user stories from track-6 spec.md."""
         # Story 1 & 2: codemod skill runbook and auto-rollback gate
         codemod_skill = REPO_ROOT / "skills" / "codemod" / "SKILL.md"

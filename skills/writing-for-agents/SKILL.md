@@ -90,7 +90,7 @@ Every step must conclude with an explicit **completion criterion**—the observa
 - **Clarity**: Can the agent unambiguously distinguish *done* from *not-done*? A vague criterion (e.g. *"ensure architecture is sound"*) triggers **premature completion**—the agent rushes to declare the step done because visible downstream steps pull attention forward.
 - **Demand**: How much rigor the criterion enforces. *"Every modified model accounted for in GLOSSARY.md"* forces exhaustive legwork where *"produce a list"* invites cutting corners.
 
-> **Rule**: The strongest completion criteria are both **empirically checkable** (e.g. `tsc --noEmit` exits 0) and **exhaustive**.
+> **Rule**: The strongest completion criteria are both **empirically checkable** (e.g. `tsc --noEmit`, `python3 -m mypy --strict`, `go vet`, or `cargo check` exits 0) and **exhaustive**.
 
 ---
 
@@ -139,9 +139,9 @@ Authoring instructions that agents execute in downstream sessions or delegate to
     - `<context>` / `<context_pointers>`: File references with exact line anchors (`#Lxx-Lyy`), branch names, and environmental state.
     - `<constraints>` / `<strict_guardrails>`: Non-negotiable invariants (zero `any`, no internal mocking, anti-truncation).
     - `<instruction>` / `<architectural_seam>`: Step-by-step actions and target public API seam.
-    - `<verification>` / `<verification_gate>`: Deterministic terminal commands proving correctness (`tsc --noEmit && npm test`).
+    - `<verification>` / `<verification_gate>`: Deterministic terminal commands proving correctness (e.g. `tsc --noEmit && npm test`, `python3 -m mypy && python3 -m unittest`, `go vet ./... && go test ./...`, or `cargo check && cargo test`).
     - `<completion_protocol>`: Exact reporting schema via `send_message`, git commit format, and exit payloads.
-  - **Zero Raw Context Dumping**: NEVER dump full file contents or large specs into prompt tags. Point subagents to files via `<context_pointers>` and let them inspect their slice via `view_file`.
+  - **Zero Raw Context Dumping**: NEVER dump full file contents or large specs into prompt tags. Point subagents to files via `<context_pointers>` and let them inspect their slice via `read_file`.
 
 ### 2. Positive Behavioral Steering & Avoiding The Negation Trap
 
@@ -170,7 +170,7 @@ Authoring instructions that agents execute in downstream sessions or delegate to
     1. **Seam Confirmation**: Identify and state the public boundary before editing code.
     2. **Falsifiable Prediction / Red Signal**: Run a failing test demonstrating the gap or bug before modifying production code.
     3. **Minimal Implementation**: Write only enough code to pass the test.
-    4. **Compiler Verification**: Run `tsc --noEmit` and the focused test suite.
+    4. **Static / Compiler Verification**: Run the ecosystem gate (`tsc --noEmit`, `python3 -m mypy --strict`, `go vet ./...`, or `cargo check`) and the focused test suite.
   - For diagnostic or architectural tasks, mandate structured thinking steps prior to tool execution.
   - Forbid declarations of completion without empirical terminal output showing zero exit codes.
 
@@ -185,7 +185,7 @@ Authoring instructions that agents execute in downstream sessions or delegate to
 
 2. **Worker Sessions (`/implement`)**:
    - Ephemeral, single-ticket implementation environments dedicated strictly to the Red-Green-Refactor loop.
-   - **Worker Session Hygiene**: Ingests first-class execution metadata directly from ticket files autonomously without operator prompting. Concludes with verified compiler checks (`tsc --noEmit`), test passes, git commits, and a concise completion notice instructing the developer to report back to the Command Center session.
+   - **Worker Session Hygiene**: Ingests first-class execution metadata directly from ticket files autonomously without operator prompting. Concludes with verified static/compiler checks (`tsc --noEmit`, `python3 -m mypy --strict`, `go vet ./...`, or `cargo check`), test passes, git commits, and a concise completion notice instructing the developer to report back to the Command Center session.
    - **Strict Ban on Downstream Drift**: Worker sessions must NEVER generate downstream ticket starter prompts or review handoffs. All downstream prompts originate from the Command Center holding complete inception context.
 
 ### 6. The Structured Subagent Brief Contract
@@ -209,7 +209,7 @@ The exact public module interface, route handler, or boundary to verify.
 </architectural_seam>
 
 <verification_gate>
-Deterministic terminal check (e.g., `tsc --noEmit && npm test -- path/to/test.ts`).
+Deterministic terminal check (e.g., `tsc --noEmit && npm test -- path/to/test.ts`, `python3 -m mypy --strict && python3 -m unittest`, `go vet ./... && go test ./...`, or `cargo check && cargo test`).
 </verification_gate>
 
 <strict_guardrails>
@@ -225,14 +225,23 @@ Report via send_message: status (COMPLETED), commit SHA, diff summary, and verif
 
 | Dimension | Anti-Pattern ❌ | High-Signal Pattern ✅ |
 | :--- | :--- | :--- |
-| **Context Delivery** | **Raw Spec Dumping**: Copying hundreds of lines of specs, markdown files, or conversation logs into the subagent prompt. | **High-Signal Context Pointers**: Passing relative paths with line range anchors (`#Lxx-Lyy`) and semantic descriptions; agent inspects via `view_file`. |
+| **Context Delivery** | **Raw Spec Dumping**: Copying hundreds of lines of specs, markdown files, or conversation logs into the subagent prompt. | **High-Signal Context Pointers**: Passing relative paths with line range anchors (`#Lxx-Lyy`) and semantic descriptions; agent inspects via `read_file`. |
 | **Steering Tone** | **The Negation Trap**: Stacking negative prohibitions (*"Do NOT use any, never mock internals, don't write big files"*). | **Positive Steering with Paired Alternatives**: Directly stating target behavior (*"Use `unknown` with runtime narrowing; mock only external network boundaries"*). |
-| **Completion Criteria** | **Vague Platitudes**: *"Ensure the code is robust and tests pass."* | **Deterministic Verification Gate**: Hard terminal proof commands (`tsc --noEmit && npm test`) with zero exit code requirement. |
+| **Completion Criteria** | **Vague Platitudes**: *"Ensure the code is robust and tests pass."* | **Deterministic Verification Gate**: Hard terminal proof commands (`tsc --noEmit && npm test`, `python3 -m mypy && pytest`, `go vet ./...`, `cargo check`) with zero exit code requirement. |
 | **Multi-Session Coordination** | **Worker Session Drift**: Worker agent attempts to guess next ticket prompt with degraded, single-ticket context. | **Command Center Report-Back**: Worker instructs developer to return to Command Center session where complete DAG state lives. |
+
+### 8. Antigravity Platform Limits & Validation (`agy plugin validate --strict`)
+
+Antigravity enforces strict loader limits on bundled plugin components:
+1. **24,000-Byte Body Ceiling**: `SKILL.md`, `agents/*.md`, and `rules/*.md` bodies are silently truncated beyond **24,000 bytes** at load time. Keep skill bodies `<= 16 KB` and agent prompts `<= 18 KB` by pushing deep references into `references/*.md` via progressive disclosure.
+2. **1-Level `rules/*.md` Scan & `trigger:` Frontmatter**: Only top-level `rules/*.md` files load (nested `rules/*/*.md` directories are ignored); every rule MUST declare a valid `trigger:` (`always_on`, `model_decision`, `glob` with `globs:`, or `manual`).
+3. **Explicit Invocation Guard (`disable-model-invocation: true`)**: Set `disable-model-invocation: true` in `SKILL.md` frontmatter for human-triggered workflow commands (`/retro`, `/setup-matt-pocock-skills`, etc.) to avoid permanent context-load tax.
+4. **Canonical Tool & Agent Schema**: Use canonical Antigravity tool names (`read_file`, `edit_file`, `write_file`, `run_command`, `send_message`, `invoke_subagent`, `search_web`) rather than deprecated aliases. Omit unsupported agent keys (e.g. `role:`) and default to `model: inherit`.
+5. **Pre-Flight Strict Validation**: Always run `agy plugin validate --strict` (and `--json`) before shipping to confirm zero errors and zero size/loader warnings.
 
 ---
 
 ## Reference Guides
 - [SKILL-MECHANICS.md](references/SKILL-MECHANICS.md): Frontmatter schemas, invocation models, and router skill mechanics.
-- [AUDIT-CHECKLIST.md](references/AUDIT-CHECKLIST.md): Actionable 5-dimension audit checklist for reviewing and pruning agent documentation.
+- [AUDIT-CHECKLIST.md](references/AUDIT-CHECKLIST.md): Actionable 6-dimension audit checklist for reviewing and pruning agent documentation.
 

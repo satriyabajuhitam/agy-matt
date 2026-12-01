@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# scripts/codemod.sh
-# Deterministic TypeScript AST Codemod Runner with 3-Step Auto-Rollback Gate.
+# .agents/plugins/agy-matt/scripts/codemod.sh
+# Deterministic Polyglot AST Codemod Runner with 3-Step Auto-Rollback Gate.
 # Executes AST transformation scripts across target codebases in <2s,
 # protected by clean-tree pre-checks and automatic git rollback on compiler errors.
 
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PLUGIN_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 SCRIPT_PATH=""
 TARGET_GLOB="**/*.{ts,tsx}"
@@ -16,7 +19,7 @@ RUNNER=""
 
 show_usage() {
     cat << 'EOF'
-Usage: ./scripts/codemod.sh --script <path> [options]
+Usage: .agents/plugins/agy-matt/scripts/codemod.sh --script <path> [options]
 
 Deterministic Polyglot AST Codemod Runner with 3-Step Auto-Rollback Gate.
 
@@ -98,8 +101,12 @@ validate_runtime() {
     local runner_bin=""
 
     if [[ -n "$runner" ]]; then
-        # Extract base executable of runner
-        runner_bin="${runner%% *}"
+        # Extract base executable of runner (preserve full path when executable itself contains spaces)
+        if [[ -x "$runner" ]]; then
+            runner_bin="$runner"
+        else
+            runner_bin="${runner%% *}"
+        fi
     elif [[ -x "$script" ]]; then
         if [[ "$script" != */* ]]; then
             runner_bin="./$script"
@@ -311,8 +318,14 @@ if [[ -z "$SCRIPT_PATH" ]]; then
 fi
 
 if [[ ! -f "$SCRIPT_PATH" ]]; then
-    echo "Error: Script file not found: '$SCRIPT_PATH'" >&2
-    exit 1
+    if [[ -f "${PLUGIN_ROOT}/${SCRIPT_PATH}" ]]; then
+        SCRIPT_PATH="${PLUGIN_ROOT}/${SCRIPT_PATH}"
+    elif [[ -f "${SCRIPT_DIR}/${SCRIPT_PATH}" ]]; then
+        SCRIPT_PATH="${SCRIPT_DIR}/${SCRIPT_PATH}"
+    else
+        echo "Error: Script file not found: '$SCRIPT_PATH'" >&2
+        exit 1
+    fi
 fi
 
 # Ensure inside a git repository
@@ -347,27 +360,29 @@ fi
 resolve_runner
 validate_runtime
 
+declare -a EXEC_ARGS=()
 if [[ -n "$RUNNER" ]]; then
-    EXEC_CMD="$RUNNER \"$SCRIPT_PATH\" --target \"$TARGET_GLOB\""
+    if [[ -x "$RUNNER" ]]; then
+        EXEC_ARGS=("$RUNNER")
+    else
+        read -r -a EXEC_ARGS <<< "$RUNNER"
+    fi
+    EXEC_ARGS+=("$SCRIPT_PATH" --target "$TARGET_GLOB")
 else
     if [[ "$SCRIPT_PATH" != */* ]]; then
         EXEC_TARGET="./$SCRIPT_PATH"
     else
         EXEC_TARGET="$SCRIPT_PATH"
     fi
-    EXEC_CMD="\"$EXEC_TARGET\" --target \"$TARGET_GLOB\""
+    EXEC_ARGS=("$EXEC_TARGET" --target "$TARGET_GLOB")
 fi
 
 if [[ "$VERBOSE" == "true" ]]; then
-    if [[ -n "$RUNNER" ]]; then
-        echo "[VERBOSE] Step 2: Executing AST transformer: $RUNNER \"$SCRIPT_PATH\" --target \"$TARGET_GLOB\""
-    else
-        echo "[VERBOSE] Step 2: Executing AST transformer: \"$SCRIPT_PATH\" --target \"$TARGET_GLOB\""
-    fi
+    echo "[VERBOSE] Step 2: Executing AST transformer: ${EXEC_ARGS[*]}"
 fi
 
 set +e
-eval "$EXEC_CMD"
+"${EXEC_ARGS[@]}"
 TRANSFORM_EXIT_CODE=$?
 set -e
 
@@ -407,7 +422,14 @@ if [[ "$VERBOSE" == "true" ]]; then
 fi
 
 set +e
-eval "$COMPILER_CMD"
+if [[ "$COMPILER_CHECK_EXPLICIT" == "true" ]]; then
+    bash -c "$COMPILER_CMD"
+elif [[ "$COMPILER_CMD" == */scripts/verify-build.sh ]]; then
+    "$COMPILER_CMD"
+else
+    read -r -a COMPILER_ARGS <<< "$COMPILER_CMD"
+    "${COMPILER_ARGS[@]}"
+fi
 COMPILER_EXIT_CODE=$?
 set -e
 

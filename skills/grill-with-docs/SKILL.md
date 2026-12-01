@@ -25,7 +25,7 @@ This skill acts as the unified conductor between two specialized engines:
 
 ```mermaid
 sequenceDiagram
-    participant User as Bang Ben
+    participant User as User
     participant Agent as Antigravity Agent
     participant Repo as Repository Filesystem
 

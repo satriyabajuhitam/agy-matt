@@ -1,5 +1,8 @@
 # ADR 0010: Workspace-Scoped Plugin Distribution & Canonical Discovery Standard
 
+## Status
+Superseded by [ADR 0012](./0012-clean-standalone-plugin-distribution.md) and [ADR 0058](./0058-strict-workspace-scoped-github-distribution-and-isolated-self-hosting.md)
+
 ## Context
 Following an architectural review of the official Google Antigravity documentation ([`https://antigravity.google/docs/plugins/`](https://antigravity.google/docs/plugins/)), two distinct plugin installation scopes were evaluated for the `agy-matt` plugin ecosystem:
 

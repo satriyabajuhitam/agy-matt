@@ -9,16 +9,16 @@ description: >-
 
 # /scenario: Dual-Mode Type-Safe Scenario Fixture Engine
 
-The `/scenario` skill eliminates the friction of authoring repetitive, fragile mock data and seed scripts in full-stack TypeScript codebases. Rather than hand-rolling mock parsers or writing raw SQL inserts, `/scenario` synthesizes type-safe TypeScript factory functions under `tests/factories/` with static types inferred directly from your domain ORM models (Prisma or Drizzle).
+The `/scenario` skill eliminates the friction of authoring repetitive, fragile mock data and seed scripts in full-stack TypeScript and Python codebases. Rather than hand-rolling mock parsers or writing raw SQL inserts, `/scenario` synthesizes type-safe factory functions under `tests/factories/` with static types inferred directly from your domain models (TypeScript Prisma/Drizzle via `factory-template.ts`, or Python Pydantic v2/SQLAlchemy via `factory_template.py`).
 
 > **Architectural Alignment: ADR 0005**
-> Designed according to [ADR 0005](../../docs/adr/0005-macro-refactoring-and-state-fixtures.md) to eliminate mock state authoring friction during TDD red cycles and worktree integration tests.
+> Designed according to ADR 0005 (*Macro-Refactoring & State Fixtures*) to eliminate mock state authoring friction during TDD red cycles and worktree integration tests.
 
 ---
 
 ## Why `/scenario`?
 
-In full-stack TypeScript applications, developers and autonomous subagents frequently spend over 40% of their context creating mock database records. Subagents executing in isolated Git worktrees (`test_wt_<id>.db` via `scripts/setup-worktree-env.sh`) often write fragile SQL or ad-hoc seeds that lack foreign-key topological integrity and break whenever schemas migrate.
+In full-stack applications, developers and autonomous subagents frequently spend over 40% of their context creating mock database records. Subagents executing in isolated Git worktrees (`test_wt_<id>.db` via `.agents/plugins/agy-matt/scripts/setup-worktree-env.sh`) often write fragile SQL or ad-hoc seeds that lack foreign-key topological integrity and break whenever schemas migrate.
 
 `/scenario` provides a dual-mode solution:
 
@@ -108,7 +108,7 @@ The canonical factory template is located at [`resources/factory-template.ts`](.
 
 ### Python Blueprint: `resources/factory_template.py`
 
-The canonical Python factory blueprint is located at [`resources/factory_template.py`](./resources/factory_template.py) (aliased to [`resources/factory-template.py`](./resources/factory-template.py)) and provides type-safe, in-memory fixture generation for Pydantic v2 domain models:
+The canonical Python factory blueprint is located at [`resources/factory_template.py`](./resources/factory_template.py) and provides type-safe, in-memory fixture generation for Pydantic v2 domain models:
 
 1. **`sequence(generator_fn)`**: Thread-safe monotonic counter starting at 1 with reentrant locking.
 2. **`reset_sequences()`**: Global reset registry for test isolation.

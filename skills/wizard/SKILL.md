@@ -69,7 +69,7 @@ For each stage, write the exact journey a developer must follow in the browser:
 Copy the official library template from [wizard-template.sh](templates/wizard-template.sh) to the target path (e.g. `.scratch/setup.sh` or `scripts/setup-services.sh`):
 
 ```bash
-cp /srv/agy-workspaces/booster/agy-matt/skills/wizard/templates/wizard-template.sh scripts/setup-services.sh
+cp .agents/plugins/agy-matt/skills/wizard/templates/wizard-template.sh scripts/setup-services.sh
 ```
 
 ### Script Structure & Rules:

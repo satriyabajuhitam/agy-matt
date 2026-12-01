@@ -1,7 +1,7 @@
 # ADR 0043: Subagent Orchestration Modularization, Skill Progressive Disclosure Ceiling, and Local Resource Harmonization
 
 ## Status
-Accepted — Amends ADR 0016 (Lean Rules Architecture and Progressive Skills Refactoring).
+Calibrated/Superseded in part by [ADR 0059](./0059-native-first-alignment-anti-bloat-and-structural-validation.md) (`rules/subagent-orchestration.md` & `rules/orchestration/*` retired in favor of 1-level native `rules/` + `skills/`; progressive disclosure ceiling preserved) — Originally amended ADR 0016.
 
 ## Context
 A comprehensive architectural evaluation (`AUDIT_REPORT.md`, Phase 2) identified three key areas for optimizing context consumption, token efficiency, and developer ergonomics:

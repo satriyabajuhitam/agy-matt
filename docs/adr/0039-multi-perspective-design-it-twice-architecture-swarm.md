@@ -63,7 +63,7 @@ flowchart TD
   - Compiles the **Cross-Examination Debate Matrix** into `.scratch/architecture/<module-slug>/debate-matrix.md`.
   - Audits repository-wide call sites to calculate the **Caller Blast Radius Score**.
   - If $\ge 3$ caller files are impacted, produces an automated AST transformation recipe utilizing [`/codemod`](../../skills/codemod/SKILL.md) (`ts-morph` or TypeScript compiler API) in `migration-assessment.md`.
-  - Generates the visual Before/After HTML report (`report.html`) utilizing [`templates/report-template.html`](../../templates/report-template.html) and [`templates/report-tokens.css`](../../templates/report-tokens.css) for preview via [`scripts/serve-report.sh`](../../scripts/serve-report.sh).
+  - Generates the visual Before/After HTML report (`report.html`) utilizing [`templates/report-template.html`](../../templates/report-template.html) and [`templates/report-tokens.css`](../../templates/report-tokens.css) *(originally served via `scripts/serve-report.sh`, later retired under [ADR 0059](./0059-native-first-alignment-anti-bloat-and-structural-validation.md) in favor of native `generative_ui` / HTML Artifacts)*.
 
 ### 2. Architecture Workspace Contract (`.scratch/architecture/<module-slug>/`)
 In compliance with ADR 0035, all architectural exploration artifacts are persisted exclusively on disk:

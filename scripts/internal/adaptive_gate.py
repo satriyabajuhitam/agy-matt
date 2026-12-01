@@ -9,8 +9,8 @@ Evaluates an unyielding 4-tier cascade priority:
 - Tier 3: Toolchain heuristics (tsconfig.json, package.json, Cargo.toml, go.mod, pytest.ini/pyproject.toml)
 - Tier 4: Graceful fallback ({}) guaranteeing zero false-positive blocks.
 
-Filters terminationReason so quality gates only execute on natural turn completions (NO_TOOL_CALL),
-and bypasses immediately on USER_CANCELED or ERROR.
+Filters terminationReason so quality gates only execute on natural turn completions (NO_TOOL_CALL, model_stop),
+and bypasses immediately on USER_CANCELED, ERROR, or active background work (fullyIdle=False).
 """
 
 import argparse
@@ -23,7 +23,7 @@ import shlex
 import shutil
 import subprocess
 import sys
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 # Ensure repository root is on sys.path
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -31,28 +31,23 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 try:
-    from scripts.internal.execution_state import (
-        STAGE_5_COMMIT_AND_RESOLVE,
-        load_execution_state,
-    )
-    from scripts.internal.resolve_ticket import is_dag_completed, resolve_ticket_atomic
-    from scripts.internal.verify_integrity import ManifestValidator
+    from scripts.agy_matt.spawner import _load_owned_execution_state
+    from scripts.agy_matt.state import StateError, load_state
 except ImportError:
     try:
-        from execution_state import (  # type: ignore[no-redef,import-not-found]
-            STAGE_5_COMMIT_AND_RESOLVE,
-            load_execution_state,
-        )
-        from resolve_ticket import is_dag_completed, resolve_ticket_atomic  # type: ignore[no-redef,import-not-found]
-        from verify_integrity import ManifestValidator  # type: ignore[no-redef,import-not-found]
+        from agy_matt.spawner import _load_owned_execution_state  # type: ignore[import-not-found,no-redef]
+        from agy_matt.state import StateError, load_state  # type: ignore[import-not-found,no-redef]
     except ImportError:
-        STAGE_5_COMMIT_AND_RESOLVE = "STAGE_5_COMMIT_AND_RESOLVE"
-        load_execution_state = None  # type: ignore[assignment]
-        is_dag_completed = None  # type: ignore[assignment]
-        resolve_ticket_atomic = None  # type: ignore[assignment]
-        ManifestValidator = None  # type: ignore[assignment,misc]
+        StateError = Exception  # type: ignore[assignment,misc]
+        load_state = None  # type: ignore[assignment]
+        _load_owned_execution_state = None  # type: ignore[assignment]
+
+STAGE_5_COMMIT_AND_RESOLVE: str = "STAGE_5_COMMIT_AND_RESOLVE"
 
 DEFAULT_TIMEOUT = 180
+_IN_PROGRESS_STATUS_RE = re.compile(
+    r"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*Status:\*\*|Status:)[ \t]*in-progress\b"
+)
 
 
 
@@ -140,17 +135,22 @@ def parse_hook_input(raw_input: str) -> Dict[str, Any]:
         return {}
 
 
-def should_bypass(payload: Dict[str, Any]) -> bool:
+def should_bypass(payload: Mapping[str, object]) -> bool:
     """
     Check if the hook check should be bypassed.
-    Enforces quality checks exclusively on natural turn completions (NO_TOOL_CALL).
+    Enforces quality checks on natural turn completions (NO_TOOL_CALL and model_stop)
+    unless fullyIdle is explicitly False.
     Bypasses when terminationReason is USER_CANCELED, ERROR, or any non-natural reason.
     Also honors emergency bypass via AGY_MATT_SKIP_GATE=1/true (ADR 0011).
     """
     if os.environ.get("AGY_MATT_SKIP_GATE", "").strip().lower() in ("1", "true", "yes"):
         return True
+    if not isinstance(payload, Mapping):
+        return True
+    if payload.get("fullyIdle") is False:
+        return True
     reason = payload.get("terminationReason")
-    return reason != "NO_TOOL_CALL"
+    return reason not in ("NO_TOOL_CALL", "model_stop")
 
 
 def is_installed_plugin_dir(path: Path) -> bool:
@@ -301,6 +301,9 @@ def resolve_target_repo(repo_dir: Optional[Union[Path, str]], payload: Dict[str,
     """
     if repo_dir is not None:
         return _normalize_path(repo_dir)
+
+    if not isinstance(payload, Mapping):
+        return None
 
     workspace_paths = payload.get("workspacePaths")
     if not isinstance(workspace_paths, list) or not workspace_paths:
@@ -617,23 +620,26 @@ def _has_dirty_source_files(repo_dir: Path) -> bool:
 def _discover_active_ticket_verification(repo_dir: Path) -> Optional[str]:
     """Locate an active in-progress ticket under .scratch/ and return its Verification: command."""
     scratch_dir = repo_dir / ".scratch"
-    if not scratch_dir.is_dir():
+    try:
+        if not scratch_dir.is_dir() or not os.access(scratch_dir, os.R_OK | os.X_OK):
+            return None
+        feature_dirs = [d for d in sorted(scratch_dir.iterdir()) if d.is_dir()]
+    except OSError:
         return None
 
     if not _has_dirty_source_files(repo_dir):
         return None
 
     # Priority 1: Check execution-state.json and spawn disarm tokens in active feature directories
-    for feature_dir in sorted(scratch_dir.iterdir()):
-        if not feature_dir.is_dir():
-            continue
+    for feature_dir in feature_dirs:
+        try:
+            if not os.access(feature_dir, os.R_OK | os.X_OK):
+                continue
+            if (feature_dir / ".spawn_disarm").is_file():
+                return None
 
-        if (feature_dir / ".spawn_disarm").is_file():
-            return None
-
-        state_file = feature_dir / "execution-state.json"
-        if state_file.is_file():
-            try:
+            state_file = feature_dir / "execution-state.json"
+            if state_file.is_file():
                 sdata = json.loads(state_file.read_text(encoding="utf-8"))
                 if isinstance(sdata, dict):
                     if sdata.get("commandCenterStandby") is True or sdata.get("activeStage") in [
@@ -648,23 +654,26 @@ def _discover_active_ticket_verification(repo_dir: Path) -> Optional[str]:
                             cmd = extract_ticket_verification_command(candidate_p)
                             if cmd and _referenced_local_paths_exist(repo_dir, cmd):
                                 return cmd
-            except (OSError, json.JSONDecodeError, KeyError, ValueError):
-                pass
+        except (OSError, json.JSONDecodeError, KeyError, ValueError):
+            pass
 
     candidate_files: List[Path] = []
-    for feature_dir in sorted(scratch_dir.iterdir()):
-        if not feature_dir.is_dir():
+    for feature_dir in feature_dirs:
+        try:
+            if not os.access(feature_dir, os.R_OK | os.X_OK):
+                continue
+            issues_dir = feature_dir / "issues"
+            if issues_dir.is_dir() and os.access(issues_dir, os.R_OK | os.X_OK):
+                candidate_files.extend(sorted(issues_dir.glob("*.md")))
+        except OSError:
             continue
-        issues_dir = feature_dir / "issues"
-        if issues_dir.is_dir():
-            candidate_files.extend(sorted(issues_dir.glob("*.md")))
 
     for ticket_file in candidate_files:
         try:
             text = ticket_file.read_text(encoding="utf-8")
         except OSError:
             continue
-        if not re.search(r"(?i)(?:\*\*Status:\*\*|Status:)\s*in-progress\b", text):
+        if not _IN_PROGRESS_STATUS_RE.search(text):
             continue
         cmd = extract_ticket_verification_command(ticket_file)
         if cmd and _referenced_local_paths_exist(repo_dir, cmd):
@@ -821,7 +830,7 @@ def _find_active_ticket(
             if m and int(m.group(1)) == num:
                 try:
                     txt = tf.read_text(encoding="utf-8")
-                    return bool(re.search(r"(?i)\*\*Status:\*\*\s*in-progress", txt))
+                    return bool(_IN_PROGRESS_STATUS_RE.search(txt))
                 except Exception:
                     pass
         return False
@@ -905,7 +914,7 @@ def _find_active_ticket(
             for tf in sorted(issues_dir.glob("*.md")):
                 try:
                     txt = tf.read_text(encoding="utf-8")
-                    if re.search(r"(?i)\*\*Status:\*\*\s*in-progress", txt):
+                    if _IN_PROGRESS_STATUS_RE.search(txt):
                         stem_m = re.match(r"^(?:ticket-|issue-|#)?0*([0-9]{1,3})\b", tf.stem)
                         if stem_m:
                             first_line = txt.splitlines()[0] if txt else ""
@@ -940,7 +949,8 @@ def check_unsignaled_ticket_commits(
        - dag_complete: false if downstream tickets remain
        - dag_complete: true if all tickets are resolved (Last-Ticket Full Wakeup Invariant)
     """
-    target_dir = resolve_target_repo(Path(repo_dir).resolve() if repo_dir else None, payload or {})
+    safe_payload: Dict[str, Any] = dict(payload) if isinstance(payload, Mapping) else {}
+    target_dir = resolve_target_repo(repo_dir if repo_dir is not None else None, safe_payload)
     if target_dir is None:
         return {"healed": False, "disarmed": True, "reason": "No target repository resolved"}
 
@@ -1001,8 +1011,12 @@ def check_unsignaled_ticket_commits(
         curr = curr.parent
 
     candidate_dirs: List[Path] = []
-    if scratch_dir and scratch_dir.is_dir():
-        candidate_dirs = [d for d in sorted(scratch_dir.iterdir()) if d.is_dir() and (d / "issues").is_dir()]
+    if scratch_dir is not None:
+        try:
+            if scratch_dir.is_dir():
+                candidate_dirs = [d for d in sorted(scratch_dir.iterdir()) if d.is_dir() and (d / "issues").is_dir()]
+        except OSError:
+            return {"healed": False, "disarmed": True, "reason": "Unreadable .scratch state"}
     elif (target_dir / "issues").is_dir():
         candidate_dirs = [target_dir]
 
@@ -1035,18 +1049,15 @@ def check_unsignaled_ticket_commits(
     for sdir in state_dirs_to_check:
         sf = sdir / "execution-state.json"
         if sf.is_file():
-            exec_state: Optional[Dict[str, Any]] = None
-            if load_execution_state is not None:
-                try:
-                    exec_state = load_execution_state(sdir)
-                except (json.JSONDecodeError, OSError, ValueError):
-                    exec_state = None
-            if not exec_state:
+            exec_state: Optional[Dict[object, object]] = None
+            if _load_owned_execution_state is not None:
+                exec_state, _ = _load_owned_execution_state(sf)
+            if exec_state is None:
                 try:
                     raw_data = json.loads(sf.read_text(encoding="utf-8"))
                     if isinstance(raw_data, dict):
                         exec_state = raw_data
-                except (json.JSONDecodeError, OSError, ValueError):
+                except (json.JSONDecodeError, OSError, UnicodeDecodeError, ValueError):
                     exec_state = None
 
             if exec_state is None:
@@ -1067,20 +1078,30 @@ def check_unsignaled_ticket_commits(
     if not feature_dir or not ticket_id:
         return {"healed": False, "reason": "No matching active ticket detected for commit"}
 
-    issues_dir = feature_dir / "issues" if (feature_dir / "issues").is_dir() else feature_dir
-
     # Idempotency check: prevent duplicate signal dispatch if this slice commit was already signaled
-    v = ManifestValidator() if ManifestValidator is not None else None
-    anchor_file = v._resolve_session_anchor_path(feature_dir) if v else (feature_dir / "session.json")
-    anchor_data: Optional[Dict[str, Any]] = None
-    if anchor_file and anchor_file.is_file():
+    reviewed_commits: List[str] = []
+    state_loaded = False
+    state_file_path = feature_dir / "state.json"
+    if load_state is not None and state_file_path.is_file():
         try:
-            anchor_data = json.loads(anchor_file.read_text(encoding="utf-8"))
-        except Exception:
-            anchor_data = None
+            feature_state = load_state(feature_dir)
+            reviewed_commits = list(feature_state.reviewedCommits)
+            state_loaded = True
+        except (StateError, FileNotFoundError, OSError, ValueError):
+            pass
+    if not state_loaded:
+        for candidate_name in ("state.json", "session.json"):
+            anchor_file = feature_dir / candidate_name
+            try:
+                if anchor_file.is_file():
+                    anchor_data = json.loads(anchor_file.read_text(encoding="utf-8"))
+                    if isinstance(anchor_data, dict) and isinstance(anchor_data.get("reviewedCommits"), list):
+                        reviewed_commits = [str(c) for c in anchor_data["reviewedCommits"]]
+                        break
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
+                continue
 
-    if anchor_data and isinstance(anchor_data.get("reviewedCommits"), list):
-        reviewed_commits: List[str] = anchor_data.get("reviewedCommits", [])
+    if reviewed_commits:
         if any(
             str(c) == head_sha
             or (len(str(c)) >= 7 and head_sha.startswith(str(c)))
@@ -1160,17 +1181,24 @@ def dispatch_pending_signal(
                 break
             curr = curr.parent
 
-        if scratch_dir and scratch_dir.is_dir():
-            for feat_path in sorted(scratch_dir.iterdir()):
-                if feat_path.is_dir():
-                    for p in sorted(feat_path.glob(".pending_signal_*.json")):
-                        if p.is_file() and p not in tokens_to_process:
-                            tokens_to_process.append(p)
+        if scratch_dir is not None:
+            try:
+                if scratch_dir.is_dir():
+                    for feat_path in sorted(scratch_dir.iterdir()):
+                        if feat_path.is_dir():
+                            for p in sorted(feat_path.glob(".pending_signal_*.json")):
+                                if p.is_file() and p not in tokens_to_process:
+                                    tokens_to_process.append(p)
+            except OSError:
+                pass
 
         # 3. Check target_dir directly
-        for p in sorted(target_dir.glob(".pending_signal_*.json")):
-            if p.is_file() and p not in tokens_to_process:
-                tokens_to_process.append(p)
+        try:
+            for p in sorted(target_dir.glob(".pending_signal_*.json")):
+                if p.is_file() and p not in tokens_to_process:
+                    tokens_to_process.append(p)
+        except OSError:
+            pass
 
     results: List[Dict[str, Any]] = []
     active_exec = executable or os.environ.get("AGENTAPI_PATH") or os.environ.get("AGENTAPI_BIN") or "agentapi"
@@ -1301,14 +1329,30 @@ def run_adaptive_gate(
 
     # [DISARM-01] Active execution state disarms Stop quality gate during intermediate worker stages & Command Center standby
     scratch_dir = target_dir / ".scratch"
-    if scratch_dir.is_dir():
-        for feat_dir in scratch_dir.iterdir():
-            if not feat_dir.is_dir():
-                continue
+    try:
+        scratch_exists = scratch_dir.is_dir()
+    except OSError:
+        return {}
+    if scratch_exists:
+        try:
+            feat_dirs = list(scratch_dir.iterdir())
+        except OSError:
+            return {}
+        for feat_dir in feat_dirs:
+            try:
+                if not feat_dir.is_dir():
+                    continue
+                if not os.access(feat_dir, os.R_OK | os.X_OK):
+                    return {}
+            except OSError:
+                return {}
 
             # [DISARM-02]: Explicit spawn disarm token disarms quality gate for Command Center tab
             disarm_token = feat_dir / ".spawn_disarm"
-            if disarm_token.is_file():
+            try:
+                if disarm_token.is_file():
+                    return {}
+            except OSError:
                 return {}
 
             # [DISARM-03]: Command Center conversation anchor disarms quality gate for Command Center tab
@@ -1338,7 +1382,9 @@ def run_adaptive_gate(
                             "COMMAND_CENTER_STANDBY",
                         ] or sdata.get("commandCenterStandby") is True:
                             return {}
-                except (OSError, json.JSONDecodeError, KeyError, ValueError):
+                except OSError:
+                    return {}
+                except (json.JSONDecodeError, KeyError, ValueError):
                     pass
 
     constraints = load_constraints(target_dir)

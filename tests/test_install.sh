@@ -130,9 +130,7 @@ cp -R "${PLUGIN_ROOT}/skills" "${MOCK_BRANCH_DIR}/agy-matt-main/"
 cp -R "${PLUGIN_ROOT}/agents" "${MOCK_BRANCH_DIR}/agy-matt-main/"
 cp -R "${PLUGIN_ROOT}/rules" "${MOCK_BRANCH_DIR}/agy-matt-main/"
 cp -R "${PLUGIN_ROOT}/scripts" "${MOCK_BRANCH_DIR}/agy-matt-main/"
-cp -R "${PLUGIN_ROOT}/hooks" "${MOCK_BRANCH_DIR}/agy-matt-main/"
 cp -R "${PLUGIN_ROOT}/templates" "${MOCK_BRANCH_DIR}/agy-matt-main/"
-cp -R "${PLUGIN_ROOT}/schemas" "${MOCK_BRANCH_DIR}/agy-matt-main/"
 # Add dummy development files in branch archive to ensure installer filters them
 mkdir -p "${MOCK_BRANCH_DIR}/agy-matt-main/evals" "${MOCK_BRANCH_DIR}/agy-matt-main/docs"
 echo "evals content" > "${MOCK_BRANCH_DIR}/agy-matt-main/evals/case.json"
@@ -259,15 +257,15 @@ else
   pass "Branch fallback strictly filtered out development assets (evals, docs, PROJECT_STATE.md)"
 fi
 
-if [[ -f "${FALLBACK_PLUGIN_DIR}/icon.png" && -d "${FALLBACK_PLUGIN_DIR}/schemas" ]]; then
-  pass "Branch fallback deployed icon.png and schemas"
+if [[ -f "${FALLBACK_PLUGIN_DIR}/icon.png" && -d "${FALLBACK_PLUGIN_DIR}/templates" && ! -e "${FALLBACK_PLUGIN_DIR}/hooks" && ! -e "${FALLBACK_PLUGIN_DIR}/schemas" ]]; then
+  pass "Branch fallback deployed 9-asset bundle (icon.png, templates) with zero hooks/ or schemas/"
 else
-  fail "Branch fallback missing icon.png or schemas"
+  fail "Branch fallback 9-asset check failed"
 fi
 
 # Test 9: Complete runtime asset structure & permissions
 echo "Test 9: Complete runtime asset structure and permissions"
-ASSETS_REQUIRED=("plugin.json" "hooks.json" "icon.png" "README.md" "skills" "agents" "rules" "scripts" "hooks" "templates" "schemas")
+ASSETS_REQUIRED=("plugin.json" "hooks.json" "icon.png" "README.md" "skills" "agents" "rules" "scripts" "templates")
 MISSING_ASSETS=()
 for asset in "${ASSETS_REQUIRED[@]}"; do
   if [[ ! -e "${DEFAULT_PLUGIN_DIR}/${asset}" ]]; then
@@ -275,17 +273,17 @@ for asset in "${ASSETS_REQUIRED[@]}"; do
   fi
 done
 
-if [[ ${#MISSING_ASSETS[@]} -eq 0 ]]; then
-  pass "All required runtime assets (skills, agents, rules, scripts, hooks, templates, schemas, icon) present"
+if [[ ${#MISSING_ASSETS[@]} -eq 0 && ! -e "${DEFAULT_PLUGIN_DIR}/hooks" && ! -e "${DEFAULT_PLUGIN_DIR}/schemas" ]]; then
+  pass "All 9 canonical runtime assets (plugin.json, hooks.json, icon.png, README.md, skills, agents, rules, scripts, templates) present"
 else
-  fail "Missing runtime assets: ${MISSING_ASSETS[*]}"
+  fail "Canonical 9-asset structure check failed (missing=${MISSING_ASSETS[*]:-none})"
 fi
 
 # Check executable permissions
-if [[ -x "${DEFAULT_PLUGIN_DIR}/scripts/enable-in-project.sh" && -x "${DEFAULT_PLUGIN_DIR}/hooks/research-cache.sh" ]]; then
-  pass "Executable permissions (+x) preserved on scripts and hooks"
+if [[ -x "${DEFAULT_PLUGIN_DIR}/scripts/enable-in-project.sh" && -x "${DEFAULT_PLUGIN_DIR}/scripts/agy-matt" ]]; then
+  pass "Executable permissions (+x) preserved on scripts"
 else
-  fail "Executable permissions missing on installed scripts or hooks"
+  fail "Executable permissions missing on installed scripts"
 fi
 
 # Test 10: Zero .gitignore mutation
@@ -384,9 +382,7 @@ cp -R "${PLUGIN_ROOT}/skills" "${MOCK_MISSING_BRANCH_DIR}/agy-matt-main/"
 cp -R "${PLUGIN_ROOT}/agents" "${MOCK_MISSING_BRANCH_DIR}/agy-matt-main/"
 cp -R "${PLUGIN_ROOT}/rules" "${MOCK_MISSING_BRANCH_DIR}/agy-matt-main/"
 cp -R "${PLUGIN_ROOT}/scripts" "${MOCK_MISSING_BRANCH_DIR}/agy-matt-main/"
-cp -R "${PLUGIN_ROOT}/hooks" "${MOCK_MISSING_BRANCH_DIR}/agy-matt-main/"
 cp -R "${PLUGIN_ROOT}/templates" "${MOCK_MISSING_BRANCH_DIR}/agy-matt-main/"
-cp -R "${PLUGIN_ROOT}/schemas" "${MOCK_MISSING_BRANCH_DIR}/agy-matt-main/"
 tar -czf "${MOCK_DIST}/missing_asset.tar.gz" -C "$MOCK_MISSING_BRANCH_DIR" agy-matt-main
 
 TARGET_FALLBACK_ERR="${TEST_TMP_DIR}/proj_fallback_err_15"
@@ -463,8 +459,8 @@ for asset in "${ASSETS_REQUIRED[@]}"; do
     MISSING_WS_18+=("$asset")
   fi
 done
-if [[ ${#MISSING_WS_18[@]} -eq 0 && -x "${SINGLE_WS_PLUGIN}/scripts/agy-matt" && -f "${SINGLE_WS_PLUGIN}/scripts/agy_matt/updater.py" && ! -e "${ISOLATED_HOME_18}/.gemini" && ! -e "${ISOLATED_HOME_18}/.local/bin" ]]; then
-  pass "[WS-DIST-01] & [CLI-03] Single-project install deployed 11-asset bundle (+x scripts/agy-matt, updater.py) with zero global writes"
+if [[ ${#MISSING_WS_18[@]} -eq 0 && ! -e "${SINGLE_WS_PLUGIN}/hooks" && ! -e "${SINGLE_WS_PLUGIN}/schemas" && -x "${SINGLE_WS_PLUGIN}/scripts/agy-matt" && -f "${SINGLE_WS_PLUGIN}/scripts/agy_matt/updater.py" && ! -e "${ISOLATED_HOME_18}/.gemini" && ! -e "${ISOLATED_HOME_18}/.local/bin" ]]; then
+  pass "[WS-DIST-01] & [CLI-03] Single-project install deployed 9-asset bundle (+x scripts/agy-matt, updater.py) with zero global writes"
 else
   fail "[WS-DIST-01] Single-project install check failed (missing=${MISSING_WS_18[*]:-none}, home_gemini=$(ls -la "${ISOLATED_HOME_18}/.gemini" 2>/dev/null || echo absent))"
 fi
@@ -546,7 +542,7 @@ else
 fi
 
 # Test 20: [PARITY-01] & [PARITY-03] & [EDGE-PARITY-02] Branch fallback deploys executable agy-matt, strips agy_matt/__pycache__, and cleans obsolete modules
-echo "Test 20: [PARITY-01] & [PARITY-03] & [EDGE-PARITY-02] Branch fallback 11-asset parity, recursive bytecode purge, and upgrade cleanup"
+echo "Test 20: [PARITY-01] & [PARITY-03] & [EDGE-PARITY-02] Branch fallback 9-asset parity, recursive bytecode purge, and upgrade cleanup"
 MOCK_P3_BRANCH="${TEST_TMP_DIR}/mock_p3_branch"
 mkdir -p "${MOCK_P3_BRANCH}/agy-matt-main"
 cp -R "${PLUGIN_ROOT}/plugin.json" "${MOCK_P3_BRANCH}/agy-matt-main/"
@@ -557,9 +553,7 @@ cp -R "${PLUGIN_ROOT}/skills" "${MOCK_P3_BRANCH}/agy-matt-main/"
 cp -R "${PLUGIN_ROOT}/agents" "${MOCK_P3_BRANCH}/agy-matt-main/"
 cp -R "${PLUGIN_ROOT}/rules" "${MOCK_P3_BRANCH}/agy-matt-main/"
 cp -R "${PLUGIN_ROOT}/scripts" "${MOCK_P3_BRANCH}/agy-matt-main/"
-cp -R "${PLUGIN_ROOT}/hooks" "${MOCK_P3_BRANCH}/agy-matt-main/"
 cp -R "${PLUGIN_ROOT}/templates" "${MOCK_P3_BRANCH}/agy-matt-main/"
-cp -R "${PLUGIN_ROOT}/schemas" "${MOCK_P3_BRANCH}/agy-matt-main/"
 mkdir -p "${MOCK_P3_BRANCH}/agy-matt-main/scripts/agy_matt/__pycache__" "${MOCK_P3_BRANCH}/agy-matt-main/scripts/internal/__pycache__"
 touch "${MOCK_P3_BRANCH}/agy-matt-main/scripts/agy_matt/__pycache__/cli.cpython-310.pyc"
 touch "${MOCK_P3_BRANCH}/agy-matt-main/scripts/agy_matt/stale.pyc"
@@ -569,6 +563,9 @@ tar -czf "${MOCK_DIST}/parity03_branch.tar.gz" -C "$MOCK_P3_BRANCH" agy-matt-mai
 
 PROJ_EDGE_UPGRADE="${TEST_TMP_DIR}/proj_edge_upgrade"
 mkdir -p "${PROJ_EDGE_UPGRADE}/.agents/plugins/agy-matt/scripts/agy_matt/__pycache__"
+mkdir -p "${PROJ_EDGE_UPGRADE}/.agents/plugins/agy-matt/hooks" "${PROJ_EDGE_UPGRADE}/.agents/plugins/agy-matt/schemas"
+echo "legacy" > "${PROJ_EDGE_UPGRADE}/.agents/plugins/agy-matt/hooks/research-cache.sh"
+echo "{}" > "${PROJ_EDGE_UPGRADE}/.agents/plugins/agy-matt/schemas/workflow-schema.json"
 echo "obsolete = True" > "${PROJ_EDGE_UPGRADE}/.agents/plugins/agy-matt/scripts/agy_matt/obsolete_module.py"
 touch "${PROJ_EDGE_UPGRADE}/.agents/plugins/agy-matt/scripts/agy_matt/__pycache__/obsolete_module.cpython-310.pyc"
 
@@ -585,8 +582,8 @@ for asset in "${ASSETS_REQUIRED[@]}"; do
     UPG_MISSING+=("$asset")
   fi
 done
-if [[ ${#UPG_MISSING[@]} -eq 0 && -x "${UPGRADED_PLUGIN}/scripts/agy-matt" && -x "${UPGRADED_PLUGIN}/scripts/adaptive-gate.sh" && -x "${UPGRADED_PLUGIN}/hooks/research-cache.sh" && -f "${UPGRADED_PLUGIN}/scripts/agy_matt/__init__.py" && -f "${UPGRADED_PLUGIN}/scripts/agy_matt/updater.py" && ! -e "${UPGRADED_PLUGIN}/scripts/agy_matt/obsolete_module.py" && "$UPG_PYCACHE" -eq 0 && "$UPG_PYC" -eq 0 ]]; then
-  pass "Branch fallback & upgrade deployed 11 assets, +x scripts/hooks, purged all __pycache__/*.pyc, and removed obsolete_module.py"
+if [[ ${#UPG_MISSING[@]} -eq 0 && ! -e "${UPGRADED_PLUGIN}/hooks" && ! -e "${UPGRADED_PLUGIN}/schemas" && -x "${UPGRADED_PLUGIN}/scripts/agy-matt" && -x "${UPGRADED_PLUGIN}/scripts/adaptive-gate.sh" && -f "${UPGRADED_PLUGIN}/scripts/agy_matt/__init__.py" && -f "${UPGRADED_PLUGIN}/scripts/agy_matt/updater.py" && ! -e "${UPGRADED_PLUGIN}/scripts/agy_matt/obsolete_module.py" && "$UPG_PYCACHE" -eq 0 && "$UPG_PYC" -eq 0 ]]; then
+  pass "Branch fallback & upgrade deployed 9 assets, +x scripts, purged __pycache__/*.pyc, and removed legacy hooks/schemas/obsolete_module.py"
 else
   fail "Upgrade/parity check failed (missing=${UPG_MISSING[*]:-none}, pycache=${UPG_PYCACHE}, pyc=${UPG_PYC}, obsolete=$(ls -la "${UPGRADED_PLUGIN}/scripts/agy_matt/obsolete_module.py" 2>/dev/null || echo gone))"
 fi
@@ -741,6 +738,29 @@ if [[ "$SEC01_SYM_RC" -ne 0 && ! -e "${SEC01_SYM_PROJ}/.agents/plugins/agy-matt"
   pass "[SEC-01] Rejected escaping symlink in git-clone fallback without installing into target"
 else
   fail "[SEC-01] Failed to reject escaping symlink in git-clone fallback (rc=${SEC01_SYM_RC}, out=${SEC01_SYM_OUT})"
+fi
+
+# Test 23: [EDGE-PARITY-03] Release tarball upgrade strips legacy hooks/ and schemas/ from both existing consumer & legacy release archive
+echo "Test 23: [EDGE-PARITY-03] Idempotent 9-asset upgrade cleans legacy hooks/ and schemas/"
+MOCK_LEGACY_REL="${TEST_TMP_DIR}/mock_legacy_rel"
+mkdir -p "${MOCK_LEGACY_REL}/hooks" "${MOCK_LEGACY_REL}/schemas"
+cp -R "${MOCK_BRANCH_DIR}/agy-matt-main/"* "${MOCK_LEGACY_REL}/"
+echo "#!/usr/bin/env bash" > "${MOCK_LEGACY_REL}/hooks/research-cache.sh"
+echo "{}" > "${MOCK_LEGACY_REL}/schemas/workflow-schema.json"
+tar -czf "${MOCK_DIST}/legacy_11_release.tar.gz" -C "${MOCK_LEGACY_REL}" .
+
+EDGE_P03_PROJ="${TEST_TMP_DIR}/edge_parity03_proj"
+mkdir -p "${EDGE_P03_PROJ}/.agents/plugins/agy-matt/hooks" "${EDGE_P03_PROJ}/.agents/plugins/agy-matt/schemas" "${EDGE_P03_PROJ}/.scratch"
+echo "legacy" > "${EDGE_P03_PROJ}/.agents/plugins/agy-matt/hooks/old.sh"
+echo "{}" > "${EDGE_P03_PROJ}/.agents/plugins/agy-matt/schemas/old.json"
+echo "live" > "${EDGE_P03_PROJ}/.scratch/keep.txt"
+
+"$INSTALL_SCRIPT" "$EDGE_P03_PROJ" --release-url "${BASE_MOCK_URL}/legacy_11_release.tar.gz" >/dev/null
+EDGE_P03_PLUG="${EDGE_P03_PROJ}/.agents/plugins/agy-matt"
+if [[ ! -e "${EDGE_P03_PLUG}/hooks" && ! -e "${EDGE_P03_PLUG}/schemas" && -f "${EDGE_P03_PLUG}/plugin.json" && -f "${EDGE_P03_PROJ}/.scratch/keep.txt" ]]; then
+  pass "[EDGE-PARITY-03] scripts/install.sh stripped legacy hooks/ and schemas/ while preserving live state"
+else
+  fail "[EDGE-PARITY-03] scripts/install.sh retained legacy hooks/ or schemas/"
 fi
 
 echo "============================================================"

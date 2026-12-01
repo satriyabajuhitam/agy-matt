@@ -15,14 +15,53 @@ import re
 import sys
 
 __all__ = [
+    "BLOCKED_BY_LINE_RE",
+    "COMMIT_LINE_RE",
     "DagCycleError",
     "DagValidationResult",
+    "H1_ID_RE",
+    "H1_STRIPPED_TITLE_RE",
+    "H1_TITLE_RE",
+    "HEX_SHA_RE",
+    "HTML_COMMENT_RE",
+    "NON_TICKET_FILES",
+    "SEAM_LINE_RE",
+    "STATUS_EMOJIS",
+    "STATUS_LINE_RE",
+    "TICKET_STEM_RE",
+    "TicketMarkdownMetadata",
     "compute_active_frontier",
+    "extract_blockers_from_markdown",
     "parse_ticket_blockers",
+    "parse_ticket_markdown",
     "strip_fenced_code_blocks",
+    "strip_status_decorations",
     "topological_sort_tickets",
     "validate_dag",
 ]
+
+NON_TICKET_FILES: frozenset[str] = frozenset(
+    {"readme.md", "index.md", "task-graph.md", "spec.md"}
+)
+HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+TICKET_STEM_RE = re.compile(r"^([0-9]{1,3})(?:[-_.]|$)")
+H1_ID_RE = re.compile(r"(?m)^#+\s+([0-9]{1,3})\s*:")
+H1_TITLE_RE = re.compile(r"(?m)^#+\s+(.+)$")
+H1_STRIPPED_TITLE_RE = re.compile(r"(?m)^#+\s+(?:[0-9]{1,3}\s*:\s*)?(.+)$")
+HTML_COMMENT_RE = re.compile(r"<!--.*?-->")
+STATUS_LINE_RE = re.compile(
+    r"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*Status:\*\*|Status:)[ \t]*([^\n\r]+)$"
+)
+BLOCKED_BY_LINE_RE = re.compile(
+    r"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*Blocked\s+by:\*\*|Blocked\s+by:)[ \t]*(.*)$"
+)
+SEAM_LINE_RE = re.compile(
+    r"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*Seam:\*\*|Seam:)[ \t]*([^\n\r]+)$"
+)
+COMMIT_LINE_RE = re.compile(
+    r"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*(?:Verified Commit|Verified Commit SHA|Commit SHA|Commit):\*\*|(?:Verified Commit|Verified Commit SHA|Commit SHA|Commit):)[ \t]*([^\n\r]+)$"
+)
+STATUS_EMOJIS: tuple[str, ...] = ("✅", "🟡", "⏳", "⬜", "⚠️", "🔄", "⏭️")
 
 _SENTINEL_WORDS: frozenset[str] = frozenset(
     {
@@ -54,17 +93,104 @@ _NUMERIC_TOKEN_RE = re.compile(r"^(?:ticket[-_\s]?)?#?([0-9]{1,4})$", re.IGNOREC
 _SLUG_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _TICKET_FILENAME_ID_RE = re.compile(r"^(?:ticket[-_]?)?#?([0-9]{1,4})\b", re.IGNORECASE)
 _TICKET_HEADING_ID_RE = re.compile(r"^#\s+(?:ticket[-_]?)?#?([A-Za-z0-9_-]+)\s*:", re.MULTILINE | re.IGNORECASE)
-_STATUS_LINE_RE = re.compile(
-    r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*Status:\*\*|Status:)[ \t]*(.*)$",
-    re.MULTILINE | re.IGNORECASE,
-)
-_BLOCKED_BY_LINE_RE = re.compile(
-    r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*Blocked\s+by:\*\*|Blocked\s+by:)[ \t]*(.*)$",
-    re.MULTILINE | re.IGNORECASE,
-)
+_STATUS_LINE_RE = STATUS_LINE_RE
+_BLOCKED_BY_LINE_RE = BLOCKED_BY_LINE_RE
 _BULLET_CONT_RE = re.compile(r"^[ \t]*[-*][ \t]+\S")
 _METADATA_KEY_RE = re.compile(r"^[ \t]*\*\*[A-Za-z][A-Za-z0-9 _-]*:\*\*")
 _FENCE_LINE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+
+
+@dataclass(frozen=True, slots=True)
+class TicketMarkdownMetadata:
+    """Parsed markdown metadata fields for a ticket file."""
+
+    tid: str
+    path: Path
+    title: str
+    status: str
+    blockers: tuple[str, ...]
+    seam: str
+    commit_sha: str | None
+
+
+def strip_status_decorations(raw_status: str) -> str:
+    """Strip HTML comments, markdown formatting, and status emojis from a status field."""
+    cleaned = HTML_COMMENT_RE.sub("", raw_status).strip().strip("`*_ ")
+    for prefix in STATUS_EMOJIS:
+        if cleaned.startswith(prefix):
+            cleaned = cleaned[len(prefix) :].strip("`*_ ")
+    return cleaned
+
+
+def extract_blockers_from_markdown(non_fenced: str) -> list[str]:
+    """Extract blocker ticket IDs from inline or bullet-list 'Blocked by:' metadata."""
+    m_blockers = BLOCKED_BY_LINE_RE.search(non_fenced)
+    if not m_blockers:
+        return []
+    inline_val = HTML_COMMENT_RE.sub("", m_blockers.group(1)).strip()
+    if inline_val:
+        return parse_ticket_blockers(inline_val)
+    bullets: list[str] = []
+    for tail in non_fenced[m_blockers.end() :].splitlines():
+        stripped_tail = HTML_COMMENT_RE.sub("", tail).strip()
+        if not stripped_tail and not bullets:
+            continue
+        if stripped_tail.startswith(("- ", "* ")):
+            bullets.append(stripped_tail)
+        else:
+            break
+    return parse_ticket_blockers("\n".join(bullets)) if bullets else []
+
+
+def parse_ticket_markdown(
+    ticket_path: Path,
+    *,
+    strip_title_prefix: bool = False,
+    fallback_h1_id: bool = False,
+) -> TicketMarkdownMetadata:
+    """Parse canonical ticket markdown metadata from a non-fenced issue file."""
+    raw_text = ticket_path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    non_fenced = strip_fenced_code_blocks(raw_text)
+
+    m_stem = TICKET_STEM_RE.match(ticket_path.stem)
+    if m_stem:
+        tid = f"{int(m_stem.group(1)):02d}"
+    elif fallback_h1_id:
+        m_h1 = H1_ID_RE.search(non_fenced)
+        tid = f"{int(m_h1.group(1)):02d}" if m_h1 else ticket_path.stem
+    else:
+        tid = ticket_path.stem
+
+    title_re = H1_STRIPPED_TITLE_RE if strip_title_prefix else H1_TITLE_RE
+    m_title = title_re.search(non_fenced)
+    title = m_title.group(1).strip() if m_title else ticket_path.stem
+
+    m_status = STATUS_LINE_RE.search(non_fenced)
+    status = strip_status_decorations(m_status.group(1)) if m_status else "ready-for-agent"
+    if not status:
+        status = "ready-for-agent"
+
+    blockers = tuple(extract_blockers_from_markdown(non_fenced))
+
+    m_seam = SEAM_LINE_RE.search(non_fenced)
+    seam = HTML_COMMENT_RE.sub("", m_seam.group(1)).strip() if m_seam else ""
+
+    commit_sha: str | None = None
+    m_commit = COMMIT_LINE_RE.search(non_fenced)
+    if m_commit:
+        raw_commit = HTML_COMMENT_RE.sub("", m_commit.group(1)).strip("`*_ \t")
+        if raw_commit and raw_commit != "-" and HEX_SHA_RE.fullmatch(raw_commit):
+            commit_sha = raw_commit.lower()
+
+    return TicketMarkdownMetadata(
+        tid=tid,
+        path=ticket_path,
+        title=title,
+        status=status,
+        blockers=blockers,
+        seam=seam,
+        commit_sha=commit_sha,
+    )
 
 
 def strip_fenced_code_blocks(content: str) -> str:

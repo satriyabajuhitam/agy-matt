@@ -58,23 +58,23 @@ Every ticket is labeled `wayfinder:<type>` and carries no triage labels:
 
 | Type | Nature | Execution Engine |
 | :--- | :--- | :--- |
-| **`grilling`** | HITL | Structured interview with Bang Ben to settle an architectural trade-off ([`/grilling`](../grilling/SKILL.md)). |
-| **`research`** | AFK | Dispatched to dedicated `primary-researcher` subagent (`TypeName: "self"` / `"primary-researcher"`, or built-in `"research"`, `Model: "flash"`) under Trigger D. |
-| **`prototype`** | AFK / HITL | Dispatched to dedicated `prototype-builder` subagent (`TypeName: "self"` / `"prototype-builder"`, `Workspace: "branch"`) under Trigger F to build throwaway spikes. |
+| **`grilling`** | HITL | Structured interview with the operator to settle an architectural trade-off ([`/grilling`](../grilling/SKILL.md)). |
+| **`research`** | AFK | Dispatched to dedicated `primary-researcher` subagent (`TypeName: "primary-researcher"`) under Trigger D. |
+| **`prototype`** | AFK / HITL | Dispatched to dedicated `prototype-builder` subagent (`TypeName: "prototype-builder"`, `Workspace: "branch"`) under Trigger F to build throwaway spikes. |
 | **`task`** | AFK / HITL | Prerequisite manual setup (cloud permissions, credentials, data moving) that unblocks decisions. |
 
 ---
 
 ## Antigravity Superpowers Integration
 
-### 1. Cognitive Boost Mode (`/boost`)
-When charting a new map, recommend **`/boost`** mode. Deep multi-perspective reasoning prevents blind spots when scoping the *Destination* and fanning out breadth-first across the fog.
+### 1. Native Platform Boundary (`/plan`, `/boost`, `/teamwork`)
+Unlike Antigravity's built-in session-scoped `/plan`, `/boost`, and `/teamwork` workflows, `/wayfinder` maintains a **durable tracker-backed Fog DAG decision map** chaining `research`, `prototype`, and `grilling` tickets across sessions into `/to-spec`. Recommend `/boost` when charting a new map to prevent blind spots across the fog.
 
 ### 2. Interactive Map Artifact & Mermaid Fog Visualizer
 Render the active map state as an Antigravity Artifact using the [Fog Visualizer Template](./resources/fog-visualizer-template.md). Highlights the *Destination* (Gold), *Decisions So Far* (Green), *Active Frontier* (Blue), and *Fog of War* (Dashed Gray).
 
 ### 3. Parallel Background Research Subagents (Trigger D)
-During charting, immediately spawn dedicated `primary-researcher` subagents (`invoke_subagent`, `TypeName: "primary-researcher"` or `"research"`, `Model: "flash"`) in parallel for all identified `research` tickets, capturing findings on throwaway branches without stalling the conversation.
+During charting, immediately spawn dedicated `primary-researcher` subagents (`invoke_subagent`, `TypeName: "primary-researcher"`) in parallel for all identified `research` tickets, capturing findings without stalling the conversation.
 
 ### 4. Isolated Prototype Spikes (Trigger F: `Workspace: "branch"`)
 When tackling a `prototype` ticket, dispatch the dedicated `prototype-builder` subagent (`invoke_subagent`, `TypeName: "prototype-builder"`, `Workspace: "branch"`) so throwaway code (Logic Prototype HTML demo or 3 UI structural variants) is explored in complete isolation without polluting the main working branch.

@@ -3,6 +3,7 @@ node_modules/
 .pnpm-store/
 
 # Local Agent Runtime & Memory
+# Note: .scratch/ follows the 3-tier retention policy in docs/agents/issue-tracker.md (keep Tier 1 active tracks, prune Tier 2 post-merge, reclaim Tier 3 throwaway labs/caches).
 .agents/
 .scratch/
 .worktrees/

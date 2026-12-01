@@ -10,14 +10,14 @@ from pathlib import Path
 import unittest
 
 from pydantic import BaseModel, Field, ValidationError
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Callable
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESOURCES_DIR = REPO_ROOT / "skills" / "scenario" / "resources"
 if str(RESOURCES_DIR) not in sys.path:
     sys.path.insert(0, str(RESOURCES_DIR))
 
-from factory_template import (
+from factory_template import (  # type: ignore[import-not-found]
     sequence,
     reset_sequences,
     define_factory,
@@ -57,20 +57,20 @@ class UserWithProfileModel(BaseModel):
 class TestDeterministicSequenceGenerator(unittest.TestCase):
     """Verifies [PY-SCEN-01] and [EDGE-PY-SCEN-02] deterministic sequence generation and test isolation."""
 
-    def setUp(self):
+    def setUp(self) -> None:
         reset_sequences()
 
-    def tearDown(self):
+    def tearDown(self) -> None:
         reset_sequences()
 
-    def test_deterministic_monotonically_increasing_sequence(self):
+    def test_deterministic_monotonically_increasing_sequence(self) -> None:
         """[PY-SCEN-01]: Successive calls produce deterministic, monotonically increasing values."""
         user_seq = sequence(lambda n: f"user_{n}@example.com")
         self.assertEqual(user_seq(), "user_1@example.com")
         self.assertEqual(user_seq(), "user_2@example.com")
         self.assertEqual(user_seq(), "user_3@example.com")
 
-    def test_global_reset_sequences_isolation(self):
+    def test_global_reset_sequences_isolation(self) -> None:
         """[PY-SCEN-01]: reset_sequences resets counters to initial state (1) for test isolation."""
         user_seq = sequence(lambda n: f"user_{n}@example.com")
         order_seq = sequence(lambda n: f"order_{n:04d}")
@@ -84,7 +84,7 @@ class TestDeterministicSequenceGenerator(unittest.TestCase):
         self.assertEqual(user_seq(), "user_1@example.com")
         self.assertEqual(order_seq(), "order_0001")
 
-    def test_individual_sequence_reset(self):
+    def test_individual_sequence_reset(self) -> None:
         """Verifies individual sequence instance reset method resets only that sequence."""
         seq_a = sequence(lambda n: f"A_{n}")
         seq_b = sequence(lambda n: f"B_{n}")
@@ -97,7 +97,7 @@ class TestDeterministicSequenceGenerator(unittest.TestCase):
         self.assertEqual(seq_a(), "A_1")
         self.assertEqual(seq_b(), "B_2")
 
-    def test_concurrent_sequence_generation_thread_safety(self):
+    def test_concurrent_sequence_generation_thread_safety(self) -> None:
         """[EDGE-PY-SCEN-02]: Sequence generation is thread-safe under concurrent execution."""
         counter_seq = sequence(lambda n: n)
         total_requests = 1000
@@ -124,13 +124,13 @@ class TestDeterministicSequenceGenerator(unittest.TestCase):
 class TestInMemoryPydanticFactory(unittest.TestCase):
     """Verifies [PY-SCEN-02] and [ERR-PY-SCEN-01] in-memory Pydantic v2 fixture generation."""
 
-    def setUp(self):
+    def setUp(self) -> None:
         reset_sequences()
 
-    def tearDown(self):
+    def tearDown(self) -> None:
         reset_sequences()
 
-    def test_in_memory_fixture_generation_with_defaults(self):
+    def test_in_memory_fixture_generation_with_defaults(self) -> None:
         """[PY-SCEN-02]: Creates typed factory returning validated Pydantic model instances."""
         user_id_seq = sequence(lambda n: n)
         user_email_seq = sequence(lambda n: f"member_{n}@acme.corp")
@@ -156,7 +156,7 @@ class TestInMemoryPydanticFactory(unittest.TestCase):
         self.assertEqual(user2.id, 2)
         self.assertEqual(user2.email, "member_2@acme.corp")
 
-    def test_dynamic_override_kwargs_merging(self):
+    def test_dynamic_override_kwargs_merging(self) -> None:
         """[PY-SCEN-02]: Optional override kwargs dynamically merge with default attributes."""
         user_factory = define_factory(
             UserModel,
@@ -178,7 +178,7 @@ class TestInMemoryPydanticFactory(unittest.TestCase):
         self.assertEqual(custom_user.id, 1)
         self.assertEqual(custom_user.email, "u_1@domain.com")
 
-    def test_deep_partial_attribute_override_merging(self):
+    def test_deep_partial_attribute_override_merging(self) -> None:
         """[PY-SCEN-02]: Nested dictionary attributes merge deeply with partial overrides."""
         factory = define_factory(
             UserWithProfileModel,
@@ -208,9 +208,9 @@ class TestInMemoryPydanticFactory(unittest.TestCase):
         self.assertEqual(user.profile.preferences["notifications"]["email"], True)
         self.assertEqual(user.profile.preferences["notifications"]["sms"], True)
 
-    def test_builder_function_support(self):
+    def test_builder_function_support(self) -> None:
         """Verifies define_factory supports a callable default builder function."""
-        def default_builder():
+        def default_builder() -> Dict[str, Any]:
             return {
                 "id": 99,
                 "email": "builder@example.com",
@@ -224,7 +224,7 @@ class TestInMemoryPydanticFactory(unittest.TestCase):
         self.assertEqual(instance.name, "Overridden Name")
         self.assertEqual(instance.metadata["source"], "builder_fn")
 
-    def test_build_list_generates_multiple_instances(self):
+    def test_build_list_generates_multiple_instances(self) -> None:
         """Verifies build_list produces an array of uniquely incremented model instances."""
         user_factory = define_factory(
             UserModel,
@@ -241,7 +241,7 @@ class TestInMemoryPydanticFactory(unittest.TestCase):
             self.assertEqual(u.email, f"usr_{i}@test.org")
             self.assertEqual(u.role, "GUEST")
 
-    def test_schema_validation_error_on_invalid_types(self):
+    def test_schema_validation_error_on_invalid_types(self) -> None:
         """[ERR-PY-SCEN-01]: Schema validation failure on invalid factory override attributes."""
         user_factory = define_factory(
             UserModel,
@@ -255,7 +255,7 @@ class TestInMemoryPydanticFactory(unittest.TestCase):
         err_msg = str(ctx.exception)
         self.assertIn("id", err_msg)
 
-    def test_schema_validation_error_on_missing_required_fields(self):
+    def test_schema_validation_error_on_missing_required_fields(self) -> None:
         """[ERR-PY-SCEN-01]: Missing required fields raise ValidationError at boundary."""
         incomplete_factory = define_factory(UserModel, name="Only Name Provided")
 
@@ -269,13 +269,13 @@ class TestInMemoryPydanticFactory(unittest.TestCase):
 class TestScenarioComposer(unittest.TestCase):
     """Verifies multi-entity scenario composer and error handling."""
 
-    def setUp(self):
+    def setUp(self) -> None:
         reset_sequences()
 
-    def tearDown(self):
+    def tearDown(self) -> None:
         reset_sequences()
 
-    def test_create_scenario_success(self):
+    def test_create_scenario_success(self) -> None:
         """Verifies create_scenario invokes scenario generator registered in registry."""
         user_factory = define_factory(
             UserModel,
@@ -298,9 +298,9 @@ class TestScenarioComposer(unittest.TestCase):
         self.assertEqual(result["member"].id, 2)
         self.assertEqual(result["member"].role, "MEMBER")
 
-    def test_create_scenario_missing_registration_raises_informative_error(self):
+    def test_create_scenario_missing_registration_raises_informative_error(self) -> None:
         """[ERR-PY-SCEN-02]: Unregistered factory/scenario raises KeyError with available keys."""
-        registry = {
+        registry: Dict[str, Callable[[], Dict[str, Any]]] = {
             "scenario_alpha": lambda: {},
             "scenario_beta": lambda: {},
         }
@@ -315,15 +315,15 @@ class TestScenarioComposer(unittest.TestCase):
 
 
 class TestFileConventionsAndSymlink(unittest.TestCase):
-    """Verifies resource file conventions and symlink alias."""
+    """Verifies canonical Python factory template resource file exists without hyphenated duplicate."""
 
-    def test_resource_files_exist(self):
-        """Verifies skills/scenario/resources/factory_template.py and alias factory-template.py exist."""
+    def test_resource_files_exist(self) -> None:
+        """Verifies skills/scenario/resources/factory_template.py exists and duplicate factory-template.py is removed."""
         mod_file = RESOURCES_DIR / "factory_template.py"
         alias_file = RESOURCES_DIR / "factory-template.py"
 
         self.assertTrue(mod_file.exists(), f"Missing {mod_file}")
-        self.assertTrue(alias_file.exists(), f"Missing alias {alias_file}")
+        self.assertFalse(alias_file.exists(), f"Duplicate alias should be removed: {alias_file}")
 
 
 # ============================================================================
@@ -389,7 +389,7 @@ class SqlEmployee(SqlTestBase):
 class TestTopologicalSortModels(unittest.TestCase):
     """Verifies [PY-SCEN-03] and [EDGE-PY-SCEN-01] model dependency analysis and topological sorting."""
 
-    def test_topological_sort_linear_and_dag_hierarchy(self):
+    def test_topological_sort_linear_and_dag_hierarchy(self) -> None:
         """[PY-SCEN-03]: Sorts table insertions in topological foreign-key order (parent before child)."""
         # Given arbitrary order: Project depends on Tenant and User; User depends on Tenant.
         models = [SqlProject, SqlUser, SqlTenant]
@@ -398,7 +398,7 @@ class TestTopologicalSortModels(unittest.TestCase):
         # Tenant must precede User, and User must precede Project
         self.assertEqual(list(sorted_models), [SqlTenant, SqlUser, SqlProject])
 
-    def test_topological_sort_detects_self_referential_dependency(self):
+    def test_topological_sort_detects_self_referential_dependency(self) -> None:
         """[EDGE-PY-SCEN-01]: Detects self-referential relationships and enables two-pass insertion."""
         # SqlUser has manager_id -> SqlUser.id
         sorted_models = topological_sort_models([SqlUser, SqlTenant])
@@ -408,7 +408,7 @@ class TestTopologicalSortModels(unittest.TestCase):
         two_pass_fields = getattr(sorted_models, "two_pass_fields", [])
         self.assertTrue(any(f.fk_column == "manager_id" for f in two_pass_fields))
 
-    def test_topological_sort_unresolvable_circular_dependency_raises_error(self):
+    def test_topological_sort_unresolvable_circular_dependency_raises_error(self) -> None:
         """[EDGE-PY-SCEN-01]: Non-nullable mutual dependencies raise descriptive TopologicalSortError."""
         with self.assertRaises(TopologicalSortError) as ctx:
             topological_sort_models([SqlNodeA, SqlNodeB])
@@ -417,7 +417,7 @@ class TestTopologicalSortModels(unittest.TestCase):
         self.assertTrue("Circular" in err_msg or "cycle" in err_msg.lower())
         self.assertTrue("SqlNodeA" in err_msg or "sql_node_a" in err_msg)
 
-    def test_topological_sort_resolves_circular_with_nullable_fk(self):
+    def test_topological_sort_resolves_circular_with_nullable_fk(self) -> None:
         """[EDGE-PY-SCEN-01]: Resolves mutual cycle with nullable FK via two-pass insertion strategy."""
         plan = topological_sort_models([SqlCompany, SqlEmployee])
 
@@ -431,16 +431,16 @@ class TestTopologicalSortModels(unittest.TestCase):
 class TestRelationalDatabaseSeeder(unittest.TestCase):
     """Verifies [PY-SCEN-03], [ERR-PY-SCEN-03], and [EDGE-PY-SCEN-01] database seeding and rollback."""
 
-    def setUp(self):
+    def setUp(self) -> None:
         self.engine = create_engine("sqlite:///:memory:")
         SqlTestBase.metadata.create_all(self.engine)
         self.session_factory = sessionmaker(bind=self.engine)
         reset_sequences()
 
-    def tearDown(self):
+    def tearDown(self) -> None:
         self.engine.dispose()
 
-    def test_seeder_persists_in_topological_order_and_propagates_fks(self):
+    def test_seeder_persists_in_topological_order_and_propagates_fks(self) -> None:
         """[PY-SCEN-03]: Seeds entities in topological order and dynamically propagates foreign keys."""
         with self.session_factory() as session:
             seeder = create_db_seeder(session)
@@ -469,9 +469,10 @@ class TestRelationalDatabaseSeeder(unittest.TestCase):
             # Verify records exist in DB
             db_user = session.get(SqlUser, seeded_user.id)
             self.assertIsNotNone(db_user)
+            assert db_user is not None
             self.assertEqual(db_user.email, "commander@lunar.corp")
 
-    def test_seeder_transaction_rollback_on_constraint_failure(self):
+    def test_seeder_transaction_rollback_on_constraint_failure(self) -> None:
         """[ERR-PY-SCEN-03]: Database insert constraint violation triggers session.rollback() and re-raises."""
         with self.session_factory() as session:
             seeder = create_db_seeder(session)
@@ -490,7 +491,7 @@ class TestRelationalDatabaseSeeder(unittest.TestCase):
             # Verify transaction was rolled back and session has no uncommitted pending objects
             self.assertEqual(len(session.new), 0)
 
-    def test_seeder_two_pass_circular_and_self_referential_resolution(self):
+    def test_seeder_two_pass_circular_and_self_referential_resolution(self) -> None:
         """[EDGE-PY-SCEN-01]: Executes two-pass insertion for circular and self-referential relationships."""
         with self.session_factory() as session:
             seeder = create_db_seeder(session)

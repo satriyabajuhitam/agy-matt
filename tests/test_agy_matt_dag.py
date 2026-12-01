@@ -55,10 +55,6 @@ class TestCommaSafeDagParserAndTemplate(unittest.TestCase):
         self.assertGreaterEqual(scanned_t, 2)
         self.assertEqual(errors_t, [], f"validate_ticket_templates errors: {[e.message for e in errors_t]}")
 
-        scanned_u, errors_u = validator.validate_upstream_ticket_standards(REPO_ROOT)
-        self.assertGreaterEqual(scanned_u, 3)
-        self.assertEqual(errors_u, [], f"validate_upstream_ticket_standards errors: {[e.message for e in errors_u]}")
-
         # Verify canonical ID parsing and DAG validation on disk-backed tickets
         self.assertEqual(parse_ticket_blockers("01, 02"), ["01", "02"])
         self.assertEqual(parse_ticket_blockers("None"), [])

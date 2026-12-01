@@ -1,5 +1,8 @@
 # ADR 0002: Adaptive Lifecycle Hooks and Swarm Hygiene
 
+## Status
+Accepted — Calibrated by [ADR 0059](./0059-native-first-alignment-anti-bloat-and-structural-validation.md)
+
 ## Context
 The `agy-matt` plugin enforces strict verification as proof and autonomous subagent execution. However:
 1. `hooks.json` previously hardcoded a single validation command (`scripts/verify-plugin-integrity.sh`), failing or staying silent when `agy-matt` was enabled in target codebases with diverse stacks (TypeScript, Node/pnpm/bun, Rust, Go, Python).

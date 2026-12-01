@@ -1,7 +1,7 @@
 # ADR 0036: Guarded Autonomous Swarm Pipeline & Anti-Tautology Invariants
 
 ## Status
-Accepted (Builds upon [ADR 0030](./0030-return-to-manual-operator-controlled-main-flow.md) and [ADR 0035](./0035-lean-on-disk-task-graph-and-brain-mirroring-deprecation.md) by introducing single-session autonomous pipeline orchestration on top of the Filesystem-as-Truth lifecycle)
+Superseded by [ADR 0050-A](./0050-decommission-implement-spec-and-swarm-main-flow-optimizations.md) (originally Accepted; built upon [ADR 0030](./0030-return-to-manual-operator-controlled-main-flow.md) and [ADR 0035](./0035-lean-on-disk-task-graph-and-brain-mirroring-deprecation.md))
 
 ## Context
 Following the deprecation of cross-conversation ConnectRPC signaling in [ADR 0030](./0030-return-to-manual-operator-controlled-main-flow.md), the system restored the Manual Operator-Controlled Main Flow. While manual flow achieved pristine stability, eliminated socket timeouts, and produced consistently high-quality architecture, real-world development of multi-ticket specifications (5–10 tickets) introduced significant human operator fatigue:

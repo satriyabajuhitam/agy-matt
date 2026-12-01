@@ -7,56 +7,82 @@ Progress Observability engine for agy-matt.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+import argparse
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import time
 from typing import TextIO
 
 from .dag import (
+    NON_TICKET_FILES,
+    SEAM_LINE_RE,
+    TICKET_STEM_RE,
     DagCycleError,
     compute_active_frontier,
+    parse_ticket_markdown,
     strip_fenced_code_blocks,
+    strip_status_decorations,
     validate_dag,
 )
 from .phase import ReconciliationSummary, _ticket_sort_key, reconcile_feature
 from .renderer import ScaffoldEmptyError, write_task_graph
 from .state import (
     FeatureState,
+    PathConfinementError,
+    PhaseState,
+    StateConflictError,
     StateError,
+    StatePersistenceError,
+    TicketState,
     _normalize_ticket_id as _state_normalize_ticket_id,
     claim_ticket,
+    load_state,
+    resolve_confined_path,
+    resolve_feature_dir,
+    resolve_workspace_root,
+    save_state,
     unclaim_ticket,
 )
 
 __all__ = [
     "DEFAULT_HEARTBEAT_INTERVAL_SECONDS",
+    "DEFAULT_MAX_CONCURRENCY",
     "DEFAULT_POLL_INTERVAL_SECONDS",
+    "DEFAULT_SAFE_CONCURRENCY",
     "DEFAULT_STALL_TIMEOUT_SECONDS",
     "ActivityProbeResult",
+    "SpawnTabResult",
     "WaveLoopOutcome",
+    "build_spawn_parser",
+    "build_worker_prompt",
+    "enforce_one_way_contract",
+    "extract_conversation_id_from_payload",
     "format_progress_heartbeat",
     "is_worker_quiescent",
     "probe_worker_activity",
     "resolve_transcript_path",
+    "resolve_worker_model",
     "run_multi_wave_loop",
+    "spawn_conversation_tab",
+    "spawn_main",
+    "validate_worker_model",
 ]
 
 DEFAULT_STALL_TIMEOUT_SECONDS: int = 600
 DEFAULT_HEARTBEAT_INTERVAL_SECONDS: float = 60.0
 DEFAULT_POLL_INTERVAL_SECONDS: float = 2.0
+DEFAULT_MAX_CONCURRENCY: int = 5
+DEFAULT_SAFE_CONCURRENCY: int = 1
 
 _CONV_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")
-_SEAM_LINE_RE = re.compile(
-    r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*Seam:\*\*|Seam:)[ \t]*([^\n\r]+)$",
-    re.MULTILINE | re.IGNORECASE,
-)
 _MARKDOWN_LINK_RE = re.compile(r"^\[([^\]]+)\]\(([^)]+)\)")
 _RESOLVED_STATUSES: frozenset[str] = frozenset(
     {"resolved", "closed", "completed", "done"}
@@ -65,7 +91,6 @@ _IN_PROGRESS_STATUSES: frozenset[str] = frozenset({"in-progress", "in_progress"}
 _NON_SPAWNABLE_STATUSES: frozenset[str] = frozenset(
     {"wontfix", "escalated-to-human", "escalated", "needs-info", "ready-for-human"}
 )
-_STATUS_EMOJIS: tuple[str, ...] = ("✅", "🟡", "⏳", "⬜", "⚠️", "🔄", "⏭️")
 _SOURCE_PRIORITY: dict[str, int] = {
     "transcript.jsonl": 6,
     "execution-state.json": 5,
@@ -128,11 +153,7 @@ def _normalize_ticket_id(ticket_id: str) -> str:
 
 
 def _strip_status(raw_status: str) -> str:
-    cleaned = raw_status.strip().strip("`*_ ")
-    for prefix in _STATUS_EMOJIS:
-        if cleaned.startswith(prefix):
-            cleaned = cleaned[len(prefix) :].strip("`*_ ")
-    return cleaned.lower().replace(" ", "-")
+    return strip_status_decorations(raw_status).lower().replace(" ", "-")
 
 
 def _is_resolved(raw_status: str) -> bool:
@@ -636,7 +657,7 @@ def _get_ticket_seam_file(
         try:
             if ticket_path.is_file():
                 non_fenced = strip_fenced_code_blocks(ticket_path.read_text(encoding="utf-8"))
-                m = _SEAM_LINE_RE.search(non_fenced)
+                m = SEAM_LINE_RE.search(non_fenced)
                 if m:
                     raw_seam = m.group(1).strip()
         except (PermissionError, OSError):
@@ -1201,3 +1222,763 @@ def run_multi_wave_loop(
             )
 
         sleeper(poll_interval)
+
+
+_UUID_RE = re.compile(
+    r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
+)
+_CANONICAL_TICKET_CMD_RE = re.compile(
+    r"^/implement\s+(\.scratch/[A-Za-z0-9][A-Za-z0-9._-]*/issues/[A-Za-z0-9][A-Za-z0-9._-]*\.md)(?=\s|$)"
+)
+_ONE_WAY_IPC_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?i)\bagentapi\s+send(?:-message|_message)?\b"), "agentapi send-message directive"),
+    (re.compile(r"(?i)\bagentapi_client(?:\.py)?(?:\s+send\b|\b)"), "agentapi_client IPC instruction"),
+    (re.compile(r"(?i)\bconnectrpc\b"), "connectrpc cross-conversation channel"),
+    (re.compile(r"(?i)\bcommandCenterConversationId\b"), "commandCenterConversationId pointer"),
+    (re.compile(r"(?i)\b--callback(?:=|\s+)"), "--callback return parameter"),
+    (re.compile(r"(?i)\bcallback(?:_url)?\s*="), "callback_url return hook"),
+    (re.compile(r"(?i)\bwebhook\b"), "webhook callback directive"),
+    (re.compile(r"(?i)\bnotify[-_]parent\b"), "notify-parent return directive"),
+    (re.compile(r"(?i)\breport[-_]back\s*:\s*agentapi\b"), "report-back agentapi directive"),
+    (re.compile(r"(?i)\breturn[-_]signal\b"), "return-signal directive"),
+    (re.compile(r"(?i)\bipc[-_]channel\b"), "ipc-channel directive"),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class SpawnTabResult:
+    """Outcome of spawning one isolated worker conversation tab via agentapi."""
+
+    success: bool
+    ticket_id: str
+    conversation_id: str | None
+    fallback_command: str | None
+    prompt: str
+    model: str
+    title: str
+    diagnostic: str
+
+
+def validate_worker_model(model: str | None) -> str:
+    """Validate that a worker model parameter is a non-empty string."""
+    if model is None or not str(model).strip():
+        raise ValueError("Model argument cannot be empty string.")
+    return str(model).strip()
+
+
+def resolve_worker_model(
+    model_override: str | None = None,
+    env: Mapping[str, str] | None = None,
+    default_model: str = "inherit",
+) -> str:
+    """Resolve worker model tier following CLI override > AGY_WORKER_MODEL > 'inherit'."""
+    if model_override is not None and model_override.strip():
+        return model_override.strip()
+    active_env = os.environ if env is None else env
+    env_val = active_env.get("AGY_WORKER_MODEL")
+    if env_val is not None and env_val.strip():
+        return env_val.strip()
+    if default_model.strip():
+        return default_model.strip()
+    raise ValueError("Resolved worker model cannot be empty string.")
+
+
+def enforce_one_way_contract(prompt: str | None) -> list[str]:
+    """Return list of forbidden cross-conversation IPC directives in worker prompt."""
+    raw_prompt = "" if prompt is None else str(prompt)
+    scan_text = raw_prompt
+    m_ticket = _CANONICAL_TICKET_CMD_RE.match(raw_prompt)
+    if m_ticket and ".." not in m_ticket.group(1):
+        scan_text = raw_prompt[m_ticket.end() :]
+
+    violations: list[str] = []
+    for pattern, label in _ONE_WAY_IPC_PATTERNS:
+        match = pattern.search(scan_text)
+        if match:
+            violations.append(f"{label} ('{match.group(0)}')")
+    return violations
+
+
+def extract_conversation_id_from_payload(payload: object) -> str | None:
+    """Extract conversation UUID from agentapi stdout or JSON object payload."""
+    if not payload:
+        return None
+
+    data: object = None
+    if isinstance(payload, str):
+        raw_str = payload.strip()
+        try:
+            data = json.loads(raw_str)
+        except ValueError:
+            start = raw_str.find("{")
+            end = raw_str.rfind("}")
+            if start != -1 and end > start:
+                try:
+                    data = json.loads(raw_str[start : end + 1])
+                except ValueError:
+                    data = None
+        if data is None:
+            uuid_match = _UUID_RE.search(raw_str)
+            return uuid_match.group(0) if uuid_match else None
+    elif isinstance(payload, dict):
+        data = payload
+
+    if isinstance(data, dict):
+        resp = data.get("response")
+        if isinstance(resp, dict):
+            new_conv = resp.get("newConversation") or resp.get("new_conversation")
+            if isinstance(new_conv, dict):
+                cid = new_conv.get("conversationId") or new_conv.get("conversation_id")
+                if isinstance(cid, str) and cid.strip():
+                    return cid.strip()
+            cid = resp.get("conversationId") or resp.get("conversation_id")
+            if isinstance(cid, str) and cid.strip():
+                return cid.strip()
+
+        new_conv = data.get("newConversation") or data.get("new_conversation")
+        if isinstance(new_conv, dict):
+            cid = new_conv.get("conversationId") or new_conv.get("conversation_id")
+            if isinstance(cid, str) and cid.strip():
+                return cid.strip()
+
+        cid = data.get("conversationId") or data.get("conversation_id")
+        if isinstance(cid, str) and cid.strip():
+            return cid.strip()
+
+    if isinstance(payload, str):
+        uuid_match = _UUID_RE.search(payload)
+        if uuid_match:
+            return uuid_match.group(0)
+    return None
+
+
+def _resolve_ticket_file(feature_dir: Path, raw_ticket: str) -> Path | None:
+    issues_dir = feature_dir / "issues"
+    if not issues_dir.is_dir():
+        return None
+    norm = _normalize_ticket_id(raw_ticket)
+    cand = issues_dir / Path(raw_ticket).name
+    if cand.is_file():
+        return cand
+    matches = sorted(issues_dir.glob(f"{norm}.md")) or sorted(issues_dir.glob(f"{norm}-*.md"))
+    if not matches and norm.isdigit():
+        unpadded = str(int(norm))
+        matches = sorted(issues_dir.glob(f"{unpadded}.md")) or sorted(issues_dir.glob(f"{unpadded}-*.md"))
+    return matches[0] if matches else None
+
+
+def build_worker_prompt(
+    ticket_path: str | Path,
+    *,
+    feature_dir: Path | str | None = None,
+    root_dir: Path | str | None = None,
+) -> str:
+    """Synthesize the 1-line starter prompt '/implement .scratch/<slug>/issues/<NN>-<slug>.md'."""
+    raw = str(ticket_path).strip()
+    if not raw:
+        raise ValueError("Ticket path cannot be empty.")
+
+    if "\n" in raw:
+        m_cmd = re.search(r"/implement\s+([^\s`'\"]+)", raw)
+        if m_cmd:
+            raw = m_cmd.group(1).strip()
+        else:
+            m_path = re.search(r"(\.scratch/[^\s`'\"]+issues/[0-9]{1,3}[^\s`'\"]*\.md)", raw)
+            if m_path:
+                raw = m_path.group(1).strip()
+            else:
+                raise ValueError("Unable to extract ticket path from prompt sediment.")
+
+    raw = raw.strip().strip("'\"`").strip()
+    if raw.startswith("/implement "):
+        raw = raw[len("/implement ") :].strip().strip("'\"`").strip()
+
+    p = Path(raw)
+    if ".scratch" in p.parts:
+        idx = p.parts.index(".scratch")
+        return f"/implement {Path(*p.parts[idx:]).as_posix()}"
+
+    resolved_feature: Path | None = None
+    if feature_dir is not None:
+        resolved_feature = Path(feature_dir).resolve()
+    elif root_dir is not None:
+        try:
+            resolved_feature = resolve_feature_dir(Path(root_dir))
+        except StateError:
+            resolved_feature = None
+
+    if resolved_feature is not None:
+        ticket_file = _resolve_ticket_file(resolved_feature, raw)
+        if ticket_file is not None:
+            if ".scratch" in ticket_file.parts:
+                idx = ticket_file.parts.index(".scratch")
+                return f"/implement {Path(*ticket_file.parts[idx:]).as_posix()}"
+            return f"/implement .scratch/{resolved_feature.name}/issues/{ticket_file.name}"
+        return f"/implement .scratch/{resolved_feature.name}/issues/{Path(raw).name}"
+
+    clean_path = p.as_posix().lstrip("./")
+    if not clean_path.startswith(".scratch/"):
+        clean_path = f".scratch/feature/issues/{clean_path}"
+    return f"/implement {clean_path}"
+
+
+def _extract_ticket_title(ticket_path: Path) -> str:
+    try:
+        for line in ticket_path.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if stripped.startswith("#"):
+                m = re.match(
+                    r"^#+\s*(?:(?:Ticket|Tiket)\s*[-:]?\s*)?(?:\d+)?[:\-\s]*(.*)$",
+                    stripped,
+                    re.IGNORECASE,
+                )
+                if m and m.group(1).strip():
+                    return m.group(1).strip()
+                return stripped.lstrip("#").strip()
+    except OSError:
+        pass
+    return ""
+
+
+def spawn_conversation_tab(
+    ticket_id: str,
+    *,
+    model: str = "inherit",
+    root_dir: Path,
+    feature_dir: Path,
+    executable: str | Sequence[str] | None = None,
+    env: Mapping[str, str] | None = None,
+    timeout: float = 30.0,
+) -> SpawnTabResult:
+    """Spawn a fresh one-way worker conversation tab via `agentapi new-conversation`."""
+    tid = _normalize_ticket_id(ticket_id)
+    resolved_model = validate_worker_model(model)
+    ticket_file = _resolve_ticket_file(feature_dir, tid)
+    prompt_val = build_worker_prompt(
+        ticket_file if ticket_file is not None else tid,
+        feature_dir=feature_dir,
+        root_dir=root_dir,
+    )
+    raw_title = _extract_ticket_title(ticket_file) if ticket_file is not None else ""
+    title_val = f"Tiket-{tid}: {raw_title}" if raw_title else f"Tiket-{tid}"
+
+    active_env = dict(os.environ) if env is None else dict(env)
+    active_exec = executable or active_env.get("AGENTAPI_PATH") or active_env.get("AGENTAPI_BIN") or "agentapi"
+    is_live_host_agentapi = (
+        executable is None
+        and not active_env.get("AGENTAPI_PATH")
+        and not active_env.get("AGENTAPI_BIN")
+    )
+    if active_env.get("AGY_SPAWN_TABS") == "0" or (
+        active_env.get("AGY_TEST_MODE") == "1" and is_live_host_agentapi
+    ):
+        fallback_block = f"````bash\n{prompt_val}\n````"
+        return SpawnTabResult(
+            success=False,
+            ticket_id=tid,
+            conversation_id=None,
+            fallback_command=fallback_block,
+            prompt=prompt_val,
+            model=resolved_model,
+            title=title_val,
+            diagnostic=f"Tab spawning skipped by environment safeguard.\n{fallback_block}",
+        )
+
+    violations = enforce_one_way_contract(prompt_val)
+    if violations:
+        return SpawnTabResult(
+            success=False,
+            ticket_id=tid,
+            conversation_id=None,
+            fallback_command=f"````bash\n{prompt_val}\n````",
+            prompt=prompt_val,
+            model=resolved_model,
+            title=title_val,
+            diagnostic=f"🛑 [ERR-ONE-WAY-CONTRACT] Forbidden IPC directives: {', '.join(violations)}",
+        )
+
+    base_cmd: list[str]
+    if isinstance(active_exec, (list, tuple)):
+        base_cmd = [str(part) for part in active_exec]
+    elif " " in str(active_exec):
+        base_cmd = shlex.split(str(active_exec))
+    else:
+        base_cmd = [str(active_exec)]
+
+    model_flags = [f"--model={resolved_model}"] if resolved_model != "inherit" else []
+    cmd = base_cmd + ["new-conversation", f"--title={title_val}"] + model_flags + [prompt_val]
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=active_env,
+            cwd=str(root_dir),
+        )
+        if proc.returncode != 0:
+            err_txt = proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
+            return SpawnTabResult(
+                success=False,
+                ticket_id=tid,
+                conversation_id=None,
+                fallback_command=f"````bash\n{prompt_val}\n````",
+                prompt=prompt_val,
+                model=resolved_model,
+                title=title_val,
+                diagnostic=f"🛑 [ERR-SPAWN-FAILED] agentapi exited with code {proc.returncode}: {err_txt}",
+            )
+        conv_id = extract_conversation_id_from_payload(proc.stdout)
+        if not conv_id:
+            return SpawnTabResult(
+                success=False,
+                ticket_id=tid,
+                conversation_id=None,
+                fallback_command=f"````bash\n{prompt_val}\n````",
+                prompt=prompt_val,
+                model=resolved_model,
+                title=title_val,
+                diagnostic=f"🛑 [ERR-SPAWN-FAILED] No conversationId in agentapi output: {proc.stdout.strip()}",
+            )
+        return SpawnTabResult(
+            success=True,
+            ticket_id=tid,
+            conversation_id=conv_id,
+            fallback_command=None,
+            prompt=prompt_val,
+            model=resolved_model,
+            title=title_val,
+            diagnostic=f"Conversation tab spawned for ticket {tid} (conversationId: {conv_id}).",
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return SpawnTabResult(
+            success=False,
+            ticket_id=tid,
+            conversation_id=None,
+            fallback_command=f"````bash\n{prompt_val}\n````",
+            prompt=prompt_val,
+            model=resolved_model,
+            title=title_val,
+            diagnostic=f"🛑 [ERR-SPAWN-FAILED] Failed executing agentapi: {exc}",
+        )
+
+
+def _bootstrap_spawn_state(feature_dir: Path, workspace_root: Path) -> FeatureState:
+    try:
+        return load_state(feature_dir)
+    except FileNotFoundError:
+        pass
+
+    issues_dir = feature_dir / "issues"
+    if issues_dir.is_symlink():
+        raise PathConfinementError(f"Symlinked issues directory rejected: '{issues_dir}'")
+    if not issues_dir.is_dir():
+        raise FileNotFoundError(
+            f"State file not found and no issues/ directory exists in '{feature_dir}'"
+        )
+    confined_issues = resolve_confined_path(
+        feature_dir, issues_dir, must_exist=True, allow_equal=False, check_readable=True
+    )
+
+    tickets: dict[str, TicketState] = {}
+    for md_path in sorted(confined_issues.glob("*.md")):
+        if md_path.name.lower() in NON_TICKET_FILES:
+            continue
+        if md_path.is_symlink():
+            raise PathConfinementError(f"Symlinked ticket file rejected: '{md_path}'")
+        if not md_path.is_file():
+            continue
+        meta = parse_ticket_markdown(md_path)
+        status = _strip_status(meta.status) or "ready-for-agent"
+        tickets[meta.tid] = TicketState(
+            file=md_path.name,
+            title=meta.title,
+            blockers=list(meta.blockers),
+            seam=meta.seam,
+            status=status,
+            commitSha=None,
+        )
+
+    if not tickets:
+        raise ScaffoldEmptyError(f"[ERR-SCAFFOLD-EMPTY] No ticket files found in '{issues_dir}'.")
+
+    slug = feature_dir.name
+    now = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    total = len(tickets)
+    resolved_cnt = sum(1 for t in tickets.values() if _is_resolved(t.status))
+    state = FeatureState(
+        schemaVersion=2,
+        feature=slug,
+        title=slug.replace("-", " ").title(),
+        mission=f"Deliver {slug}.",
+        branch="main",
+        createdAt=now,
+        updatedAt=now,
+        activePhase="implementation",
+        phases={
+            "1": PhaseState(status="✅ completed", deliverable="`GLOSSARY.md`"),
+            "2": PhaseState(status="✅ completed", deliverable=f"`.scratch/{slug}/spec.md`"),
+            "3": PhaseState(status="✅ completed", deliverable=f"`.scratch/{slug}/issues/*.md`"),
+            "4": PhaseState(
+                status=f"🟡 in-progress ({resolved_cnt}/{total} resolved)",
+                deliverable="Verified Commits on HEAD",
+            ),
+            "5": PhaseState(status="⬜ pending", deliverable=f"`.scratch/{slug}/code-review.md`"),
+            "6": PhaseState(status="⬜ pending", deliverable=f"`.scratch/{slug}/security-audit.md`"),
+            "7": PhaseState(status="⬜ pending", deliverable="Draft PR & Spec Reconciliation"),
+        },
+        tickets=tickets,
+        reviewedCommits=[],
+    )
+    save_state(feature_dir, state)
+    return state
+
+
+def _parse_explicit_targets(raw_items: Sequence[str]) -> list[str]:
+    targets: list[str] = []
+    for item in raw_items:
+        for tok in re.split(r"[\s,]+", str(item).strip()):
+            clean = tok.strip().lstrip("#")
+            if not clean:
+                continue
+            if clean.lower().startswith(("ticket-", "tiket-")):
+                clean = clean.split("-", 1)[1].strip()
+            if clean.endswith(".md"):
+                m_stem = TICKET_STEM_RE.match(Path(clean).stem)
+                clean = f"{int(m_stem.group(1)):02d}" if m_stem else Path(clean).stem
+            elif clean.isdigit():
+                clean = f"{int(clean):02d}"
+            if clean and clean not in targets:
+                targets.append(clean)
+    return targets
+
+
+def build_spawn_parser(discovered_root: Path | None = None) -> argparse.ArgumentParser:
+    """Build the canonical CLI argument parser for `agy-matt spawn`."""
+    root_default = str(discovered_root) if discovered_root is not None else None
+    parser = argparse.ArgumentParser(
+        prog="agy-matt spawn",
+        description="Command Center Tab Spawner & Multi-Wave Ticket Orchestration CLI.",
+    )
+    parser.add_argument("tickets", nargs="*", default=[], help="Target ticket IDs")
+    parser.add_argument("--feature", "--feature-slug", dest="feature", default=None, help="Active feature slug under .scratch/")
+    parser.add_argument("--feature-dir", dest="feature_dir", default=None, help="Explicit path to .scratch/<feature-slug>")
+    parser.add_argument("--tracker-dir", dest="tracker_dir", default=None, help="Explicit path to feature issues directory")
+    parser.add_argument("--root", default=root_default, help="Workspace or repository root directory")
+    parser.add_argument("--frontier", action="store_true", help="Spawn unblocked frontier tickets")
+    parser.add_argument("--limit", "--batch-size", dest="limit", type=int, default=None, help="Limit frontier batch size")
+    parser.add_argument("--allow-shared-tree", dest="allow_shared_tree", action="store_true", help="Opt in to >1 concurrent worker tabs on a shared working tree")
+    parser.add_argument("--single-wave", dest="single_wave", action="store_true", help="Exit native watch loop after first spawned wave resolves")
+    parser.add_argument("--force", action="store_true", help="Override concurrency ceiling (>5 tabs)")
+    parser.add_argument("--unclaim", "--reset", dest="unclaim", nargs="?", const=True, default=None, help="Release ticket claim")
+    parser.add_argument("--auto", action="store_true", help="Enable autonomous reactive auto-chaining")
+    parser.add_argument("--watch", "--watcher", dest="watch", action="store_true", help="Run in-process wave watcher")
+    parser.add_argument("--native-watch", dest="native_watch", action="store_true", help="Run in-process multi-wave watch loop")
+    parser.add_argument("--timeout", type=int, default=3600, help="Watcher timeout in seconds (default: 3600)")
+    parser.add_argument(
+        "--stall-timeout",
+        dest="stall_timeout",
+        type=int,
+        default=DEFAULT_STALL_TIMEOUT_SECONDS,
+        help=f"Worker stall timeout in seconds (default: {DEFAULT_STALL_TIMEOUT_SECONDS})",
+    )
+    parser.add_argument("--model", default=None, help="LLM model name (default: inherit)")
+    parser.add_argument("--app-data-dir", dest="app_data_dir", default=None, help=argparse.SUPPRESS)
+    return parser
+
+
+def spawn_main(
+    argv: Sequence[str] | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    executable: str | Sequence[str] | None = None,
+) -> int:
+    """Native stdlib entrypoint for `agy-matt spawn`."""
+    arg_list = list(sys.argv[1:] if argv is None else argv)
+    parser = build_spawn_parser()
+    if any(arg in ("-h", "--help") for arg in arg_list):
+        parser.print_help(sys.stdout)
+        return 0
+
+    try:
+        args = parser.parse_args(arg_list)
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else 2
+
+    active_env = dict(os.environ) if env is None else dict(env)
+    try:
+        if args.model is not None:
+            validate_worker_model(args.model)
+        resolved_model = resolve_worker_model(args.model, env=active_env)
+    except ValueError as exc:
+        sys.stderr.write(f"🛑 [ERR-CONFIG-FAILED] Invalid model configuration: {exc}\n")
+        return 1
+
+    if args.stall_timeout <= 0:
+        sys.stderr.write(
+            f"🛑 [ERR-CONFIG-FAILED] Invalid --stall-timeout value ({args.stall_timeout}): "
+            "must be greater than 0 seconds.\n"
+        )
+        return 1
+
+    try:
+        ws_root = resolve_workspace_root(args.root)
+        feature_dir = resolve_feature_dir(
+            ws_root,
+            feature=args.feature,
+            feature_dir=args.feature_dir,
+            tracker_dir=args.tracker_dir,
+        )
+    except PathConfinementError as exc:
+        sys.stderr.write(f"Error: {exc}\n")
+        return 2
+    except (StateError, OSError) as exc:
+        sys.stderr.write(f"Error: {exc}\n")
+        return 1
+
+    is_unclaim = args.unclaim is not None
+    is_frontier = bool(args.frontier)
+    allow_shared_tree = bool(args.allow_shared_tree)
+    explicit_targets = [] if is_unclaim else _parse_explicit_targets(args.tickets)
+
+    if len(explicit_targets) > DEFAULT_SAFE_CONCURRENCY and not allow_shared_tree:
+        sys.stderr.write(
+            f"🛑 [ERR-SHARED-TREE-CONC] Refusing to spawn {len(explicit_targets)} concurrent worker tabs "
+            f"({', '.join(explicit_targets)}) on a shared working tree without '--allow-shared-tree'.\n"
+        )
+        return 1
+
+    if is_unclaim:
+        unclaim_raw: list[str] = []
+        if isinstance(args.unclaim, str) and args.unclaim:
+            unclaim_raw.append(args.unclaim)
+        unclaim_raw.extend(args.tickets)
+        to_unclaim = _parse_explicit_targets(unclaim_raw)
+        if not to_unclaim:
+            sys.stderr.write("🛑 [ERR-UNCLAIM-FAILED] Ticket identifier is required for --unclaim.\n")
+            return 1
+        try:
+            _bootstrap_spawn_state(feature_dir, ws_root)
+            for tid in to_unclaim:
+                unclaim_ticket(feature_dir, tid, target_status="ready-for-agent")
+                _unlink_spawn_claim_token(feature_dir, tid)
+            if (feature_dir / "issues").is_dir():
+                write_task_graph(feature_dir)
+            sys.stdout.write(f"✓ Unclaimed ticket(s): {', '.join(to_unclaim)}\n")
+            return 0
+        except (StateError, OSError, ScaffoldEmptyError) as exc:
+            sys.stderr.write(f"🛑 [ERR-UNCLAIM-FAILED] {exc}\n")
+            return 1
+
+    is_live_host_agentapi = (
+        executable is None
+        and not active_env.get("AGENTAPI_PATH")
+        and not active_env.get("AGENTAPI_BIN")
+    )
+    is_live_test_dry_run = bool(
+        is_frontier
+        and active_env.get("AGY_TEST_MODE") == "1"
+        and is_live_host_agentapi
+        and active_env.get("AGY_SPAWN_TABS") not in ("0", "1")
+    )
+
+    try:
+        state = _bootstrap_spawn_state(feature_dir, ws_root)
+        if not is_live_test_dry_run:
+            summary = reconcile_feature(feature_dir, repo_dir=ws_root, render=True)
+            state = summary.state
+    except (StateError, DagCycleError, ScaffoldEmptyError, FileNotFoundError, OSError) as exc:
+        sys.stderr.write(f"🛑 [ERR-CLAIM-FAILED] {exc}\n")
+        return 1
+
+    dag_payload = _build_dag_payload(state)
+    dag_check = validate_dag(dag_payload, raise_on_cycle=False)
+    if not dag_check.is_valid:
+        sys.stderr.write(f"🛑 [ERR-DAG-CYCLE] {dag_check.diagnostic}\n")
+        return 1
+
+    if args.watch and not is_frontier and not explicit_targets:
+        has_explicit_timeout = any(a == "--timeout" or a.startswith("--timeout=") for a in arg_list)
+        max_wall = float(args.timeout) if has_explicit_timeout else None
+        max_conc = (
+            int(args.limit)
+            if allow_shared_tree and args.limit and args.limit > 0
+            else (DEFAULT_MAX_CONCURRENCY if allow_shared_tree else DEFAULT_SAFE_CONCURRENCY)
+        )
+        outcome = run_multi_wave_loop(
+            feature_dir,
+            stall_timeout=float(args.stall_timeout),
+            single_wave=bool(args.single_wave),
+            allow_shared_tree=allow_shared_tree,
+            max_concurrency=max_conc,
+            max_wall_timeout=max_wall,
+            app_data_dir=args.app_data_dir or active_env.get("AGY_APP_DATA_DIR"),
+            workspace_root=ws_root,
+        )
+        return outcome.exit_code
+
+    target_tickets: list[str] = []
+    if is_frontier:
+        frontier_ids = compute_active_frontier(dag_payload, exclude_in_progress=True)
+        for tid in frontier_ids:
+            if not _is_non_spawnable(state.tickets[tid].status) and tid not in target_tickets:
+                target_tickets.append(tid)
+    for tid in explicit_targets:
+        if tid not in target_tickets:
+            target_tickets.append(tid)
+
+    advisories: list[str] = []
+    if is_frontier and not allow_shared_tree and len(target_tickets) > DEFAULT_SAFE_CONCURRENCY:
+        total_frontier = len(target_tickets)
+        target_tickets = target_tickets[:DEFAULT_SAFE_CONCURRENCY]
+        advisories.append(
+            f"ℹ️ [CONC-SAFE-01] Shared-tree safe concurrency capped wave to {target_tickets[0]} "
+            f"({total_frontier} frontier ticket(s) available)."
+        )
+    elif args.limit is not None and args.limit > 0:
+        target_tickets = target_tickets[: args.limit]
+
+    if not target_tickets and not is_frontier:
+        sys.stderr.write("🛑 [ERR-PARSE-EMPTY] Unable to resolve target ticket from arguments.\n")
+        return 1
+
+    if len(target_tickets) > DEFAULT_MAX_CONCURRENCY and not args.force:
+        sys.stderr.write(
+            f"🛑 [ERR-CONC-01] Refusing to spawn {len(target_tickets)} tabs exceeding "
+            f"max concurrency ({DEFAULT_MAX_CONCURRENCY}) without --force.\n"
+        )
+        return 1
+
+    if len(target_tickets) > 1:
+        selected = _select_wave_candidates(
+            feature_dir,
+            state,
+            ws_root,
+            [tid for tid, t in state.tickets.items() if _is_in_progress(t.status)],
+            target_tickets,
+            len(target_tickets),
+            sys.stdout,
+        )
+        if len(selected) < len(target_tickets):
+            target_tickets = selected
+
+    for tid in target_tickets:
+        t_obj = state.tickets.get(tid)
+        if t_obj is None:
+            sys.stderr.write(f"🛑 [ERR-CLAIM-FAILED] Ticket '{tid}' not found in '{feature_dir}'.\n")
+            return 1
+        if _is_resolved(t_obj.status) or _is_in_progress(t_obj.status):
+            sys.stderr.write(
+                f"🛑 [ERR-CLAIM-FAILED] Ticket '{tid}' is already '{t_obj.status}'.\n"
+            )
+            return 1
+
+    if target_tickets and not is_live_test_dry_run:
+        claimed: list[str] = []
+        try:
+            for tid in target_tickets:
+                claim_ticket(feature_dir, tid, claimed_by="spawner")
+                _write_spawn_claim_token(feature_dir, tid)
+                claimed.append(tid)
+            if (feature_dir / "issues").is_dir():
+                write_task_graph(feature_dir)
+        except (StateConflictError, StatePersistenceError, StateError, OSError, ScaffoldEmptyError) as exc:
+            _rollback_claims(feature_dir, claimed)
+            sys.stderr.write(f"🛑 [ERR-CLAIM-FAILED] {exc}\n")
+            return 1
+
+    should_spawn = False
+    if active_env.get("AGY_SPAWN_TABS") == "0":
+        should_spawn = False
+    elif active_env.get("AGY_SPAWN_TABS") == "1":
+        should_spawn = True
+    elif active_env.get("AGY_TEST_MODE") == "1":
+        should_spawn = not is_live_host_agentapi
+    else:
+        should_spawn = not is_live_host_agentapi
+
+    spawned_convs: dict[str, str] = {}
+    if should_spawn and target_tickets:
+        failed_tids: list[str] = []
+        diags: list[str] = []
+        for tid in target_tickets:
+            res = spawn_conversation_tab(
+                tid,
+                model=resolved_model,
+                root_dir=ws_root,
+                feature_dir=feature_dir,
+                executable=executable,
+                env=active_env,
+            )
+            if res.success and res.conversation_id:
+                spawned_convs[tid] = res.conversation_id
+                diags.append(res.diagnostic)
+            else:
+                failed_tids.append(tid)
+                diags.append(res.diagnostic)
+        if failed_tids:
+            _rollback_claims(feature_dir, failed_tids)
+        if not spawned_convs:
+            sys.stderr.write("\n".join(diags) + "\n")
+            return 1
+
+        if args.native_watch or args.watch:
+            for line in advisories + diags:
+                sys.stdout.write(line + "\n")
+            sys.stdout.flush()
+            has_explicit_timeout = any(a == "--timeout" or a.startswith("--timeout=") for a in arg_list)
+            max_wall = float(args.timeout) if has_explicit_timeout else None
+            max_conc = (
+                int(args.limit)
+                if allow_shared_tree and args.limit and args.limit > 0
+                else (DEFAULT_MAX_CONCURRENCY if allow_shared_tree else DEFAULT_SAFE_CONCURRENCY)
+            )
+
+            def _spawn_wave(wave_tids: list[str]) -> dict[str, str]:
+                wave_convs: dict[str, str] = {}
+                for w_tid in wave_tids:
+                    w_res = spawn_conversation_tab(
+                        w_tid,
+                        model=resolved_model,
+                        root_dir=ws_root,
+                        feature_dir=feature_dir,
+                        executable=executable,
+                        env=active_env,
+                    )
+                    if w_res.success and w_res.conversation_id:
+                        wave_convs[w_tid] = w_res.conversation_id
+                if not wave_convs:
+                    raise RuntimeError("Failed spawning wave conversation tab(s)")
+                return wave_convs
+
+            outcome = run_multi_wave_loop(
+                feature_dir,
+                spawn_wave_fn=_spawn_wave if is_frontier else None,
+                stall_timeout=float(args.stall_timeout),
+                single_wave=bool(args.single_wave),
+                allow_shared_tree=allow_shared_tree,
+                max_concurrency=max_conc,
+                max_wall_timeout=max_wall,
+                initial_spawned_conversations=spawned_convs,
+                app_data_dir=args.app_data_dir or active_env.get("AGY_APP_DATA_DIR"),
+                workspace_root=ws_root,
+            )
+            return outcome.exit_code
+
+        for line in advisories + diags:
+            sys.stdout.write(line + "\n")
+        return 0
+
+    if is_frontier and not target_tickets:
+        sys.stdout.write("⏳ Standby: No unblocked frontier tickets ready for execution.\n")
+        return 0
+
+    out_parts = list(advisories)
+    if target_tickets:
+        out_parts.append(f"agy-matt spawn initialized at {ws_root} (targets: {', '.join(target_tickets)})")
+    else:
+        out_parts.append(f"agy-matt spawn initialized at {ws_root}")
+    sys.stdout.write("\n".join(out_parts) + "\n")
+    return 0
+

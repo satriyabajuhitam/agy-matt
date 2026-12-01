@@ -4,7 +4,7 @@ scripts/agy_matt/updater.py
 Zero-dependency Python 3 stdlib Atomic Per-Project Self-Update Engine for agy-matt.
 Implements workspace-scoped target resolution with Authoring-Root Self-Overwrite Guard
 and Global Install Prohibition, 4-tier GitHub download cascade with bounded timeouts,
-safe tar archive extraction, strict 11-asset runtime validation, cache sanitization,
+safe tar archive extraction, strict 9-asset runtime validation, cache sanitization,
 executable permission enforcement, legacy symlink migration, Git submodule rejection,
 and atomic sibling swap with automatic rollback on mid-flight IO failures.
 """
@@ -39,9 +39,7 @@ CANONICAL_RUNTIME_ASSETS: tuple[str, ...] = (
     "agents",
     "rules",
     "scripts",
-    "hooks",
     "templates",
-    "schemas",
 )
 DEFAULT_REPO: str = "satriyabajuhitam/agy-matt"
 DEFAULT_BRANCH: str = "main"
@@ -690,33 +688,32 @@ def _purge_caches(staging_dir: Path) -> int:
 
 
 def _enforce_executable_permissions(staging_dir: Path) -> None:
-    for folder in ("scripts", "hooks"):
-        target = staging_dir / folder
-        if not target.is_dir():
-            continue
-        try:
-            os.chmod(target, (target.stat().st_mode & 0o777) | 0o111)
-            for root_str, dirnames, filenames in os.walk(target, followlinks=False):
-                root_path = Path(root_str)
-                for dname in dirnames:
-                    dp = root_path / dname
-                    if not dp.is_symlink():
-                        os.chmod(dp, (dp.stat().st_mode & 0o777) | 0o111)
-                for fname in filenames:
-                    fp = root_path / fname
-                    if not fp.is_symlink():
-                        os.chmod(fp, (fp.stat().st_mode & 0o777) | 0o111)
-        except OSError as exc:
-            raise UpdateError(
-                f"Failed to enforce executable permissions under '{target}': {exc}"
-            ) from exc
+    target = staging_dir / "scripts"
+    if not target.is_dir():
+        return
+    try:
+        os.chmod(target, (target.stat().st_mode & 0o777) | 0o111)
+        for root_str, dirnames, filenames in os.walk(target, followlinks=False):
+            root_path = Path(root_str)
+            for dname in dirnames:
+                dp = root_path / dname
+                if not dp.is_symlink():
+                    os.chmod(dp, (dp.stat().st_mode & 0o777) | 0o111)
+            for fname in filenames:
+                fp = root_path / fname
+                if not fp.is_symlink():
+                    os.chmod(fp, (fp.stat().st_mode & 0o777) | 0o111)
+    except OSError as exc:
+        raise UpdateError(
+            f"Failed to enforce executable permissions under '{target}': {exc}"
+        ) from exc
 
 
 def validate_staged_bundle(staging_dir: Path) -> dict[str, object]:
     """
-    Validate plugin.json ('name': 'agy-matt'), enforce strictly the 11 canonical runtime assets
-    (stripping authoring artifacts and extraneous 12th assets), purge bytecode/OS caches, and
-    enforce recursive +x permissions on scripts/ and hooks/.
+    Validate plugin.json ('name': 'agy-matt'), enforce strictly the 9 canonical runtime assets
+    (stripping authoring artifacts, legacy hooks/schemas, and extraneous assets), purge bytecode/OS
+    caches, and enforce recursive +x permissions on scripts/.
     """
     if not staging_dir.is_dir():
         raise UpdateError(f"Staging directory does not exist: {staging_dir}")
@@ -745,7 +742,7 @@ def validate_staged_bundle(staging_dir: Path) -> dict[str, object]:
         )
     version = str(manifest_raw.get("version", ""))
 
-    # Strip authoring clutter and any non-canonical 12th metadata asset
+    # Strip authoring clutter, legacy hooks/schemas, and any non-canonical asset
     allowed = frozenset(CANONICAL_RUNTIME_ASSETS)
     for entry in list(staging_dir.iterdir()):
         if entry.name not in allowed:
@@ -900,7 +897,7 @@ def run_self_update(
     """
     Execute the complete atomic self-update workflow: validate configuration, resolve
     workspace-scoped target, reject Git submodules prior to network IO, stage and validate
-    the 11-asset bundle in an isolated temporary directory, and swap atomically (unless dry_run).
+    the 9-asset bundle in an isolated temporary directory, and swap atomically (unless dry_run).
     """
     cfg = config or UpdateConfig()
     _validate_config(cfg)

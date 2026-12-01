@@ -36,10 +36,10 @@ Write the failing test first, then run the test runner via `run_command`.
 - The red-green loop has one single objective: make the failing test pass cleanly.
 - Refactoring, eliminating Fowler code smells, and modular deepening belong strictly to the audit phase in [`/code-review`](../code-review/SKILL.md).
 
-### 5. Dual-Layer Verification in TypeScript
-In TypeScript codebases, every green cycle requires two verified checks:
-1. **Behavioral assertions**: Test runner passes (e.g. `npx vitest run <file>` or `npm test`).
-2. **Compiler proof**: Typechecker passes without errors (`npx tsc --noEmit`).
+### 5. Dual-Layer Polyglot Verification
+Every green cycle requires two verified checks matched to the repository's ecosystem:
+1. **Behavioral assertions**: Targeted test runner passes (`npx vitest run <file>`, `python3 -m unittest <file>` / `pytest <file>`, `go test ./...`, or `cargo test`).
+2. **Static / Compiler proof**: Static analyzer passes with 0 errors (`npx tsc --noEmit`, `python3 -m mypy --strict`, `go vet ./...`, or `cargo check`).
 
 ---
 
@@ -50,7 +50,7 @@ flowchart TD
     S0["Phase 0: Seam Agreement<br/>(Confirm public interface & boundaries)"] --> S1["Phase 1: Red Slice<br/>(Write 1 behavioral test)"]
     S1 --> S2["Run Test Suite<br/>(Verify failure matches expected reason)"]
     S2 --> S3["Phase 2: Green Slice<br/>(Minimal production code to pass)"]
-    S3 --> S4["Run Test & Compiler Checks<br/>(Verify test passes & tsc --noEmit succeeds)"]
+    S3 --> S4["Run Test & Static Checks<br/>(Verify test passes & tsc/mypy/go vet/cargo check succeeds)"]
     S4 --> COND{"More slices in ticket?"}
     COND -- Yes --> S1
     COND -- No --> S5["Phase 3: Hand-off to /code-review<br/>(Audit smells & refactor)"]
@@ -75,9 +75,10 @@ flowchart TD
    - Focus on WHAT the system does, not HOW.
    - Use known literals or independent specifications for expected values.
    - **Type-Safe Fixtures**: When testing domain models or composite entities, import type-safe factory functions from `tests/factories/` (generated via [`/scenario`](../scenario/SKILL.md)) to compose deterministic, strongly-typed fixtures (`buildUser()`, `createScenario()`) instead of hand-crafting brittle object literals or using blind type assertions.
-3. Run the test command via `run_command`:
+3. Run the targeted test command via `run_command`:
    ```bash
-   npx vitest run path/to/target.test.ts
+   # TypeScript / Python / Go / Rust examples:
+   npx vitest run path/to/target.test.ts || python3 -m unittest tests/test_target.py -v || go test ./... || cargo test <test_name>
    ```
 4. **Examine the error output**:
    - Ensure the failure is an assertion failure (e.g., `Expected: "confirmed", Received: undefined`).
@@ -87,24 +88,20 @@ flowchart TD
 1. Write the **minimal code** necessary to satisfy the test:
    - Do NOT add anticipatory configuration, extra helper flags, or unrequested parameters.
    - Implement the direct logic required by the assertion.
-2. Re-run the test runner:
+2. Re-run the targeted test runner and ecosystem static/compiler check:
    ```bash
-   npx vitest run path/to/target.test.ts
+   # TypeScript: npx vitest run path/to/target.test.ts && npx tsc --noEmit
+   # Python:     python3 -m unittest tests/test_target.py -v && python3 -m mypy --strict src/
+   # Go:         go test ./... && go vet ./...
+   # Rust:       cargo test <test_name> && cargo check
    ```
-3. Run the TypeScript compiler check:
-   ```bash
-   npx tsc --noEmit
-   ```
-4. Confirm both pass with exit code `0`.
+3. Confirm both pass with exit code `0`.
 
 ### Phase 3: Loop Repeat or Hand-Off
 - If the ticket or acceptance criteria has remaining behaviors: move to the next vertical slice (Phase 1).
 - If all behaviors for the ticket are implemented and passing:
   - Stop making code modifications.
-  - Run the full test suite and build verification:
-    ```bash
-    npm test && npm run build
-    ```
+  - Run the full repository verification cascade (`./scripts/verify-plugin-integrity.sh`, `./scripts/verify-build.sh`, `.agents/matt-gate.json`, or `npm test && npx tsc --noEmit` / `python3 -m unittest && python3 -m mypy` / `go test ./... && go vet ./...` / `cargo test && cargo check`).
   - Hand off to [`/code-review`](../code-review/SKILL.md) to evaluate code smells, architectural alignment, and spec fidelity.
 
 ---

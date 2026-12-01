@@ -112,7 +112,7 @@ Present the proposed category and state to the maintainer via `ask_question`, ac
 ### Step 3: Verify the Claim Empirically
 Never trust claims without empirical verification:
 - **For Bugs**: Attempt to reproduce the defect from the reporter's reproduction steps. If the bug is difficult to isolate, route to [`diagnosing-bugs`](../diagnosing-bugs/SKILL.md).
-- **For PRs**: Inspect the diff, verify test coverage, and confirm the code compiles cleanly (`tsc --noEmit`).
+- **For PRs**: Inspect the diff, verify test coverage, and confirm the code compiles and typechecks cleanly across the project's toolchain (`tsc --noEmit`, `python3 -m mypy`, `go vet ./...`, or `cargo check`).
 - **Verdicts**:
   - `Confirmed`: The defect was reproduced or the PR diff verified (strengthens the Agent Brief).
   - `Failed`: The defect cannot be reproduced under the specified conditions.

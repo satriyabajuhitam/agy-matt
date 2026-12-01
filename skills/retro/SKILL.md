@@ -5,6 +5,7 @@ description: >-
   Analyzes session friction across 7 categories, turns mechanical mistakes into automated
   checks or lifecycle hooks, and reserves coding standards for the reviewer agent.
   Use after completing a coding session to audit environment friction and synthesize automated checks or hooks.
+disable-model-invocation: true
 ---
 
 # Retro: Agent Environment Auditor (Antigravity Edition)
@@ -81,7 +82,7 @@ Classify the active workspace deterministically **before** formulating any remed
   - Never target `rules/AGENTS.md`, root `hooks.json` (unless authoring an unrelated non-`agy-matt` plugin's own root manifest), or any vendored plugin directory.
 - **Authoring Mode Targets** (canonical repository root sources only):
   - `rules/*.md`, `hooks.json`, `skills/**`, `scripts/**`, `CODING_STANDARDS.md`, `AGENTS.md`.
-  - Installed plugin bundles must be updated strictly via the GitHub-first `install.sh` (`origin/main`) workflow after committing/pushing—never via direct local edits inside plugin install paths.
+  - Installed plugin bundles must be updated strictly via the GitHub-first `.agents/plugins/agy-matt/scripts/agy-matt update` / `install.sh` (`origin/main`) workflow after committing/pushing—never via direct local edits inside plugin install paths.
 
 #### 1B. Universal Consumer Plugin Boundary Guard (Both Modes)
 - Direct mutations (`write_file`, `edit_file`, or shell edits) targeting `.agents/plugins/agy-matt/**` or `~/.gemini/config/plugins/agy-matt/**` are **strictly prohibited in BOTH Consumer Mode and Authoring Mode** (protecting dogfooding copies inside the authoring repository).
@@ -108,4 +109,4 @@ Render the proposals **directly in chat** (no mandatory Brain UI Artifact mirror
 - Apply only the approved **Project Environment Fixes** whose canonical paths pass the Consumer Plugin Boundary Guard.
 - **Opt-In Upstream Plugin Friction Report**: Write a portable triage brief to `.scratch/retro-upstream-agy-matt.md` **strictly opt-in** and **only when** the operator explicitly approves upstream friction items via `ask_question`. Declining upstream friction items MUST NOT create or modify `.scratch/retro-upstream-agy-matt.md`.
 - **IO Safety & Boundary Preservation**: If `.scratch/` is unwritable or writing fails, report an explicit IO error cleanly without leaving partial files and without mutating `.agents/plugins/agy-matt/**` or `~/.gemini/config/plugins/agy-matt/**`.
-- **Authoring Mode Sync**: After applying approved canonical root edits in Authoring Mode, propagate changes to installed plugin bundles strictly via the GitHub-first `install.sh` (`origin/main`) workflow.
+- **Authoring Mode Sync**: After applying approved canonical root edits in Authoring Mode, propagate changes to installed plugin bundles strictly via the GitHub-first `.agents/plugins/agy-matt/scripts/agy-matt update` / `install.sh` (`origin/main`) workflow.

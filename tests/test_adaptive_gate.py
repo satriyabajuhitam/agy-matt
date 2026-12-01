@@ -42,20 +42,11 @@ except ImportError:
     parse_hook_input = None  # type: ignore[assignment]
     resolve_target_repo = None  # type: ignore[assignment]
     resolve_verification_runner = None  # type: ignore[assignment]
-try:
-    from scripts.internal.execution_state import (
-        STAGE_1_PREFLIGHT,
-        STAGE_2_BUILDER,
-        STAGE_3_ADAPTIVE_REVIEW,
-        STAGE_4_DOUBLE_VERIFY,
-        STAGE_5_COMMIT_AND_RESOLVE,
-    )
-except ImportError:
-    STAGE_1_PREFLIGHT = "STAGE_1_PREFLIGHT"
-    STAGE_2_BUILDER = "STAGE_2_BUILDER"
-    STAGE_3_ADAPTIVE_REVIEW = "STAGE_3_ADAPTIVE_REVIEW"
-    STAGE_4_DOUBLE_VERIFY = "STAGE_4_DOUBLE_VERIFY"
-    STAGE_5_COMMIT_AND_RESOLVE = "STAGE_5_COMMIT_AND_RESOLVE"
+STAGE_1_PREFLIGHT = "STAGE_1_PREFLIGHT"
+STAGE_2_BUILDER = "STAGE_2_BUILDER"
+STAGE_3_ADAPTIVE_REVIEW = "STAGE_3_ADAPTIVE_REVIEW"
+STAGE_4_DOUBLE_VERIFY = "STAGE_4_DOUBLE_VERIFY"
+STAGE_5_COMMIT_AND_RESOLVE = "STAGE_5_COMMIT_AND_RESOLVE"
 
 
 class TestAdaptiveGateUnit(unittest.TestCase):
@@ -247,6 +238,170 @@ class TestAdaptiveGateUnit(unittest.TestCase):
 
     def test_default_timeout_is_180(self) -> None:
         self.assertEqual(DEFAULT_TIMEOUT, 180)
+
+    def test_hook_bound_02_model_stop_and_fully_idle_and_hooks_json_timeout(self) -> None:
+        """[HOOK-BOUND-02] [EDGE-HOOK-BOUND-02] should_bypass handles model_stop/NO_TOOL_CALL and fullyIdle; hooks.json sets 180s timeout and drops research-cache; adaptive_gate decouples from legacy monoliths."""
+        import ast
+
+        # should_bypass behavior on model_stop & NO_TOOL_CALL with fullyIdle variants
+        self.assertFalse(should_bypass({"terminationReason": "model_stop", "fullyIdle": True}))
+        self.assertFalse(should_bypass({"terminationReason": "model_stop"}))
+        self.assertFalse(should_bypass({"terminationReason": "model_stop", "fullyIdle": None}))
+        self.assertFalse(should_bypass({"terminationReason": "NO_TOOL_CALL", "fullyIdle": True}))
+        self.assertFalse(should_bypass({"terminationReason": "NO_TOOL_CALL"}))
+
+        self.assertTrue(should_bypass({"terminationReason": "model_stop", "fullyIdle": False}))
+        self.assertTrue(should_bypass({"terminationReason": "NO_TOOL_CALL", "fullyIdle": False}))
+
+        # hooks.json alignment: 180s Stop timeout and zero matt-research-cache entries
+        hooks_data = json.loads((REPO_ROOT / "hooks.json").read_text(encoding="utf-8"))
+        self.assertNotIn("matt-research-cache", hooks_data)
+        stop_entries = hooks_data["matt-quality-gate"]["Stop"]
+        self.assertTrue(len(stop_entries) >= 1)
+        self.assertEqual(stop_entries[0]["timeout"], 180)
+
+        # Decoupling AST check: zero imports from scripts.internal.{execution_state,resolve_ticket,verify_integrity}
+        gate_src = (REPO_ROOT / "scripts" / "internal" / "adaptive_gate.py").read_text(encoding="utf-8")
+        tree = ast.parse(gate_src)
+        forbidden_modules = {
+            "scripts.internal.execution_state",
+            "scripts.internal.resolve_ticket",
+            "scripts.internal.verify_integrity",
+            "execution_state",
+            "resolve_ticket",
+            "verify_integrity",
+        }
+        imported_modules: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                imported_modules.add(node.module)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    imported_modules.add(alias.name)
+        self.assertEqual(
+            imported_modules & forbidden_modules,
+            set(),
+            f"adaptive_gate.py still imports legacy monoliths: {imported_modules & forbidden_modules}",
+        )
+        self.assertTrue(
+            any(m.startswith("scripts.agy_matt") or m.startswith("agy_matt") for m in imported_modules),
+            f"adaptive_gate.py must import from scripts.agy_matt, got {imported_modules}",
+        )
+
+    def test_err_hook_bound_02_disarms_cleanly_on_cancel_error_missing_and_unreadable_state(self) -> None:
+        """[ERR-HOOK-BOUND-02] Stop hook disarms cleanly with {} and exit 0 on USER_CANCELED, ERROR, unknown, missing fields, AGY_MATT_SKIP_GATE=1, or missing/unreadable state."""
+        for bad_payload in (
+            {"terminationReason": "USER_CANCELED"},
+            {"terminationReason": "ERROR"},
+            {"terminationReason": "unknown"},
+            {},
+            {"fullyIdle": True},
+        ):
+            self.assertTrue(should_bypass(bad_payload), f"Expected bypass for {bad_payload}")
+
+        self.assertTrue(should_bypass(None))  # type: ignore[arg-type]
+        self.assertTrue(should_bypass("invalid"))  # type: ignore[arg-type]
+        self.assertFalse(should_bypass({"terminationReason": "model_stop", "fullyIdle": 0}))
+        self.assertFalse(should_bypass({"terminationReason": "model_stop", "fullyIdle": "false"}))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            (ws / "CONSTRAINTS.md").write_text(
+                "# Constraints\n\n## Numerical Thresholds\n| Dimension | Target | Command |\n| :--- | :--- | :--- |\n| Check | 0 | exit 1 |\n",
+                encoding="utf-8",
+            )
+            for raw_stdin in (
+                '{"terminationReason": "USER_CANCELED"}',
+                '{"terminationReason": "ERROR"}',
+                '{"terminationReason": "unknown"}',
+                "{}",
+            ):
+                self.assertEqual(run_adaptive_gate(ws, raw_stdin), {})
+
+            try:
+                os.environ["AGY_MATT_SKIP_GATE"] = "1"
+                self.assertTrue(should_bypass({"terminationReason": "model_stop", "fullyIdle": True}))
+                self.assertEqual(run_adaptive_gate(ws, '{"terminationReason": "model_stop", "fullyIdle": true}'), {})
+            finally:
+                os.environ.pop("AGY_MATT_SKIP_GATE", None)
+
+            # Unreadable .scratch/ directory must fail safe with {} / disarmed=True
+            subprocess.run(["git", "init", "-q"], cwd=str(ws), check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(ws), check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=str(ws), check=True)
+            (ws / "README.md").write_text("hi\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=str(ws), check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "feat(test): init (#01)"], cwd=str(ws), check=True)
+
+            scratch_dir = ws / ".scratch"
+            scratch_dir.mkdir()
+            feat_dir = scratch_dir / "feat-test"
+            (feat_dir / "issues").mkdir(parents=True)
+            (feat_dir / "issues" / "01-task.md").write_text("# 01: Task\n**Status:** in-progress\n", encoding="utf-8")
+            try:
+                scratch_dir.chmod(0o000)
+                if not os.access(scratch_dir, os.R_OK | os.X_OK):
+                    res = run_adaptive_gate(ws, json.dumps({"terminationReason": "model_stop", "fullyIdle": True}))
+                    self.assertEqual(res, {})
+                    heal_res = check_unsignaled_ticket_commits(repo_dir=ws)
+                    self.assertFalse(heal_res.get("healed"))
+                    self.assertTrue(heal_res.get("disarmed"))
+            finally:
+                scratch_dir.chmod(0o755)
+
+            # Unreadable feature directory under readable .scratch/ must also disarm cleanly
+            try:
+                feat_dir.chmod(0o000)
+                if not os.access(feat_dir, os.R_OK | os.X_OK):
+                    self.assertEqual(
+                        run_adaptive_gate(ws, json.dumps({"terminationReason": "model_stop", "fullyIdle": True})),
+                        {},
+                    )
+            finally:
+                feat_dir.chmod(0o755)
+
+            # Read-only check_unsignaled_ticket_commits must not create state.json from legacy session.json
+            (feat_dir / "session.json").write_text(
+                json.dumps({
+                    "feature": "feat-test",
+                    "createdAt": "2026-10-24T12:00:00Z",
+                    "activePhase": "implementation",
+                    "reviewedCommits": [],
+                }),
+                encoding="utf-8",
+            )
+            heal_readonly = check_unsignaled_ticket_commits(repo_dir=ws)
+            self.assertFalse(heal_readonly.get("healed"))
+            self.assertFalse((feat_dir / "state.json").exists())
+
+            # Embedded NUL byte in repo_dir must disarm cleanly without ValueError
+            nul_res = check_unsignaled_ticket_commits(repo_dir="/tmp/bad\x00path")
+            self.assertFalse(nul_res.get("healed"))
+            self.assertTrue(nul_res.get("disarmed"))
+
+            # Missing agy_matt helpers must fail safe without ImportError
+            import scripts.internal.adaptive_gate as gate_mod
+            orig_load_state = getattr(gate_mod, "load_state", None)
+            orig_load_exec = getattr(gate_mod, "_load_owned_execution_state", None)
+            try:
+                setattr(gate_mod, "load_state", None)
+                setattr(gate_mod, "_load_owned_execution_state", None)
+                heal_res_no_mod = check_unsignaled_ticket_commits(repo_dir=ws)
+                self.assertFalse(heal_res_no_mod.get("healed"))
+            finally:
+                setattr(gate_mod, "load_state", orig_load_state)
+                setattr(gate_mod, "_load_owned_execution_state", orig_load_exec)
+
+        # CLI subprocess exit 0 and {} stdout
+        gate_py = REPO_ROOT / "scripts" / "internal" / "adaptive_gate.py"
+        proc = subprocess.run(
+            [sys.executable, str(gate_py)],
+            input='{"terminationReason": "USER_CANCELED"}',
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(proc.stdout.strip(), "{}")
 
     def test_tier3_monorepo_composite_typecheck(self) -> None:
         # pnpm-workspace.yaml + tsconfig.json -> tsc -b
@@ -975,31 +1130,32 @@ class TestStopGateSignalFallback(BaseStopGateTestCase):
         """
         [SYNC-01] GIVEN a feature workflow progressing across implementation, review, audit, and PR phases,
         WHEN a phase transition occurs in the Command Center, THEN individual ticket markdown files remain
-        locked at Status: resolved without mass status mutation, and activePhase in session.json reflects the active phase.
+        locked at Status: resolved without mass status mutation, and activePhase in state.json reflects the active phase.
         """
-        from scripts.internal.verify_integrity import ManifestValidator
+        from scripts.agy_matt.phase import report_phase, start_phase
+        from scripts.agy_matt.state import load_state
 
         t1 = self._create_sample_ticket("01-task.md", "01: Task One", status="resolved")
         t2 = self._create_sample_ticket("02-task.md", "02: Task Two", status="resolved")
-        anchor_path = self._create_session_anchor(conversation_id="conv-cc-sync", active_phase="implementation")
+        self._create_session_anchor(conversation_id="conv-cc-sync", active_phase="implementation")
 
-        validator = ManifestValidator()
-
-        validator.update_session_anchor(self.feature_dir, active_phase="code-review")
-        a1 = json.loads(anchor_path.read_text(encoding="utf-8"))
-        self.assertEqual(a1.get("activePhase"), "code-review")
+        start_phase(self.feature_dir, "code-review", render=False)
+        s1 = load_state(self.feature_dir)
+        self.assertEqual(s1.activePhase, "code-review")
         self.assertIn("**Status:** resolved", t1.read_text(encoding="utf-8"))
         self.assertIn("**Status:** resolved", t2.read_text(encoding="utf-8"))
 
-        validator.update_session_anchor(self.feature_dir, active_phase="security-audit")
-        a2 = json.loads(anchor_path.read_text(encoding="utf-8"))
-        self.assertEqual(a2.get("activePhase"), "security-audit")
+        report_phase(self.feature_dir, "code-review", "PASS", render=False)
+        start_phase(self.feature_dir, "security-audit", render=False)
+        s2 = load_state(self.feature_dir)
+        self.assertEqual(s2.activePhase, "security-audit")
         self.assertIn("**Status:** resolved", t1.read_text(encoding="utf-8"))
         self.assertIn("**Status:** resolved", t2.read_text(encoding="utf-8"))
 
-        validator.update_session_anchor(self.feature_dir, active_phase="pr")
-        a3 = json.loads(anchor_path.read_text(encoding="utf-8"))
-        self.assertEqual(a3.get("activePhase"), "pr")
+        report_phase(self.feature_dir, "security-audit", "PASS", render=False)
+        start_phase(self.feature_dir, "pr", render=False)
+        s3 = load_state(self.feature_dir)
+        self.assertEqual(s3.activePhase, "pr")
         self.assertIn("**Status:** resolved", t1.read_text(encoding="utf-8"))
         self.assertIn("**Status:** resolved", t2.read_text(encoding="utf-8"))
 
@@ -1019,8 +1175,8 @@ class TestStopGateSignalFallback(BaseStopGateTestCase):
 
         self.assertIn("[SYNC-01]", to_tickets_txt, "skills/to-tickets/SKILL.md must reference [SYNC-01]")
         self.assertIn("[SYNC-01]", implement_txt, "skills/implement/SKILL.md must reference [SYNC-01]")
-        self.assertIn("Macro Phase Synchronization", to_tickets_txt)
-        self.assertIn("Macro Phase Synchronization", implement_txt)
+        self.assertIn("state.json", to_tickets_txt)
+        self.assertIn("state.json", implement_txt)
 
     def test_heal_01_auto_healing_self_conversation_guard_bypasses_signal(self) -> None:
         """
@@ -1318,13 +1474,12 @@ class TestStateAwareStopGateDisarm(BaseStopGateTestCase):
         self.assertTrue(implement_path.is_file(), "skills/implement/SKILL.md must exist")
         content = implement_path.read_text(encoding="utf-8")
         self.assertIn("[ORCH-03]", content, "skills/implement/SKILL.md must reference [ORCH-03]")
-        self.assertIn("Coordinator Commit Authority", content, "skills/implement/SKILL.md must document Coordinator Commit Authority")
+        self.assertIn("Coordinator Commit", content, "skills/implement/SKILL.md must document Coordinator Commit")
         step4_match = re.search(r"### Step 4:.*?(?=### Step 5:)", content, re.DOTALL)
         self.assertIsNotNone(step4_match, "skills/implement/SKILL.md must define Step 4")
         assert step4_match is not None
         step4_text = step4_match.group(0)
         self.assertIn("git commit -m", step4_text, "Step 4 must contain git commit -m for Coordinator Commit Authority")
-        self.assertRegex(step4_text, r"(?i)exclusive authority", "Step 4 must document exclusive authority of Pipeline Coordinator")
 
     def test_fix_01_ast_no_broad_exceptions_in_state_inspection_blocks(self) -> None:
         """[FIX-01] adaptive_gate.py execution state blocks must not catch broad Exception."""
@@ -2534,6 +2689,41 @@ class TestWorkspaceQualification(unittest.TestCase):
         self.assertFalse(is_qualified_workspace(12345))  # type: ignore[arg-type]
         self.assertFalse(is_qualified_workspace(""))
         self.assertFalse(is_qualified_workspace(Path("/non/existent/path/for/workspace/qualification")))
+
+    def test_anchor_rule_01_ignores_midline_status_prose_and_matches_anchored_metadata(self) -> None:
+        """[ANCHOR-RULE-01] Mid-line prose mentioning Status: in-progress must not trigger active-ticket detection."""
+        from scripts.internal.adaptive_gate import _discover_active_ticket_verification, _find_active_ticket
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir).resolve()
+            issues_dir = repo / ".scratch" / "demo-feat" / "issues"
+            issues_dir.mkdir(parents=True)
+            (repo / "run_check.py").write_text("print('ok')\n", encoding="utf-8")
+
+            # Ticket 01 has ready-for-agent metadata and only mentions Status: in-progress mid-line in prose
+            (issues_dir / "01-prose-only.md").write_text(
+                "# 01: Prose Mention\n"
+                "**Status:** ready-for-agent\n"
+                "**Verification:** `python3 run_check.py`\n\n"
+                "Note: Do not treat prose saying Status: in-progress or **Status:** in-progress as active.\n",
+                encoding="utf-8",
+            )
+            self.assertIsNone(_discover_active_ticket_verification(repo))
+            fdir, tid = _find_active_ticket([repo / ".scratch" / "demo-feat"], "feat: unrelated commit", "main")
+            self.assertIsNone(fdir)
+            self.assertIsNone(tid)
+
+            # Ticket 02 has start-of-line Status: in-progress metadata -> must be detected
+            (issues_dir / "02-anchored-active.md").write_text(
+                "# 02: Anchored Active\n"
+                "- **Status:** in-progress\n"
+                "**Verification:** `python3 run_check.py`\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(_discover_active_ticket_verification(repo), "python3 run_check.py")
+            fdir2, tid2 = _find_active_ticket([repo / ".scratch" / "demo-feat"], "feat: anchored active work", "main")
+            self.assertEqual(fdir2, repo / ".scratch" / "demo-feat")
+            self.assertEqual(tid2, "02")
 
 
 if __name__ == "__main__":

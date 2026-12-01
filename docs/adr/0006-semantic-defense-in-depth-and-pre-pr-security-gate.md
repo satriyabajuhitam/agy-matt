@@ -1,5 +1,8 @@
 # ADR 0006: Semantic Defense-in-Depth & Pre-PR Security Gate
 
+## Status
+Accepted
+
 ## Context
 Full-stack web applications developed using `agy-matt` enjoy strict TypeScript rigor, deep module encapsulation, and two-axis code reviews (Standards & Spec Conformance). However, a significant vulnerability surface remains unaddressed:
 1. **Semantic Authorization & Tenancy Gaps**: Code can be 100% type-safe, compile with zero warnings, and satisfy all functional spec tests while remaining vulnerable to Broken Object Level Authorization (BOLA/IDOR), unauthenticated Next.js Server Actions, mass assignment spreads (`db.user.update({ data: { ...input } })`), and server secret exposure in `'use client'` bundles.
@@ -23,7 +26,7 @@ We establish a lightweight, zero-dependency semantic defense-in-depth architectu
    - Outputs a structured markdown artifact (`.scratch/security/audit-<sha>.md`) detailing affected code hunks, threat ratings, and suggested remediation diffs.
 
 3. **Autonomous Attack Surface Gate (Trigger H)**:
-   - We codify **Trigger H** in [`rules/subagent-orchestration.md`](../../rules/subagent-orchestration.md) and integrate it conditionally into [`skills/pr/SKILL.md`](../../skills/pr/SKILL.md).
+   - We codify **Trigger H** (originally in `rules/subagent-orchestration.md`, now enforced via [`skills/security-audit/SKILL.md`](../../skills/security-audit/SKILL.md)) and integrate it conditionally into [`skills/pr/SKILL.md`](../../skills/pr/SKILL.md).
    - The security auditor is dispatched automatically prior to PR creation **if and only if** the staged git diff modifies files matching public attack surfaces:
      `**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/*.action.ts`, `**/middleware.ts`, `**/auth/**`, or files declaring `'use server'`.
    - Presentational and documentation changes bypass Trigger H with zero overhead.

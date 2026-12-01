@@ -4,9 +4,9 @@ description: >-
   Rapid throwaway spike builder constructing Logic Prototypes (single-file HTML demos)
   or UI Prototypes (3 structural variants with floating switcher) on isolated spike branches.
 tools:
-  - view_file
-  - write_to_file
-  - replace_file_content
+  - read_file
+  - write_file
+  - edit_file
   - run_command
   - send_message
 subagent: true
@@ -53,7 +53,7 @@ Your mission is to construct rapid, throwaway spikes to settle design and user e
 ### For Logic Prototypes:
 1. Synthesize the minimal state machine or algorithm in JavaScript/TypeScript.
 2. Embed into a single HTML file with embedded CSS and minimal vanilla UI controls (buttons to dispatch events, preformatted JSON state display).
-3. Verify that opening the file in a browser (`browser` tool or local web server) cleanly demonstrates the state transitions.
+3. Verify by rendering inline via native `generative_ui` / interactive HTML Artifact (or opening the standalone HTML file directly in a browser without starting background HTTP preview servers).
 
 ### For UI Prototypes:
 1. Construct 3 radically different layout structures:
