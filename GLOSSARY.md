@@ -890,3 +890,37 @@ _Avoid_: Prose-regex policing, markdown phrase locking, brittle doc assertions
 The maintenance policy favoring decisive retirement of obsolete legacy shims, deprecated state formats, and redundant wrappers in a single coordinated `agy-matt update` release rather than maintaining indefinite backward-compatibility layers across consumer workspaces.
 _Avoid_: Indefinite shim retention, permanent dual-layer legacy
 
+**Fast-Track Lite Execution**:
+The standalone single-session workflow (`/lite`) designed for small, scoped changes (1–3 files, targeted refactors, or bug fixes) that bypasses `/to-spec` and `/to-tickets` ceremony while preserving adversarial critique, checklist scoping, TDD verification, and fresh-context diff review without diluting `/implement`'s strict DAG-ticket invariants.
+_Avoid_: Ad-hoc unguarded coding, `/implement --lite` overload, full spec ceremony for trivial tasks
+
+**Hybrid Spec Drift Audit**:
+The two-layer verification capability combining deterministic mechanical checking (`agy-matt spec drift` validating living spec seams, referenced paths, and symbols against disk) with read-only semantic subagent inspection (`/spec-drift` auditing behavioral divergence between `docs/specs/<domain>/spec.md`, `GLOSSARY.md`, and live code into `.scratch/reports/`).
+_Avoid_: Prompt-only drift guessing, mechanical-only path linting, mixing domain drift into `/retro`
+
+**Assumption Lifecycle Tagging**:
+The explicit epistemic status contract tracking unverified external contracts across shaping, specification, and review: `[⚠️ UNVERIFIED]` hard-blocks `agy-matt spec validate --strict` until resolved empirically or explicitly downgraded to `[⏳ ACK]` with a scheduled empirical test, and any `[⏳ ACK]` lingering in implementation diffs is flagged during `/code-review` until the scheduled test exists and passes.
+_Avoid_: Silent unverified assumptions, untraceable TODO comments, advisory-only unverified contracts
+
+**Paraphrase-First Comprehension Gate**:
+The Stage 2 `/to-spec` self-containment test requiring the fresh-context Adversarial Spec Auditor to write a 2–5 sentence naive-reader paraphrase (*What this proposes* and *Current system baseline per spec*) prior to detailed auditing, immediately flagging unparaphrasable requirements as blockers to expose unstated chat-context assumptions.
+_Avoid_: Glossary-only term scan, author-session comprehension check
+
+**Zero-Decision Spec Rule**:
+The specification completeness invariant requiring `.scratch/<feature-slug>/spec.md` to settle all architectural, schema, API, and error-handling choices before `/to-tickets` so downstream `spec-implementer` workers execute faithfully without inventing unapproved design decisions.
+_Avoid_: Implementer-decided schemas, open-ended spec handoffs
+
+**Failed-Reviewer Guard**:
+The evaluation reliability invariant in `/code-review`, `/security-audit`, and `/lite` requiring that any reviewer subagent that times out, errors, or returns empty output is retried at most once and otherwise recorded as `NOT_RUN` (never `PASS` or zero findings), hard-blocking `agy-matt report ... PASS` until a valid audit executes.
+_Avoid_: Treating timed-out reviewer as PASS, silent axis omission
+
+**Four-Category Review Triage**:
+The disciplined evaluation classification contract mapping every review finding to strictly one category—`PROPOSE FIX` (valid patch), `CONTEST` (requires checkable file/symbol evidence), `ESCALATE` (out-of-band/verbal context requiring human decision; cannot auto-pass), or `DECLINE` (non-blocking Nit)—paired with Settled-vs-Fixed re-opening and churn escalation within the existing `fixLoopCount >= 2` circuit breaker.
+_Avoid_: Unsubstantiated "intentional" dismissals, auto-passing external context gaps, unbounded review loops
+
+**TRIZ False-Compromise Lens**:
+An opt-in Stage 2 cross-examination check in `/improve-codebase-architecture` (`design-explorer`, backed by a compact 10-pattern reference catalog) that surfaces unexamined architectural compromises while enforcing `"No false compromise detected"` on balanced designs and mandatory *Secondary Operational Liabilities* on every proposed pattern.
+_Avoid_: Mandatory TRIZ ceremony, speculative pattern inflation, unlisted operational trade-offs
+
+
+
