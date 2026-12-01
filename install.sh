@@ -30,7 +30,7 @@ usage() {
   echo ""
   echo "Options:"
   echo "  --project <dir>       Install to a specific project directory (.agents/plugins/) [Default: .]"
-  echo "  --copy, -c            Copy standalone 11-asset plugin bundle physically [Default]"
+  echo "  --copy, -c            Copy standalone 9-asset plugin bundle physically [Default]"
   echo "  --help, -h            Show this help message"
   echo ""
   echo "Examples:"
@@ -52,8 +52,8 @@ parse_arguments() {
       --symlink|-s|--dev)
         echo -e "${RED}Error: Symlink/dev installation ($1) has been retired.${NC}" >&2
         echo -e "Use standalone physical copy mode instead:" >&2
-        echo -e "  ./install.sh                  # Copy 11-asset bundle to ./.agents/plugins/agy-matt" >&2
-        echo -e "  ./install.sh --project <dir>  # Copy 11-asset bundle to <dir>/.agents/plugins/agy-matt" >&2
+        echo -e "  ./install.sh                  # Copy 9-asset bundle to ./.agents/plugins/agy-matt" >&2
+        echo -e "  ./install.sh --project <dir>  # Copy 9-asset bundle to <dir>/.agents/plugins/agy-matt" >&2
         echo -e "  .agents/plugins/agy-matt/scripts/agy-matt update  # Self-update existing bundle" >&2
         exit 1
         ;;
@@ -116,9 +116,7 @@ RUNTIME_ASSETS=(
   "agents"
   "rules"
   "scripts"
-  "hooks"
   "templates"
-  "schemas"
 )
 
 for asset in "${RUNTIME_ASSETS[@]}"; do
@@ -167,7 +165,8 @@ done
 
 rm -rf "${TARGET_DIR}/.git" "${TARGET_DIR}/evals" "${TARGET_DIR}/tests" "${TARGET_DIR}/docs" \
        "${TARGET_DIR}/PROJECT_STATE.md" "${TARGET_DIR}/ARCHITECTURE.md" "${TARGET_DIR}/.agents" \
-       "${TARGET_DIR}/.scratch" "${TARGET_DIR}/CODING_STANDARDS.md" "${TARGET_DIR}/GLOSSARY.md"
+       "${TARGET_DIR}/.scratch" "${TARGET_DIR}/CODING_STANDARDS.md" "${TARGET_DIR}/GLOSSARY.md" \
+       "${TARGET_DIR}/hooks" "${TARGET_DIR}/schemas"
 
 find "${TARGET_DIR}" -depth -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
 find "${TARGET_DIR}" -type f \( -name "*.pyc" -o -name ".DS_Store" -o -name "Thumbs.db" -o -name "*.swp" \) -delete 2>/dev/null || true
@@ -178,21 +177,19 @@ if [[ -d "${TARGET_DIR}/scripts" ]]; then
     exit 1
   fi
 fi
-if [[ -d "${TARGET_DIR}/hooks" ]]; then
-  if ! chmod -R +x "${TARGET_DIR}/hooks"; then
-    echo -e "${RED}Error: Failed to set executable permissions on ${TARGET_DIR}/hooks${NC}" >&2
-    exit 1
-  fi
-fi
 echo -e "${GREEN}✔ Successfully copied ${PLUGIN_NAME} to ${TARGET_DIR}${NC}"
+
+SKILLS_COUNT=$(find "${TARGET_DIR}/skills" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')
+AGENTS_COUNT=$(find "${TARGET_DIR}/agents" -maxdepth 1 -name "*.md" 2>/dev/null | wc -l | tr -d ' ')
+RULES_COUNT=$(find "${TARGET_DIR}/rules" -maxdepth 1 -name "*.md" 2>/dev/null | wc -l | tr -d ' ')
 
 echo ""
 echo -e "${GREEN}${BOLD}🎉 Installation Complete!${NC}"
 echo -e "Included in this plugin bundle:"
-echo -e "  - ${BOLD}25 Standalone Skills${NC} across 6 categories (getting-started, main-flow, shaping, engineering, reference, productivity)"
-echo -e "  - ${BOLD}8 Dedicated Subagents${NC} (spec-implementer, code-reviewer, bug-diagnoser, primary-researcher, design-explorer, prototype-builder, issue-triager, security-auditor)"
+echo -e "  - ${BOLD}${SKILLS_COUNT} Standalone Skills${NC} (skills/)"
+echo -e "  - ${BOLD}${AGENTS_COUNT} Dedicated Subagents${NC} (agents/)"
 echo -e "  - ${BOLD}Quality Hooks${NC} (hooks.json)"
-echo -e "  - ${BOLD}Model Guardrails & Standards${NC} (rules/: AGENTS.md, prompt-engineering-discipline, subagent-orchestration, gemini-guardrails, typescript, tdd, architecture)"
+echo -e "  - ${BOLD}${RULES_COUNT} Model Guardrails & Standards${NC} (rules/)"
 echo ""
 echo -e "${BLUE}${BOLD}Next Steps:${NC}"
 echo -e "  1. Restart Google Antigravity or open a new session in your project."

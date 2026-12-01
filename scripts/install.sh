@@ -2,9 +2,10 @@
 # ==============================================================================
 # install.sh: Zero-Dependency Remote Installer for agy-matt (ADR 0012)
 # ==============================================================================
-# Installs or updates the clean standalone agy-matt plugin bundle directly into
-# target projects (.agents/plugins/agy-matt) via GitHub release tarball or branch
-# archive fallback.
+# Installs or updates the clean standalone 9-asset agy-matt plugin bundle directly
+# into target projects (.agents/plugins/agy-matt) via GitHub release tarball or
+# branch archive fallback. Also provides shared installer helpers when sourced
+# with AGY_MATT_LIB_ONLY=1 by scripts/enable-in-project.sh.
 #
 # Usage (One-liner remote execution):
 #   curl -fsSL https://raw.githubusercontent.com/satriyabajuhitam/agy-matt/main/scripts/install.sh | bash
@@ -20,21 +21,24 @@ DEFAULT_REPO="satriyabajuhitam/agy-matt"
 DEFAULT_BRANCH="main"
 DEFAULT_BASE_URL="https://github.com"
 
-TARGET_DIR=""
-SCAN_ROOT=""
-HAS_EXPLICIT_TARGET=false
-REPO="${DEFAULT_REPO}"
-BRANCH="${DEFAULT_BRANCH}"
-BASE_URL="${DEFAULT_BASE_URL}"
-RELEASE_URL_OVERRIDE="${AGY_MATT_RELEASE_URL:-}"
-BRANCH_URL_OVERRIDE="${AGY_MATT_BRANCH_URL:-}"
+RUNTIME_ASSETS=(
+  "plugin.json"
+  "hooks.json"
+  "icon.png"
+  "README.md"
+  "skills"
+  "agents"
+  "rules"
+  "scripts"
+  "templates"
+)
 
 show_help() {
   cat << 'EOF'
 Usage: install.sh [TARGET_DIR] [OPTIONS]
 
 Zero-dependency remote installer & updater for agy-matt (ADR 0012).
-Installs or updates the clean standalone plugin bundle from GitHub into
+Installs or updates the clean standalone 9-asset plugin bundle from GitHub into
 workspace-scoped .agents/plugins/agy-matt.
 
 Arguments:
@@ -61,91 +65,6 @@ Examples:
   ./scripts/install.sh /srv/workspaces/my-app
 EOF
 }
-
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    -t|--target)
-      if [[ -z "${2:-}" ]]; then
-        echo "Error: --target requires a directory argument." >&2
-        exit 1
-      fi
-      TARGET_DIR="$2"
-      HAS_EXPLICIT_TARGET=true
-      shift 2
-      ;;
-    -g|--global)
-      echo "Error: Global installation ($1) is prohibited under workspace-scoped distribution." >&2
-      echo "Install strictly into a project workspace (.agents/plugins/agy-matt) instead:" >&2
-      echo "  ./scripts/install.sh                  # Install into ./.agents/plugins/agy-matt" >&2
-      echo "  ./scripts/install.sh <dir>            # Install into <dir>/.agents/plugins/agy-matt" >&2
-      echo "  ./scripts/install.sh --update-projects <workspace-root>" >&2
-      echo "To remove legacy global artifacts, run: ./uninstall.sh --purge-global" >&2
-      exit 1
-      ;;
-    --update-projects|--scan)
-      if [[ -z "${2:-}" ]]; then
-        echo "Error: --update-projects requires a workspace root directory argument." >&2
-        exit 1
-      fi
-      SCAN_ROOT="$2"
-      shift 2
-      ;;
-    -r|--repo)
-      if [[ -z "${2:-}" ]]; then
-        echo "Error: --repo requires an owner/repo argument." >&2
-        exit 1
-      fi
-      REPO="$2"
-      shift 2
-      ;;
-    -b|--branch)
-      if [[ -z "${2:-}" ]]; then
-        echo "Error: --branch requires a branch name argument." >&2
-        exit 1
-      fi
-      BRANCH="$2"
-      shift 2
-      ;;
-    --release-url)
-      if [[ -z "${2:-}" ]]; then
-        echo "Error: --release-url requires a URL argument." >&2
-        exit 1
-      fi
-      RELEASE_URL_OVERRIDE="$2"
-      shift 2
-      ;;
-    --branch-url)
-      if [[ -z "${2:-}" ]]; then
-        echo "Error: --branch-url requires a URL argument." >&2
-        exit 1
-      fi
-      BRANCH_URL_OVERRIDE="$2"
-      shift 2
-      ;;
-    --base-url)
-      if [[ -z "${2:-}" ]]; then
-        echo "Error: --base-url requires a URL argument." >&2
-        exit 1
-      fi
-      BASE_URL="$2"
-      shift 2
-      ;;
-    -h|--help)
-      show_help
-      exit 0
-      ;;
-    *)
-      if [[ -z "$TARGET_DIR" ]]; then
-        TARGET_DIR="$1"
-        HAS_EXPLICIT_TARGET=true
-      else
-        echo "Error: Unexpected argument '$1'. Run with --help for usage." >&2
-        exit 1
-      fi
-      shift
-      ;;
-  esac
-done
 
 validate_repo_slug() {
   local val="$1"
@@ -178,88 +97,16 @@ validate_http_url() {
   fi
 }
 
-validate_repo_slug "${REPO}"
-validate_branch_name "${BRANCH}"
-validate_http_url "--base-url" "${BASE_URL}"
-BASE_URL="${BASE_URL%/}"
-if [[ -n "${RELEASE_URL_OVERRIDE}" ]]; then
-  validate_http_url "--release-url" "${RELEASE_URL_OVERRIDE}"
-fi
-if [[ -n "${BRANCH_URL_OVERRIDE}" ]]; then
-  validate_http_url "--branch-url" "${BRANCH_URL_OVERRIDE}"
-fi
-
-INSTALL_SINGLE_PROJECT=true
-if [[ "$HAS_EXPLICIT_TARGET" == "false" && -n "$SCAN_ROOT" ]]; then
-  INSTALL_SINGLE_PROJECT=false
-fi
-
-if [[ "$INSTALL_SINGLE_PROJECT" == "true" ]]; then
-  TARGET_DIR="${TARGET_DIR:-.}"
-
-  # Normalize target directory if path already points to .agents/plugins/agy-matt
-  if [[ "$TARGET_DIR" == *"/.agents/plugins/agy-matt" ]]; then
-    TARGET_DIR="${TARGET_DIR%%/.agents/plugins/agy-matt}"
-  elif [[ "$TARGET_DIR" == ".agents/plugins/agy-matt" ]]; then
-    TARGET_DIR="."
-  fi
-
-  if [[ ! -d "$TARGET_DIR" ]]; then
-    echo "Error: Target project directory '$TARGET_DIR' does not exist." >&2
-    exit 1
-  fi
-
-  RESOLVED_TARGET="$(cd "$TARGET_DIR" && pwd)"
-else
-  RESOLVED_TARGET=""
-fi
-
-if [[ -n "$SCAN_ROOT" && ! -d "$SCAN_ROOT" ]]; then
-  echo "Error: Scan root directory '$SCAN_ROOT' does not exist." >&2
-  exit 1
-fi
-
-echo "============================================================"
-echo "agy-matt Remote Plugin Installer & Updater (ADR 0012)"
-if [[ -n "$RESOLVED_TARGET" ]]; then
-  echo "Target Project:    ${RESOLVED_TARGET}"
-  echo "Plugin Target:     ${RESOLVED_TARGET}/.agents/plugins/agy-matt"
-fi
-if [[ -n "$SCAN_ROOT" ]]; then
-  echo "Projects Scan:     $(cd "$SCAN_ROOT" && pwd)"
-fi
-echo "============================================================"
-
-DOWNLOADER=""
-if command -v curl >/dev/null 2>&1; then
-  DOWNLOADER="curl"
-elif command -v wget >/dev/null 2>&1; then
-  DOWNLOADER="wget"
-else
-  echo "Error: Neither curl nor wget was found. A network download client is required." >&2
-  exit 1
-fi
-
-if ! command -v tar >/dev/null 2>&1; then
-  echo "Error: tar is required to extract the plugin archive." >&2
-  exit 1
-fi
-
-TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/agy-matt-install-XXXXXX")
-cleanup() {
-  rm -rf "${TMP_DIR}"
-}
-trap cleanup EXIT
-
-# Download helper with strict bounded timeouts (connect-timeout 10, max-time 120) and http(s) scheme restriction
+# Bounded HTTP(S) download helper enforced by verify_integrity network safety rules
 fetch_url() {
-  local url="$1"
-  local output_file="$2"
+  local downloader="$1"
+  local url="$2"
+  local output_file="$3"
   if [[ ! "$url" =~ ^https?://[^[:space:]/]+([/?#:][^[:space:]]*)?$ ]]; then
     echo "Error: Invalid URL scheme '${url}'; only http:// and https:// URLs are permitted." >&2
     return 1
   fi
-  if [[ "$DOWNLOADER" == "curl" ]]; then
+  if [[ "$downloader" == "curl" ]]; then
     curl -fsSL --proto '=http,https' --proto-redir '=http,https' --connect-timeout 10 --max-time 120 -o "$output_file" -- "$url"
   else
     if [[ "$url" == https://* ]]; then
@@ -269,14 +116,6 @@ fetch_url() {
     fi
   fi
 }
-
-RELEASE_URL="${RELEASE_URL_OVERRIDE:-${BASE_URL}/${REPO}/releases/latest/download/agy-matt.tar.gz}"
-BRANCH_URL="${BRANCH_URL_OVERRIDE:-${BASE_URL}/${REPO}/archive/refs/heads/${BRANCH}.tar.gz}"
-
-DOWNLOAD_STRATEGY=""
-ARCHIVE_FILE="${TMP_DIR}/bundle.tar.gz"
-STAGING_DIR="${TMP_DIR}/staging"
-mkdir -p "${STAGING_DIR}"
 
 validate_confined_symlinks() {
   local root_dir="$1"
@@ -336,140 +175,75 @@ for cur, dirs, files in os.walk(root, followlinks=False):
 }
 
 stage_runtime_assets_from_dir() {
-  local unpacked_root="$1"
-  if [[ -z "${unpacked_root}" || ! -f "${unpacked_root}/plugin.json" ]]; then
-    echo "Error: Branch archive does not contain a valid agy-matt bundle (plugin.json missing)." >&2
+  local source_root="$1"
+  local dest_staging="${2:-${STAGING_DIR}}"
+  if [[ -z "${source_root}" || ! -f "${source_root}/plugin.json" ]]; then
+    echo "Error: Source bundle does not contain a valid agy-matt manifest (plugin.json missing)." >&2
     exit 1
   fi
 
-  # Strictly extract only runtime assets (ADR 0012)
-  RUNTIME_ASSETS=(
-    "plugin.json"
-    "hooks.json"
-    "icon.png"
-    "README.md"
-    "skills"
-    "agents"
-    "rules"
-    "scripts"
-    "hooks"
-    "templates"
-    "schemas"
-  )
+  local asset=""
+  local source_path=""
   for asset in "${RUNTIME_ASSETS[@]}"; do
-    local source_path="${unpacked_root}/${asset}"
+    source_path="${source_root}/${asset}"
     if [[ ! -e "${source_path}" ]]; then
       if [[ -L "${source_path}" ]]; then
-        echo "Error: Branch archive asset '${asset}' is a broken or cyclic symlink: ${source_path}" >&2
+        echo "Error: Runtime asset '${asset}' is a broken or cyclic symlink: ${source_path}" >&2
       else
-        echo "Error: Required runtime asset '${asset}' not found in branch archive: ${source_path}" >&2
+        echo "Error: Required runtime asset '${asset}' not found in source directory: ${source_path}" >&2
       fi
       exit 1
     fi
     if [[ ! -r "${source_path}" || ( -d "${source_path}" && ! -x "${source_path}" ) ]]; then
-      echo "Error: Branch archive asset '${asset}' is not readable: ${source_path}" >&2
+      echo "Error: Runtime asset '${asset}' is not readable: ${source_path}" >&2
       exit 1
     fi
-    if ! cp -RP "${source_path}" "${STAGING_DIR}/${asset}"; then
-      echo "Error: Failed to copy branch archive asset '${asset}' to staging" >&2
+    if ! cp -RP "${source_path}" "${dest_staging}/${asset}"; then
+      echo "Error: Failed to copy runtime asset '${asset}' to staging" >&2
       exit 1
     fi
   done
 }
 
-# Strategy 1: Attempt official release tarball
-echo "Attempting download: ${RELEASE_URL}"
-if fetch_url "${RELEASE_URL}" "${ARCHIVE_FILE}" 2>/dev/null && [[ -s "${ARCHIVE_FILE}" ]]; then
-  DOWNLOAD_STRATEGY="release"
-  echo "✓ Successfully downloaded official release tarball."
-  tar -xzf "${ARCHIVE_FILE}" -C "${STAGING_DIR}"
-else
-  # Strategy 2: Fall back to branch source archive
-  echo "Release tarball unavailable; falling back to branch archive: ${BRANCH_URL}"
-  BRANCH_ARCHIVE="${TMP_DIR}/branch.tar.gz"
-  if fetch_url "${BRANCH_URL}" "${BRANCH_ARCHIVE}" 2>/dev/null && [[ -s "${BRANCH_ARCHIVE}" ]]; then
-    DOWNLOAD_STRATEGY="branch"
-    echo "✓ Successfully downloaded branch source archive."
-    EXTRACT_TMP="${TMP_DIR}/branch_extract"
-    mkdir -p "${EXTRACT_TMP}"
-    tar -xzf "${BRANCH_ARCHIVE}" -C "${EXTRACT_TMP}"
-    UNPACKED_ROOT=$(find "${EXTRACT_TMP}" -mindepth 1 -maxdepth 1 -type d | head -n 1)
-    stage_runtime_assets_from_dir "${UNPACKED_ROOT}"
-  elif [[ -z "${RELEASE_URL_OVERRIDE}" && -z "${BRANCH_URL_OVERRIDE}" ]]; then
-    # Strategy 3: Authenticated GitHub CLI / Git fallback (for private GitHub repositories)
-    EXTRACT_TMP="${TMP_DIR}/gh_extract"
-    mkdir -p "${EXTRACT_TMP}"
-    if command -v gh >/dev/null 2>&1 && gh api "repos/${REPO}/tarball/${BRANCH}" > "${BRANCH_ARCHIVE}" 2>/dev/null && [[ -s "${BRANCH_ARCHIVE}" ]]; then
-      DOWNLOAD_STRATEGY="gh-api"
-      echo "✓ Successfully downloaded branch archive via authenticated GitHub CLI."
-      tar -xzf "${BRANCH_ARCHIVE}" -C "${EXTRACT_TMP}"
-      UNPACKED_ROOT=$(find "${EXTRACT_TMP}" -mindepth 1 -maxdepth 1 -type d | head -n 1)
-      stage_runtime_assets_from_dir "${UNPACKED_ROOT}"
-    elif command -v git >/dev/null 2>&1 && git clone --depth 1 --branch "${BRANCH}" -- "${BASE_URL}/${REPO}.git" "${EXTRACT_TMP}/repo" >/dev/null 2>&1; then
-      DOWNLOAD_STRATEGY="git-clone"
-      echo "✓ Successfully cloned branch archive from GitHub."
-      stage_runtime_assets_from_dir "${EXTRACT_TMP}/repo"
-    else
-      echo "Error: Failed to download agy-matt archive from GitHub (release, branch, gh-api, and git-clone all failed)." >&2
+sanitize_staged_bundle() {
+  local stage_dir="$1"
+  rm -rf "${stage_dir}/.git" "${stage_dir}/evals" "${stage_dir}/tests" "${stage_dir}/docs" \
+         "${stage_dir}/PROJECT_STATE.md" "${stage_dir}/ARCHITECTURE.md" "${stage_dir}/.agents" \
+         "${stage_dir}/.scratch" "${stage_dir}/CODING_STANDARDS.md" "${stage_dir}/GLOSSARY.md" \
+         "${stage_dir}/hooks" "${stage_dir}/schemas"
+
+  find "${stage_dir}" -depth -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+  find "${stage_dir}" -type f \( -name "*.pyc" -o -name ".DS_Store" -o -name "Thumbs.db" -o -name "*.swp" \) -delete 2>/dev/null || true
+
+  validate_confined_symlinks "${stage_dir}"
+
+  if [[ ! -f "${stage_dir}/plugin.json" ]]; then
+    echo "Error: Extracted bundle does not contain plugin.json." >&2
+    exit 1
+  fi
+
+  if [[ -d "${stage_dir}/scripts" ]]; then
+    if ! chmod -R +x "${stage_dir}/scripts" 2>/dev/null; then
+      echo "Error: Failed to set executable permissions on ${stage_dir}/scripts" >&2
       exit 1
     fi
-  else
-    echo "Error: Failed to download agy-matt archive via both release tarball and branch fallback." >&2
-    exit 1
   fi
-fi
+}
 
-# Clean out developer artifacts and caches from staging
-rm -rf "${STAGING_DIR}/.git" "${STAGING_DIR}/evals" "${STAGING_DIR}/tests" "${STAGING_DIR}/docs" \
-       "${STAGING_DIR}/PROJECT_STATE.md" "${STAGING_DIR}/ARCHITECTURE.md" "${STAGING_DIR}/.agents" \
-       "${STAGING_DIR}/.scratch" "${STAGING_DIR}/CODING_STANDARDS.md" "${STAGING_DIR}/GLOSSARY.md"
-find "${STAGING_DIR}" -depth -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
-find "${STAGING_DIR}" -type f \( -name "*.pyc" -o -name ".DS_Store" -o -name "Thumbs.db" -o -name "*.swp" \) -delete 2>/dev/null || true
+cleanup_legacy_plugin_declarations() {
+  local skills_dir="$1"
+  local config_file="$2"
+  local extra_prefix_1="${3:-}"
+  local extra_prefix_2="${4:-}"
 
-# Reject unsafe, broken, or escaping symlinks in staged bundle before manifest inspection
-validate_confined_symlinks "${STAGING_DIR}"
-
-# Verify plugin manifest exists in staging
-if [[ ! -f "${STAGING_DIR}/plugin.json" ]]; then
-  echo "Error: Extracted archive does not contain plugin.json." >&2
-  exit 1
-fi
-
-# Ensure executable permissions on scripts and hooks
-if [[ -d "${STAGING_DIR}/scripts" ]]; then
-  if ! chmod -R +x "${STAGING_DIR}/scripts" 2>/dev/null; then
-    echo "Error: Failed to set executable permissions on ${STAGING_DIR}/scripts" >&2
-    exit 1
-  fi
-fi
-if [[ -d "${STAGING_DIR}/hooks" ]]; then
-  if ! chmod -R +x "${STAGING_DIR}/hooks" 2>/dev/null; then
-    echo "Error: Failed to set executable permissions on ${STAGING_DIR}/hooks" >&2
-    exit 1
-  fi
-fi
-
-install_bundle_to_project() {
-  local project_root="$1"
-  local agents_dir="${project_root}/.agents"
-  local plugins_dir="${agents_dir}/plugins"
-  local plugin_target="${plugins_dir}/agy-matt"
-  local skills_dir="${agents_dir}/skills"
-  local config_file="${agents_dir}/plugins.json"
-
-  # 1. Automatic cleanup of legacy symlink at .agents/plugins/agy-matt
-  if [[ -L "${plugin_target}" ]]; then
-    echo "Pruning legacy symlink at ${plugin_target}..."
-    rm -f "${plugin_target}"
-  fi
-
-  # 2. Automatic cleanup of legacy skill symlinks in .agents/skills/
   if [[ -d "${skills_dir}" ]]; then
     for f in "${skills_dir}"/*; do
       if [[ -L "$f" ]]; then
         local target
         target="$(readlink "$f" || true)"
-        if [[ "$target" == *"agy-matt/skills"* ]]; then
+        if [[ "$target" == *"agy-matt/skills"* ]] || \
+           [[ -n "${extra_prefix_1}" && "$target" == "${extra_prefix_1}/skills"* ]] || \
+           [[ -n "${extra_prefix_2}" && "$target" == "${extra_prefix_2}/skills"* ]]; then
           echo "Pruning legacy skill symlink: $(basename "$f")"
           rm -f "$f"
         fi
@@ -477,7 +251,6 @@ install_bundle_to_project() {
     done
   fi
 
-  # 3. Automatic cleanup of obsolete plugins.json declarations
   if [[ -f "${config_file}" ]]; then
     python3 -c '
 import json, sys, os
@@ -489,14 +262,20 @@ try:
 except Exception:
     sys.exit(0)
 
+if not isinstance(data, dict):
+    sys.exit(0)
+
 entries = data.get("entries", [])
+if not isinstance(entries, list):
+    sys.exit(0)
+
 new_entries = []
 modified = False
 
 for e in entries:
     if isinstance(e, dict):
         inc = e.get("include_only", [])
-        if "agy-matt" in inc:
+        if isinstance(inc, list) and "agy-matt" in inc:
             inc = [x for x in inc if x != "agy-matt"]
             modified = True
             if inc:
@@ -518,27 +297,6 @@ if modified:
         print("Removed obsolete plugins.json (was only declaring agy-matt).")
 ' "${config_file}" 2>/dev/null || true
   fi
-
-  # 4. Install physical runtime bundle into destination
-  if ! mkdir -p "${plugins_dir}" 2>/dev/null || [[ ! -w "${plugins_dir}" ]]; then
-    echo "Error: Target plugins directory '${plugins_dir}' is not writable." >&2
-    exit 1
-  fi
-
-  if [[ -d "${plugin_target}" ]]; then
-    if ! rm -rf "${plugin_target}"; then
-      echo "Error: Failed to remove existing directory at ${plugin_target}" >&2
-      exit 1
-    fi
-  fi
-
-  if ! cp -R "${STAGING_DIR}" "${plugin_target}"; then
-    echo "Error: Failed to copy runtime bundle to destination '${plugin_target}'" >&2
-    exit 1
-  fi
-
-  echo "Updated project bundle: ${plugin_target}"
-  check_consumer_script_drift "${project_root}"
 }
 
 is_self_hosting_repo() {
@@ -604,9 +362,47 @@ check_consumer_script_drift() {
   return 0
 }
 
+install_bundle_to_project() {
+  local project_root="$1"
+  local staging_dir="$2"
+  local agents_dir="${project_root}/.agents"
+  local plugins_dir="${agents_dir}/plugins"
+  local plugin_target="${plugins_dir}/agy-matt"
+  local skills_dir="${agents_dir}/skills"
+  local config_file="${agents_dir}/plugins.json"
+
+  if [[ -L "${plugin_target}" ]]; then
+    echo "Pruning legacy symlink at ${plugin_target}..."
+    rm -f "${plugin_target}"
+  fi
+
+  cleanup_legacy_plugin_declarations "${skills_dir}" "${config_file}"
+
+  if ! mkdir -p "${plugins_dir}" 2>/dev/null || [[ ! -w "${plugins_dir}" ]]; then
+    echo "Error: Target plugins directory '${plugins_dir}' is not writable." >&2
+    exit 1
+  fi
+
+  if [[ -d "${plugin_target}" ]]; then
+    if ! rm -rf "${plugin_target}"; then
+      echo "Error: Failed to remove existing directory at ${plugin_target}" >&2
+      exit 1
+    fi
+  fi
+
+  if ! cp -R "${staging_dir}" "${plugin_target}"; then
+    echo "Error: Failed to copy runtime bundle to destination '${plugin_target}'" >&2
+    exit 1
+  fi
+
+  echo "Updated project bundle: ${plugin_target}"
+  check_consumer_script_drift "${project_root}"
+}
+
 update_scanned_projects() {
   local scan_dir
   scan_dir="$(cd "$1" && pwd)"
+  local staging_dir="$2"
   local updated_count=0
   local skipped_count=0
 
@@ -628,7 +424,7 @@ update_scanned_projects() {
         skipped_count=$((skipped_count + 1))
       fi
     else
-      install_bundle_to_project "$proj_root"
+      install_bundle_to_project "$proj_root" "${staging_dir}"
       updated_count=$((updated_count + 1))
     fi
   done < <(find "$scan_dir" -maxdepth 6 -name "agy-matt" -path "*/.agents/plugins/agy-matt" -not -path "*/.git/*" -not -path "*/node_modules/*" -not -path "*/.scratch/*" 2>/dev/null | sort)
@@ -636,32 +432,257 @@ update_scanned_projects() {
   echo "Projects Scan Summary: ${updated_count} updated, ${skipped_count} skipped."
 }
 
-LAST_PLUGIN_TARGET=""
+run_remote_install_main() {
+  local target_dir=""
+  local scan_root=""
+  local has_explicit_target=false
+  local repo="${DEFAULT_REPO}"
+  local branch="${DEFAULT_BRANCH}"
+  local base_url="${DEFAULT_BASE_URL}"
+  local release_url_override="${AGY_MATT_RELEASE_URL:-}"
+  local branch_url_override="${AGY_MATT_BRANCH_URL:-}"
 
-if [[ -n "$RESOLVED_TARGET" ]]; then
-  install_bundle_to_project "$RESOLVED_TARGET"
-  LAST_PLUGIN_TARGET="${RESOLVED_TARGET}/.agents/plugins/agy-matt"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -t|--target)
+        if [[ -z "${2:-}" ]]; then
+          echo "Error: --target requires a directory argument." >&2
+          exit 1
+        fi
+        target_dir="$2"
+        has_explicit_target=true
+        shift 2
+        ;;
+      -g|--global)
+        echo "Error: Global installation ($1) is prohibited under workspace-scoped distribution." >&2
+        echo "Install strictly into a project workspace (.agents/plugins/agy-matt) instead:" >&2
+        echo "  ./scripts/install.sh                  # Install into ./.agents/plugins/agy-matt" >&2
+        echo "  ./scripts/install.sh <dir>            # Install into <dir>/.agents/plugins/agy-matt" >&2
+        echo "  ./scripts/install.sh --update-projects <workspace-root>" >&2
+        echo "To remove legacy global artifacts, run: ./uninstall.sh --purge-global" >&2
+        exit 1
+        ;;
+      --update-projects|--scan)
+        if [[ -z "${2:-}" ]]; then
+          echo "Error: --update-projects requires a workspace root directory argument." >&2
+          exit 1
+        fi
+        scan_root="$2"
+        shift 2
+        ;;
+      -r|--repo)
+        if [[ -z "${2:-}" ]]; then
+          echo "Error: --repo requires an owner/repo argument." >&2
+          exit 1
+        fi
+        repo="$2"
+        shift 2
+        ;;
+      -b|--branch)
+        if [[ -z "${2:-}" ]]; then
+          echo "Error: --branch requires a branch name argument." >&2
+          exit 1
+        fi
+        branch="$2"
+        shift 2
+        ;;
+      --release-url)
+        if [[ -z "${2:-}" ]]; then
+          echo "Error: --release-url requires a URL argument." >&2
+          exit 1
+        fi
+        release_url_override="$2"
+        shift 2
+        ;;
+      --branch-url)
+        if [[ -z "${2:-}" ]]; then
+          echo "Error: --branch-url requires a URL argument." >&2
+          exit 1
+        fi
+        branch_url_override="$2"
+        shift 2
+        ;;
+      --base-url)
+        if [[ -z "${2:-}" ]]; then
+          echo "Error: --base-url requires a URL argument." >&2
+          exit 1
+        fi
+        base_url="$2"
+        shift 2
+        ;;
+      -h|--help)
+        show_help
+        exit 0
+        ;;
+      *)
+        if [[ -z "$target_dir" ]]; then
+          target_dir="$1"
+          has_explicit_target=true
+        else
+          echo "Error: Unexpected argument '$1'. Run with --help for usage." >&2
+          exit 1
+        fi
+        shift
+        ;;
+    esac
+  done
+
+  validate_repo_slug "${repo}"
+  validate_branch_name "${branch}"
+  validate_http_url "--base-url" "${base_url}"
+  base_url="${base_url%/}"
+  if [[ -n "${release_url_override}" ]]; then
+    validate_http_url "--release-url" "${release_url_override}"
+  fi
+  if [[ -n "${branch_url_override}" ]]; then
+    validate_http_url "--branch-url" "${branch_url_override}"
+  fi
+
+  local install_single_project=true
+  if [[ "$has_explicit_target" == "false" && -n "$scan_root" ]]; then
+    install_single_project=false
+  fi
+
+  local resolved_target=""
+  if [[ "$install_single_project" == "true" ]]; then
+    target_dir="${target_dir:-.}"
+    if [[ "$target_dir" == *"/.agents/plugins/agy-matt" ]]; then
+      target_dir="${target_dir%%/.agents/plugins/agy-matt}"
+    elif [[ "$target_dir" == ".agents/plugins/agy-matt" ]]; then
+      target_dir="."
+    fi
+
+    if [[ ! -d "$target_dir" ]]; then
+      echo "Error: Target project directory '$target_dir' does not exist." >&2
+      exit 1
+    fi
+    resolved_target="$(cd "$target_dir" && pwd)"
+  fi
+
+  if [[ -n "$scan_root" && ! -d "$scan_root" ]]; then
+    echo "Error: Scan root directory '$scan_root' does not exist." >&2
+    exit 1
+  fi
+
+  echo "============================================================"
+  echo "agy-matt Remote Plugin Installer & Updater (ADR 0012)"
+  if [[ -n "$resolved_target" ]]; then
+    echo "Target Project:    ${resolved_target}"
+    echo "Plugin Target:     ${resolved_target}/.agents/plugins/agy-matt"
+  fi
+  if [[ -n "$scan_root" ]]; then
+    echo "Projects Scan:     $(cd "$scan_root" && pwd)"
+  fi
+  echo "============================================================"
+
+  local downloader=""
+  if command -v curl >/dev/null 2>&1; then
+    downloader="curl"
+  elif command -v wget >/dev/null 2>&1; then
+    downloader="wget"
+  else
+    echo "Error: Neither curl nor wget was found. A network download client is required." >&2
+    exit 1
+  fi
+
+  if ! command -v tar >/dev/null 2>&1; then
+    echo "Error: tar is required to extract the plugin archive." >&2
+    exit 1
+  fi
+
+  _INSTALL_TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/agy-matt-install-XXXXXX")
+  cleanup_install_tmp() {
+    if [[ -n "${_INSTALL_TMP_DIR:-}" && -d "${_INSTALL_TMP_DIR}" ]]; then
+      rm -rf "${_INSTALL_TMP_DIR}"
+    fi
+  }
+  trap cleanup_install_tmp EXIT
+  local tmp_dir="${_INSTALL_TMP_DIR}"
+
+  local release_url="${release_url_override:-${base_url}/${repo}/releases/latest/download/agy-matt.tar.gz}"
+  local branch_url="${branch_url_override:-${base_url}/${repo}/archive/refs/heads/${branch}.tar.gz}"
+
+  local download_strategy=""
+  local archive_file="${tmp_dir}/bundle.tar.gz"
+  local staging_dir="${tmp_dir}/staging"
+  mkdir -p "${staging_dir}"
+
+  echo "Attempting download: ${release_url}"
+  if fetch_url "${downloader}" "${release_url}" "${archive_file}" 2>/dev/null && [[ -s "${archive_file}" ]]; then
+    download_strategy="release"
+    echo "✓ Successfully downloaded official release tarball."
+    tar -xzf "${archive_file}" -C "${staging_dir}"
+  else
+    echo "Release tarball unavailable; falling back to branch archive: ${branch_url}"
+    local branch_archive="${tmp_dir}/branch.tar.gz"
+    if fetch_url "${downloader}" "${branch_url}" "${branch_archive}" 2>/dev/null && [[ -s "${branch_archive}" ]]; then
+      download_strategy="branch"
+      echo "✓ Successfully downloaded branch source archive."
+      local extract_tmp="${tmp_dir}/branch_extract"
+      mkdir -p "${extract_tmp}"
+      tar -xzf "${branch_archive}" -C "${extract_tmp}"
+      local unpacked_root
+      unpacked_root=$(find "${extract_tmp}" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+      stage_runtime_assets_from_dir "${unpacked_root}" "${staging_dir}"
+    elif [[ -z "${release_url_override}" && -z "${branch_url_override}" ]]; then
+      local extract_tmp="${tmp_dir}/gh_extract"
+      mkdir -p "${extract_tmp}"
+      if command -v gh >/dev/null 2>&1 && gh api "repos/${repo}/tarball/${branch}" > "${branch_archive}" 2>/dev/null && [[ -s "${branch_archive}" ]]; then
+        download_strategy="gh-api"
+        echo "✓ Successfully downloaded branch archive via authenticated GitHub CLI."
+        tar -xzf "${branch_archive}" -C "${extract_tmp}"
+        local unpacked_root
+        unpacked_root=$(find "${extract_tmp}" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+        stage_runtime_assets_from_dir "${unpacked_root}" "${staging_dir}"
+      elif command -v git >/dev/null 2>&1 && git clone --depth 1 --branch "${branch}" -- "${base_url}/${repo}.git" "${extract_tmp}/repo" >/dev/null 2>&1; then
+        download_strategy="git-clone"
+        echo "✓ Successfully cloned branch archive from GitHub."
+        stage_runtime_assets_from_dir "${extract_tmp}/repo" "${staging_dir}"
+      else
+        echo "Error: Failed to download agy-matt archive from GitHub (release, branch, gh-api, and git-clone all failed)." >&2
+        exit 1
+      fi
+    else
+      echo "Error: Failed to download agy-matt archive via both release tarball and branch fallback." >&2
+      exit 1
+    fi
+  fi
+
+  sanitize_staged_bundle "${staging_dir}"
+
+  local last_plugin_target=""
+  if [[ -n "$resolved_target" ]]; then
+    install_bundle_to_project "$resolved_target" "${staging_dir}"
+    last_plugin_target="${resolved_target}/.agents/plugins/agy-matt"
+  fi
+
+  if [[ -n "$scan_root" ]]; then
+    update_scanned_projects "$scan_root" "${staging_dir}"
+  fi
+
+  local summary_dest=""
+  local summary_assets=""
+  if [[ -n "$last_plugin_target" && -d "$last_plugin_target" ]]; then
+    local skills_count agents_count rules_count
+    skills_count=$(find "${last_plugin_target}/skills" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')
+    agents_count=$(find "${last_plugin_target}/agents" -maxdepth 1 -name "*.md" 2>/dev/null | wc -l | tr -d ' ')
+    rules_count=$(find "${last_plugin_target}/rules" -maxdepth 1 -name "*.md" 2>/dev/null | wc -l | tr -d ' ')
+    summary_dest="${last_plugin_target}"
+    summary_assets="${skills_count} Skills, ${agents_count} Subagents, ${rules_count} Rules"
+  else
+    summary_dest="${scan_root:-workspace}"
+    summary_assets="Bundle synchronized from GitHub"
+  fi
+
+  echo "============================================================"
+  echo "Installation Complete!"
+  echo "Destination:   ${summary_dest}"
+  echo "Strategy:      ${download_strategy}"
+  echo "Assets:        ${summary_assets}"
+  echo "Status:        SUCCESS"
+  echo "============================================================"
+}
+
+if [[ "${AGY_MATT_LIB_ONLY:-0}" != "1" ]]; then
+  run_remote_install_main "$@"
 fi
-
-if [[ -n "$SCAN_ROOT" ]]; then
-  update_scanned_projects "$SCAN_ROOT"
-fi
-
-if [[ -n "$LAST_PLUGIN_TARGET" && -d "$LAST_PLUGIN_TARGET" ]]; then
-  SKILLS_COUNT=$(find "${LAST_PLUGIN_TARGET}/skills" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)
-  AGENTS_COUNT=$(find "${LAST_PLUGIN_TARGET}/agents" -maxdepth 1 -name "*.md" 2>/dev/null | wc -l)
-  RULES_COUNT=$(find "${LAST_PLUGIN_TARGET}/rules" -maxdepth 1 -name "*.md" 2>/dev/null | wc -l)
-  SUMMARY_DEST="${LAST_PLUGIN_TARGET}"
-  SUMMARY_ASSETS="${SKILLS_COUNT} Skills, ${AGENTS_COUNT} Subagents, ${RULES_COUNT} Rules"
-else
-  SUMMARY_DEST="${SCAN_ROOT:-workspace}"
-  SUMMARY_ASSETS="Bundle synchronized from GitHub"
-fi
-
-echo "============================================================"
-echo "Installation Complete!"
-echo "Destination:   ${SUMMARY_DEST}"
-echo "Strategy:      ${DOWNLOAD_STRATEGY}"
-echo "Assets:        ${SUMMARY_ASSETS}"
-echo "Status:        SUCCESS"
-echo "============================================================"

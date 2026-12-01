@@ -467,9 +467,7 @@ class ManifestValidator:
         "agents",
         "rules",
         "scripts",
-        "hooks",
         "templates",
-        "schemas",
     )
     INSTALLER_CHANNELS: tuple[str, ...] = (
         "install.sh",
@@ -1335,6 +1333,18 @@ class ManifestValidator:
         errors: list[ValidationError] = []
         root = Path(root_dir)
         scanned = 0
+        hardcoded_count_patterns = (
+            re.compile(r"\b25\s+(?:[A-Za-z-]+\s+){0,4}skills\b", re.IGNORECASE),
+            re.compile(r"\b7\s+(?:[A-Za-z-]+\s+){0,4}rules\b", re.IGNORECASE),
+        )
+
+        install_helper_path = root / "scripts" / "install.sh"
+        install_helper_content = ""
+        if install_helper_path.is_file():
+            try:
+                install_helper_content = install_helper_path.read_text(encoding="utf-8")
+            except Exception:
+                install_helper_content = ""
 
         for channel in self.INSTALLER_CHANNELS:
             scanned += 1
@@ -1348,24 +1358,44 @@ class ManifestValidator:
                 errors.append(ValidationError(script_path, "FILE_READ_ERROR", f"Could not read installer script '{channel}': {exc}"))
                 continue
 
+            sources_install_helper = (
+                channel == "scripts/enable-in-project.sh"
+                and bool(re.search(r"""(?m)^\s*(?:AGY_MATT_LIB_ONLY=1\s+)?(?:source|\.)\s+["']?\$\{?SCRIPT_DIR\}?/install\.sh["']?""", content))
+                and bool(install_helper_content)
+            )
+            effective_content = f"{content}\n{install_helper_content}" if sources_install_helper else content
+
             match = re.search(r"RUNTIME_ASSETS=\s*\((.*?)\)", content, re.DOTALL)
-            if not match:
+            if not match and not sources_install_helper:
                 errors.append(ValidationError(script_path, "INSTALLER_PARITY_VIOLATION", f"Installer distribution script '{channel}' does not declare RUNTIME_ASSETS array"))
-            else:
-                declared = [item.strip("\"'") for item in match.group(1).split() if item.strip("\"'") and not item.strip().startswith("#")]
+            elif match:
+                raw_assets_body = re.sub(r"#[^\n]*", "", match.group(1))
+                declared = [item.strip("\"'") for item in raw_assets_body.split() if item.strip("\"'")]
                 missing = [a for a in self.CANONICAL_RUNTIME_ASSETS if a not in declared]
                 extraneous = [a for a in declared if a not in self.CANONICAL_RUNTIME_ASSETS]
                 if missing:
-                    errors.append(ValidationError(script_path, "INSTALLER_PARITY_VIOLATION", f"Installer distribution script '{channel}' has drifted from canonical 11-asset bundle: missing required runtime asset(s): {', '.join(sorted(missing))}"))
+                    errors.append(ValidationError(script_path, "INSTALLER_PARITY_VIOLATION", f"Installer distribution script '{channel}' has drifted from canonical 9-asset bundle: missing required runtime asset(s): {', '.join(sorted(missing))}"))
                 if extraneous:
-                    errors.append(ValidationError(script_path, "INSTALLER_PARITY_VIOLATION", f"Installer distribution script '{channel}' declares extraneous or unapproved authoring asset(s): {', '.join(sorted(extraneous))}"))
+                    errors.append(ValidationError(script_path, "INSTALLER_PARITY_VIOLATION", f"Installer distribution script '{channel}' declares extraneous or retired asset(s): {', '.join(sorted(extraneous))}"))
 
-            if not ("__pycache__" in content and ("*.pyc" in content or r"\.pyc" in content)):
+            if not ("__pycache__" in effective_content and ("*.pyc" in effective_content or r"\.pyc" in effective_content)):
                 errors.append(ValidationError(script_path, "INSTALLER_PARITY_VIOLATION", f"Installer distribution script '{channel}' is missing bytecode cache purging (__pycache__ or *.pyc)"))
-            if not re.search(r"chmod\s+(?:-[a-zA-Z]+\s+)*\+x\s+.*scripts", content):
+            if not re.search(r"chmod\s+(?:-[a-zA-Z]+\s+)*\+x\s+.*scripts", effective_content):
                 errors.append(ValidationError(script_path, "INSTALLER_PARITY_VIOLATION", f"Installer distribution script '{channel}' is missing executable permission (+x) enforcement on scripts/"))
-            if not re.search(r"chmod\s+(?:-[a-zA-Z]+\s+)*\+x\s+.*hooks", content):
-                errors.append(ValidationError(script_path, "INSTALLER_PARITY_VIOLATION", f"Installer distribution script '{channel}' is missing executable permission (+x) enforcement on hooks/"))
+
+            for line_no, line_text in enumerate(content.splitlines(), start=1):
+                for count_pattern in hardcoded_count_patterns:
+                    count_match = count_pattern.search(line_text)
+                    if count_match:
+                        errors.append(
+                            ValidationError(
+                                script_path,
+                                "INSTALLER_PARITY_VIOLATION",
+                                f"Installer distribution script '{channel}' contains hardcoded count banner {count_match.group(0)!r}; compute skill/rule counts dynamically ([ERR-PARITY-05])",
+                                line=line_no,
+                            )
+                        )
+                        break
 
             if channel == "install.sh":
                 errors.extend(self._check_forbidden_global_scope(script_path, "Installer 'install.sh'", content))
@@ -1388,10 +1418,11 @@ class ManifestValidator:
             except Exception as exc:
                 errors.append(ValidationError(uninstall_sh, "FILE_READ_ERROR", f"Could not read uninstaller script 'uninstall.sh': {exc}"))
 
+        updater_py = root / "scripts" / "agy_matt" / "updater.py"
         required_files = [
             (root / "scripts" / "agy-matt", "Unified Plugin CLI entrypoint 'scripts/agy-matt'", "([ERR-PARITY-03])", True),
             (root / "scripts" / "agy_matt" / "__init__.py", "Plugin-Private Runtime Namespace package 'scripts/agy_matt/__init__.py'", "([ERR-PARITY-03])", False),
-            (root / "scripts" / "agy_matt" / "updater.py", "self-update engine module 'scripts/agy_matt/updater.py'", "([ERR-PARITY-04])", False),
+            (updater_py, "self-update engine module 'scripts/agy_matt/updater.py'", "([ERR-PARITY-04])", False),
             (root / "scripts" / "agy_matt" / "cli.py", "Unified Plugin CLI module 'scripts/agy_matt/cli.py'", "([ERR-PARITY-04])", False),
         ]
         for fpath, desc, tag, need_exec in required_files:
@@ -1399,6 +1430,31 @@ class ManifestValidator:
                 errors.append(ValidationError(fpath, "INSTALLER_PARITY_VIOLATION", f"Missing required {desc} {tag}"))
             elif need_exec and not os.access(fpath, os.X_OK):
                 errors.append(ValidationError(fpath, "INSTALLER_PARITY_VIOLATION", f"{desc} is missing executable permissions (+x) {tag}"))
+
+        if updater_py.is_file():
+            try:
+                updater_content = updater_py.read_text(encoding="utf-8")
+                updater_match = re.search(
+                    r"CANONICAL_RUNTIME_ASSETS(?:\s*:\s*[^=]+)?\s*=\s*\((.*?)\)",
+                    updater_content,
+                    re.DOTALL,
+                )
+                if updater_match:
+                    raw_body = re.sub(r"#[^\n]*", "", updater_match.group(1))
+                    declared_updater = [
+                        tok.strip("\"'")
+                        for tok in re.findall(r"""["']([^"']+)["']""", raw_body)
+                    ]
+                    u_missing = [a for a in self.CANONICAL_RUNTIME_ASSETS if a not in declared_updater]
+                    u_extra = [a for a in declared_updater if a not in self.CANONICAL_RUNTIME_ASSETS]
+                    if u_missing:
+                        errors.append(ValidationError(updater_py, "INSTALLER_PARITY_VIOLATION", f"Updater 'scripts/agy_matt/updater.py' CANONICAL_RUNTIME_ASSETS has drifted from 9-asset bundle: missing {', '.join(sorted(u_missing))} ([ERR-PARITY-05])"))
+                    if u_extra:
+                        errors.append(ValidationError(updater_py, "INSTALLER_PARITY_VIOLATION", f"Updater 'scripts/agy_matt/updater.py' CANONICAL_RUNTIME_ASSETS retains retired/extraneous asset(s): {', '.join(sorted(u_extra))} ([ERR-PARITY-05])"))
+                else:
+                    errors.append(ValidationError(updater_py, "INSTALLER_PARITY_VIOLATION", "Updater 'scripts/agy_matt/updater.py' is missing CANONICAL_RUNTIME_ASSETS declaration ([ERR-PARITY-05])"))
+            except Exception as exc:
+                errors.append(ValidationError(updater_py, "FILE_READ_ERROR", f"Could not read 'scripts/agy_matt/updater.py': {exc}"))
 
         agy_matt_cli_py = root / "scripts" / "agy_matt" / "cli.py"
         if agy_matt_cli_py.is_file():

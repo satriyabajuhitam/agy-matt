@@ -75,7 +75,7 @@ else
 fi
 
 # ------------------------------------------------------------------------------
-# Shared Mock Source Builder (11 runtime assets + authoring files + dirty caches)
+# Shared Mock Source Builder (9 runtime assets + authoring files + dirty caches)
 # ------------------------------------------------------------------------------
 MOCK_SRC="${TEST_TMP_DIR}/mock_plugin_source"
 mkdir -p "${MOCK_SRC}"
@@ -97,10 +97,7 @@ echo "" > "${MOCK_SRC}/scripts/agy_matt/__init__.py"
 echo "def main(): return 0" > "${MOCK_SRC}/scripts/agy_matt/cli.py"
 echo '#!/bin/bash' > "${MOCK_SRC}/scripts/adaptive-gate.sh"
 chmod 644 "${MOCK_SRC}/scripts/adaptive-gate.sh"
-mkdir -p "${MOCK_SRC}/hooks" && echo '#!/bin/bash' > "${MOCK_SRC}/hooks/research-cache.sh"
-chmod 644 "${MOCK_SRC}/hooks/research-cache.sh"
 mkdir -p "${MOCK_SRC}/templates" && echo "{}" > "${MOCK_SRC}/templates/template.json"
-mkdir -p "${MOCK_SRC}/schemas" && echo "{}" > "${MOCK_SRC}/schemas/schema.json"
 
 # Authoring and blacklisted artifacts
 mkdir -p "${MOCK_SRC}/tests" && touch "${MOCK_SRC}/tests/dummy_test.sh"
@@ -120,7 +117,7 @@ touch "${MOCK_SRC}/skills/.DS_Store"
 touch "${MOCK_SRC}/rules/Thumbs.db"
 touch "${MOCK_SRC}/agents/.spec-implementer.md.swp"
 
-CANONICAL_11_ASSETS=(
+CANONICAL_9_ASSETS=(
   "plugin.json"
   "hooks.json"
   "icon.png"
@@ -129,9 +126,7 @@ CANONICAL_11_ASSETS=(
   "agents"
   "rules"
   "scripts"
-  "hooks"
   "templates"
-  "schemas"
 )
 
 AUTHORING_ARTIFACTS=(
@@ -145,9 +140,11 @@ AUTHORING_ARTIFACTS=(
   "ARCHITECTURE.md"
   "CODING_STANDARDS.md"
   "GLOSSARY.md"
+  "hooks"
+  "schemas"
 )
 
-assert_clean_11_asset_bundle() {
+assert_clean_9_asset_bundle() {
   local installed_plugin="$1"
   local label="$2"
 
@@ -159,13 +156,13 @@ assert_clean_11_asset_bundle() {
   fi
 
   local missing=()
-  for asset in "${CANONICAL_11_ASSETS[@]}"; do
+  for asset in "${CANONICAL_9_ASSETS[@]}"; do
     if [[ ! -e "${installed_plugin}/${asset}" ]]; then
       missing+=("${asset}")
     fi
   done
   if [[ ${#missing[@]} -eq 0 ]]; then
-    pass "${label}: all 11 canonical runtime assets deployed"
+    pass "${label}: all 9 canonical runtime assets deployed"
   else
     fail "${label}: missing canonical assets: ${missing[*]}"
   fi
@@ -177,9 +174,9 @@ assert_clean_11_asset_bundle() {
     fi
   done
   if [[ ${#leaked[@]} -eq 0 ]]; then
-    pass "${label}: zero authoring directories or state files leaked"
+    pass "${label}: zero authoring directories, legacy hooks/schemas, or state files leaked"
   else
-    fail "${label}: leaked authoring artifacts: ${leaked[*]}"
+    fail "${label}: leaked authoring or legacy artifacts: ${leaked[*]}"
   fi
 
   local cache_leaks
@@ -190,8 +187,8 @@ assert_clean_11_asset_bundle() {
     fail "${label}: found ${cache_leaks} cache leaks"
   fi
 
-  if [[ -x "${installed_plugin}/scripts/agy-matt" && -x "${installed_plugin}/scripts/adaptive-gate.sh" && -x "${installed_plugin}/hooks/research-cache.sh" && -f "${installed_plugin}/scripts/agy_matt/cli.py" ]]; then
-    pass "${label}: executable (+x) permissions on scripts/agy-matt, scripts/, hooks/ and agy_matt/*.py intact"
+  if [[ -x "${installed_plugin}/scripts/agy-matt" && -x "${installed_plugin}/scripts/adaptive-gate.sh" && -f "${installed_plugin}/scripts/agy_matt/cli.py" ]]; then
+    pass "${label}: executable (+x) permissions on scripts/agy-matt, scripts/ and agy_matt/*.py intact"
   else
     fail "${label}: executable permissions or scripts/agy_matt/*.py missing"
   fi
@@ -208,7 +205,7 @@ mkdir -p "${PROJ_CWD}"
 
 # Invoke install.sh from inside target consumer project with NO flags
 (cd "${PROJ_CWD}" && HOME="${HOME_WS1}" "${MOCK_SRC}/install.sh" >/dev/null)
-assert_clean_11_asset_bundle "${PROJ_CWD}/.agents/plugins/agy-matt" "install.sh default cwd"
+assert_clean_9_asset_bundle "${PROJ_CWD}/.agents/plugins/agy-matt" "install.sh default cwd"
 
 if [[ ! -e "${HOME_WS1}/.gemini/config/plugins" && ! -e "${HOME_WS1}/.local/bin" ]]; then
   pass "[WS-DIST-01] default install.sh created zero files under ~/.gemini/config/plugins or ~/.local/bin"
@@ -219,8 +216,15 @@ fi
 # Invoke install.sh --project <dir> (default MODE="copy")
 PROJ_FLAG="${TEST_TMP_DIR}/proj_flag"
 mkdir -p "${PROJ_FLAG}"
-HOME="${HOME_WS1}" "${MOCK_SRC}/install.sh" --project "${PROJ_FLAG}" >/dev/null
-assert_clean_11_asset_bundle "${PROJ_FLAG}/.agents/plugins/agy-matt" "install.sh --project"
+INSTALL_BANNER_OUT=$(HOME="${HOME_WS1}" "${MOCK_SRC}/install.sh" --project "${PROJ_FLAG}")
+assert_clean_9_asset_bundle "${PROJ_FLAG}/.agents/plugins/agy-matt" "install.sh --project"
+if echo "${INSTALL_BANNER_OUT}" | grep -q "1 Standalone Skills" && \
+   echo "${INSTALL_BANNER_OUT}" | grep -q "1 Dedicated Subagents" && \
+   ! echo "${INSTALL_BANNER_OUT}" | grep -qiE "25 Standalone Skills|7 rules|prompt-engineering-discipline"; then
+  pass "[PARITY-05] install.sh prints dynamic skill/agent/rule counts with zero hardcoded banners"
+else
+  fail "[PARITY-05] install.sh printed hardcoded count or legacy rule banner: ${INSTALL_BANNER_OUT}"
+fi
 
 if [[ ! -e "${HOME_WS1}/.gemini/config/plugins" && ! -e "${HOME_WS1}/.local/bin" ]]; then
   pass "[WS-DIST-01] install.sh --project created zero files under ~/.gemini/config/plugins or ~/.local/bin"
@@ -387,12 +391,13 @@ echo "Test 6: [EDGE-PARITY-01] Replacement of legacy symlink/stale copy and reje
 HOME_PARITY="${TEST_TMP_DIR}/home_parity"
 mkdir -p "${HOME_PARITY}"
 
-# 6a. Prior physical copy with stale __pycache__/old.pyc replaced by default --copy
+# 6a. Prior physical copy with stale __pycache__/old.pyc and legacy hooks/schemas replaced by default --copy
 STALE_PROJ="${TEST_TMP_DIR}/stale_proj"
-mkdir -p "${STALE_PROJ}/.agents/plugins/agy-matt/scripts/internal/__pycache__"
+mkdir -p "${STALE_PROJ}/.agents/plugins/agy-matt/scripts/internal/__pycache__" "${STALE_PROJ}/.agents/plugins/agy-matt/hooks" "${STALE_PROJ}/.agents/plugins/agy-matt/schemas"
 touch "${STALE_PROJ}/.agents/plugins/agy-matt/scripts/internal/__pycache__/old.pyc"
+touch "${STALE_PROJ}/.agents/plugins/agy-matt/hooks/old.sh" "${STALE_PROJ}/.agents/plugins/agy-matt/schemas/old.json"
 HOME="${HOME_PARITY}" "${MOCK_SRC}/install.sh" --project "${STALE_PROJ}" >/dev/null
-assert_clean_11_asset_bundle "${STALE_PROJ}/.agents/plugins/agy-matt" "[EDGE-PARITY-01] stale physical replacement"
+assert_clean_9_asset_bundle "${STALE_PROJ}/.agents/plugins/agy-matt" "[EDGE-PARITY-01] stale physical replacement"
 
 # 6b. Legacy symlink replaced by explicit --copy without mutating symlink target
 SYM_PROJ="${TEST_TMP_DIR}/sym_proj"
@@ -402,7 +407,7 @@ echo "keep-me" > "${SYM_TARGET}/KEEP.txt"
 ln -s "${SYM_TARGET}" "${SYM_PROJ}/.agents/plugins/agy-matt"
 
 HOME="${HOME_PARITY}" "${MOCK_SRC}/install.sh" --copy --project "${SYM_PROJ}" >/dev/null
-assert_clean_11_asset_bundle "${SYM_PROJ}/.agents/plugins/agy-matt" "[EDGE-PARITY-01] legacy symlink replacement"
+assert_clean_9_asset_bundle "${SYM_PROJ}/.agents/plugins/agy-matt" "[EDGE-PARITY-01] legacy symlink replacement"
 
 if [[ -f "${SYM_TARGET}/KEEP.txt" ]] && grep -q "keep-me" "${SYM_TARGET}/KEEP.txt"; then
   pass "[EDGE-PARITY-01] original symlink target directory remained untouched"
@@ -438,7 +443,7 @@ chmod +x "${MOCK_SRC_ERR}/install.sh"
 echo '{"name": "agy-matt"}' > "${MOCK_SRC_ERR}/plugin.json"
 echo '{"hooks": []}' > "${MOCK_SRC_ERR}/hooks.json"
 echo "# agy-matt" > "${MOCK_SRC_ERR}/README.md"
-mkdir -p "${MOCK_SRC_ERR}/skills" "${MOCK_SRC_ERR}/agents" "${MOCK_SRC_ERR}/rules" "${MOCK_SRC_ERR}/scripts" "${MOCK_SRC_ERR}/hooks" "${MOCK_SRC_ERR}/templates" "${MOCK_SRC_ERR}/schemas"
+mkdir -p "${MOCK_SRC_ERR}/skills" "${MOCK_SRC_ERR}/agents" "${MOCK_SRC_ERR}/rules" "${MOCK_SRC_ERR}/scripts" "${MOCK_SRC_ERR}/templates"
 
 TARGET_ERR_6="${TEST_TMP_DIR}/target_err_6"
 mkdir -p "${TARGET_ERR_6}"

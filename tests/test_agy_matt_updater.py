@@ -47,23 +47,22 @@ CANONICAL_ASSETS: tuple[str, ...] = (
     "agents",
     "rules",
     "scripts",
-    "hooks",
     "templates",
-    "schemas",
 )
 
 
-def _create_11_asset_tree(
+def _create_9_asset_tree(
     root: Path,
     *,
     version: str = "1.2.3",
     plugin_name: str = "agy-matt",
     omit_assets: set[str] | None = None,
     include_authoring_clutter: bool = False,
-    extra_12th_asset: bool = False,
+    extra_10th_asset: bool = False,
     non_executable_scripts: bool = False,
+    include_legacy_hooks_schemas: bool = False,
 ) -> Path:
-    """Populate a realistic plugin source tree with 11 canonical runtime assets."""
+    """Populate a realistic plugin source tree with 9 canonical runtime assets."""
     omitted = omit_assets or set()
     root.mkdir(parents=True, exist_ok=True)
 
@@ -100,17 +99,17 @@ def _create_11_asset_tree(
         mode = 0o644 if non_executable_scripts else 0o755
         os.chmod(cli_dest, mode)
         os.chmod(gate_dest, mode)
-    if "hooks" not in omitted:
+    if "templates" not in omitted:
+        (root / "templates").mkdir(parents=True, exist_ok=True)
+        (root / "templates" / "CONSTRAINTS.md").write_text("# Constraints\n", encoding="utf-8")
+
+    if include_legacy_hooks_schemas:
         (root / "hooks").mkdir(parents=True, exist_ok=True)
         hook_file = root / "hooks" / "research-cache.sh"
         hook_file.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
         os.chmod(hook_file, 0o644 if non_executable_scripts else 0o755)
-    if "templates" not in omitted:
-        (root / "templates").mkdir(parents=True, exist_ok=True)
-        (root / "templates" / "CONSTRAINTS.md").write_text("# Constraints\n", encoding="utf-8")
-    if "schemas" not in omitted:
         (root / "schemas").mkdir(parents=True, exist_ok=True)
-        (root / "schemas" / "state.schema.json").write_text("{}\n", encoding="utf-8")
+        (root / "schemas" / "workflow-schema.json").write_text("{}\n", encoding="utf-8")
 
     if include_authoring_clutter:
         for d in (".git", "tests", "evals", "docs", ".scratch", ".agents"):
@@ -123,9 +122,9 @@ def _create_11_asset_tree(
         (cache_dir / "cli.cpython-314.pyc").write_bytes(b"\x00\x00pyc")
         (root / "skills" / ".DS_Store").write_bytes(b"ds")
         (root / "rules" / "Thumbs.db").write_bytes(b"thumbs")
-        (root / "hooks" / ".research-cache.sh.swp").write_bytes(b"swp")
+        (root / "templates" / ".CONSTRAINTS.md.swp").write_bytes(b"swp")
 
-    if extra_12th_asset:
+    if extra_10th_asset:
         (root / "EXTRA_METADATA.json").write_text('{"extra": true}\n', encoding="utf-8")
 
     return root
@@ -190,12 +189,13 @@ class _FixtureHTTPServer:
 
 
 class TestAgyMattUpdater(unittest.TestCase):
-    def test_upd_01_four_tier_cascade_clean_11_assets_perms_and_atomic_swap(self) -> None:
+    def test_upd_01_four_tier_cascade_clean_9_assets_perms_and_atomic_swap(self) -> None:
         """
         [UPD-01]: run_self_update() and CLI cascade through release, branch, gh-api, and
-        git-clone strategies with bounded timeouts, stage strictly 11 runtime assets, strip
-        authoring files & caches, enforce +x on scripts/ and hooks/, and clean up backups.
+        git-clone strategies with bounded timeouts, stage strictly 9 runtime assets, strip
+        authoring files & caches, enforce +x on scripts/, and clean up backups.
         """
+        from scripts.agy_matt import CANONICAL_RUNTIME_ASSETS as PKG_CANONICAL_ASSETS
         from scripts.agy_matt.updater import (
             CANONICAL_RUNTIME_ASSETS,
             UpdateConfig,
@@ -203,14 +203,15 @@ class TestAgyMattUpdater(unittest.TestCase):
         )
 
         self.assertEqual(CANONICAL_RUNTIME_ASSETS, CANONICAL_ASSETS)
+        self.assertEqual(PKG_CANONICAL_ASSETS, CANONICAL_ASSETS)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
-            src_tree = _create_11_asset_tree(
+            src_tree = _create_9_asset_tree(
                 tmp / "src-release",
                 version="2.0.0",
                 include_authoring_clutter=True,
-                extra_12th_asset=True,
+                extra_10th_asset=True,
                 non_executable_scripts=True,
             )
             release_tgz = _build_tar_gz_bytes(src_tree)
@@ -219,7 +220,7 @@ class TestAgyMattUpdater(unittest.TestCase):
             # Strategy 1: release tarball via CLI inside installed consumer workspace
             ws1 = tmp / "ws-release"
             plugin1 = ws1 / ".agents" / "plugins" / "agy-matt"
-            _create_11_asset_tree(plugin1, version="1.0.0")
+            _create_9_asset_tree(plugin1, version="1.0.0")
             (plugin1 / "STALE_OLD_FILE.txt").write_text("stale", encoding="utf-8")
 
             with _FixtureHTTPServer(
@@ -255,13 +256,14 @@ class TestAgyMattUpdater(unittest.TestCase):
             self.assertEqual(manifest["version"], "2.0.0")
             self.assertTrue(os.access(plugin1 / "scripts" / "agy-matt", os.X_OK))
             self.assertTrue(os.access(plugin1 / "scripts" / "adaptive-gate.sh", os.X_OK))
-            self.assertTrue(os.access(plugin1 / "hooks" / "research-cache.sh", os.X_OK))
+            self.assertFalse((plugin1 / "hooks").exists())
+            self.assertFalse((plugin1 / "schemas").exists())
             self.assertEqual([p.name for p in (ws1 / ".agents" / "plugins").iterdir()], ["agy-matt"])
 
             # Strategy 2: branch archive fallback (release returns 404)
             ws2 = tmp / "ws-branch"
             plugin2 = ws2 / ".agents" / "plugins" / "agy-matt"
-            _create_11_asset_tree(plugin2, version="1.0.0")
+            _create_9_asset_tree(plugin2, version="1.0.0")
             with _FixtureHTTPServer(
                 {
                     "/satriyabajuhitam/agy-matt/releases/latest/download/agy-matt.tar.gz": 404,
@@ -272,13 +274,13 @@ class TestAgyMattUpdater(unittest.TestCase):
                     UpdateConfig(root=ws2, base_url=srv2.base_url, connect_timeout=10, max_time=120)
                 )
                 self.assertEqual(res2.strategy, "branch")
-                self.assertEqual(res2.asset_count, 11)
+                self.assertEqual(res2.asset_count, 9)
                 self.assertEqual({p.name for p in plugin2.iterdir()}, set(CANONICAL_ASSETS))
 
             # Strategy 3: gh api fallback (release & branch 404, no explicit URL override)
             ws3 = tmp / "ws-gh"
             plugin3 = ws3 / ".agents" / "plugins" / "agy-matt"
-            _create_11_asset_tree(plugin3, version="1.0.0")
+            _create_9_asset_tree(plugin3, version="1.0.0")
             bin_dir3 = tmp / "bin-gh"
             bin_dir3.mkdir()
             gh_tar_path = tmp / "gh-tar.tar.gz"
@@ -299,7 +301,7 @@ class TestAgyMattUpdater(unittest.TestCase):
             # Strategy 4: git clone fallback (release & branch 404, gh fails)
             ws4 = tmp / "ws-git"
             plugin4 = ws4 / ".agents" / "plugins" / "agy-matt"
-            _create_11_asset_tree(plugin4, version="1.0.0")
+            _create_9_asset_tree(plugin4, version="1.0.0")
             bin_dir4 = tmp / "bin-git"
             bin_dir4.mkdir()
             gh_fail = bin_dir4 / "gh"
@@ -332,12 +334,12 @@ class TestAgyMattUpdater(unittest.TestCase):
             tmp = Path(tmpdir)
             ws = tmp / "ws"
             plugin = ws / ".agents" / "plugins" / "agy-matt"
-            _create_11_asset_tree(plugin, version="1.0.0")
+            _create_9_asset_tree(plugin, version="1.0.0")
             sentinel = plugin / "SENTINEL.txt"
             sentinel.write_text("keep-me-unchanged\n", encoding="utf-8")
             manifest_before = (plugin / "plugin.json").read_bytes()
 
-            new_tree = _create_11_asset_tree(
+            new_tree = _create_9_asset_tree(
                 tmp / "new-tree", version="3.0.0", include_authoring_clutter=True
             )
             release_tgz = _build_tar_gz_bytes(new_tree)
@@ -360,7 +362,7 @@ class TestAgyMattUpdater(unittest.TestCase):
                 payload = json.loads(proc_json.stdout)
                 self.assertTrue(payload["dryRun"])
                 self.assertEqual(payload["strategy"], "release")
-                self.assertEqual(payload["assetCount"], 11)
+                self.assertEqual(payload["assetCount"], 9)
                 self.assertEqual(payload["version"], "3.0.0")
 
                 proc_text = subprocess.run(
@@ -390,10 +392,10 @@ class TestAgyMattUpdater(unittest.TestCase):
         """
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
-            new_tree = _create_11_asset_tree(tmp / "new-release", version="2.1.0")
+            new_tree = _create_9_asset_tree(tmp / "new-release", version="2.1.0")
             release_tgz = _build_tar_gz_bytes(new_tree)
 
-            external_checkout = _create_11_asset_tree(tmp / "external-checkout", version="0.9.0")
+            external_checkout = _create_9_asset_tree(tmp / "external-checkout", version="0.9.0")
             marker = external_checkout / "DO_NOT_MUTATE.txt"
             marker.write_text("untouched\n", encoding="utf-8")
 
@@ -410,7 +412,7 @@ class TestAgyMattUpdater(unittest.TestCase):
                         plugins_dir = ws / ".agents" / "plugins"
                         plugins_dir.mkdir(parents=True)
                         if case_name == "dotdot":
-                            _create_11_asset_tree(ws, version="0.1.0")
+                            _create_9_asset_tree(ws, version="0.1.0")
                         plugin_link = plugins_dir / "agy-matt"
                         plugin_link.symlink_to(link_target)
 
@@ -467,7 +469,7 @@ class TestAgyMattUpdater(unittest.TestCase):
             tmp = Path(tmpdir)
             ws = tmp / "ws"
             plugin = ws / ".agents" / "plugins" / "agy-matt"
-            _create_11_asset_tree(plugin, version="1.0.0")
+            _create_9_asset_tree(plugin, version="1.0.0")
             sentinel = plugin / "SENTINEL.txt"
             sentinel.write_text("intact\n", encoding="utf-8")
 
@@ -541,9 +543,9 @@ class TestAgyMattUpdater(unittest.TestCase):
                             )
 
             # Missing/wrong plugin.json -> UpdateValidationError (exit 2)
-            bad_manifest_tree = _create_11_asset_tree(tmp / "wrong-name", plugin_name="evil-plugin")
+            bad_manifest_tree = _create_9_asset_tree(tmp / "wrong-name", plugin_name="evil-plugin")
             wrong_name_tgz = _build_tar_gz_bytes(bad_manifest_tree)
-            no_manifest_tree = _create_11_asset_tree(tmp / "no-manifest", omit_assets={"plugin.json"})
+            no_manifest_tree = _create_9_asset_tree(tmp / "no-manifest", omit_assets={"plugin.json"})
             no_manifest_tgz = _build_tar_gz_bytes(no_manifest_tree)
             for tgz in (wrong_name_tgz, no_manifest_tgz):
                 with _FixtureHTTPServer({"/m.tar.gz": tgz}) as srv:
@@ -552,8 +554,8 @@ class TestAgyMattUpdater(unittest.TestCase):
                             UpdateConfig(root=ws, release_url=f"{srv.base_url}/m.tar.gz")
                         )
 
-            # Missing runtime asset (schemas) or broken symlink inside asset -> UpdateError (exit 1)
-            incomplete_tree = _create_11_asset_tree(tmp / "no-schemas", omit_assets={"schemas"})
+            # Missing runtime asset (templates) or broken symlink inside asset -> UpdateError (exit 1)
+            incomplete_tree = _create_9_asset_tree(tmp / "no-templates", omit_assets={"templates"})
             incomplete_tgz = _build_tar_gz_bytes(incomplete_tree)
             with _FixtureHTTPServer({"/inc.tar.gz": incomplete_tgz}) as srv:
                 with self.assertRaises(UpdateError):
@@ -563,7 +565,7 @@ class TestAgyMattUpdater(unittest.TestCase):
 
             from scripts.agy_matt.updater import validate_staged_bundle
 
-            broken_asset_tree = _create_11_asset_tree(tmp / "broken-asset")
+            broken_asset_tree = _create_9_asset_tree(tmp / "broken-asset")
             (broken_asset_tree / "skills" / "broken_link").symlink_to("does-not-exist")
             with self.assertRaises(UpdateError):
                 validate_staged_bundle(broken_asset_tree)
@@ -587,13 +589,13 @@ class TestAgyMattUpdater(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
-            new_tree = _create_11_asset_tree(tmp / "new-release", version="2.0.0")
+            new_tree = _create_9_asset_tree(tmp / "new-release", version="2.0.0")
             release_tgz = _build_tar_gz_bytes(new_tree)
 
             # (a1) .git present inside .agents/plugins/agy-matt
             ws_sub1 = tmp / "ws-sub1"
             sub1 = ws_sub1 / ".agents" / "plugins" / "agy-matt"
-            _create_11_asset_tree(sub1, version="1.0.0")
+            _create_9_asset_tree(sub1, version="1.0.0")
             (sub1 / ".git").write_text("gitdir: ../../.git/modules/agy-matt\n", encoding="utf-8")
 
             with _FixtureHTTPServer({"/rel.tar.gz": release_tgz}) as srv:
@@ -617,7 +619,7 @@ class TestAgyMattUpdater(unittest.TestCase):
             # (a2) .gitmodules declares .agents/plugins/agy-matt
             ws_sub2 = tmp / "ws-sub2"
             sub2 = ws_sub2 / ".agents" / "plugins" / "agy-matt"
-            _create_11_asset_tree(sub2, version="1.0.0")
+            _create_9_asset_tree(sub2, version="1.0.0")
             (ws_sub2 / ".gitmodules").write_text(
                 '[submodule ".agents/plugins/agy-matt"]\n\tpath = .agents/plugins/agy-matt\n\turl = https://github.com/satriyabajuhitam/agy-matt.git\n',
                 encoding="utf-8",
@@ -645,7 +647,7 @@ class TestAgyMattUpdater(unittest.TestCase):
                 ws_ro = tmp / "ws-ro"
                 plugins_ro = ws_ro / ".agents" / "plugins"
                 plugin_ro = plugins_ro / "agy-matt"
-                _create_11_asset_tree(plugin_ro, version="1.0.0")
+                _create_9_asset_tree(plugin_ro, version="1.0.0")
                 (plugin_ro / "KEEP.txt").write_text("safe\n", encoding="utf-8")
                 os.chmod(plugins_ro, 0o555)
                 try:
@@ -672,7 +674,7 @@ class TestAgyMattUpdater(unittest.TestCase):
             # (c) Mid-flight OSError on atomic sibling swap restores backup automatically
             ws_fail = tmp / "ws-fail"
             plugin_fail = ws_fail / ".agents" / "plugins" / "agy-matt"
-            _create_11_asset_tree(plugin_fail, version="1.0.0")
+            _create_9_asset_tree(plugin_fail, version="1.0.0")
             (plugin_fail / "ROLLBACK_SENTINEL.txt").write_text("original-bundle\n", encoding="utf-8")
 
             real_replace = os.replace
@@ -710,11 +712,11 @@ class TestAgyMattUpdater(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
-            new_tree = _create_11_asset_tree(tmp / "new-release", version="2.5.0")
+            new_tree = _create_9_asset_tree(tmp / "new-release", version="2.5.0")
             release_tgz = _build_tar_gz_bytes(new_tree)
 
             # (a) Invoked from authoring repo root
-            authoring_repo = _create_11_asset_tree(
+            authoring_repo = _create_9_asset_tree(
                 tmp / "agy-matt-authoring",
                 version="0.1.0",
                 include_authoring_clutter=True,
@@ -760,7 +762,7 @@ class TestAgyMattUpdater(unittest.TestCase):
             # (b) --root <workspace>/.agents/plugins/agy-matt normalizes without double-nesting
             ws = tmp / "consumer"
             ws_plugin = ws / ".agents" / "plugins" / "agy-matt"
-            _create_11_asset_tree(ws_plugin, version="1.0.0")
+            _create_9_asset_tree(ws_plugin, version="1.0.0")
             normalized = resolve_plugin_target(ws_plugin)
             self.assertEqual(normalized, ws_plugin.resolve())
             self.assertFalse((ws_plugin / ".agents" / "plugins" / "agy-matt").exists())
@@ -797,7 +799,7 @@ class TestAgyMattUpdater(unittest.TestCase):
             nested_cwd = project / "packages" / "api" / "src"
             nested_cwd.mkdir(parents=True)
             plugin = project / ".agents" / "plugins" / "agy-matt"
-            _create_11_asset_tree(plugin, version="1.0.0")
+            _create_9_asset_tree(plugin, version="1.0.0")
 
             stale_bak_1 = project / ".agents" / "plugins" / ".agy-matt.bak.99999"
             stale_bak_1.mkdir()
@@ -810,7 +812,7 @@ class TestAgyMattUpdater(unittest.TestCase):
             colliding_pid_bak.mkdir()
             (colliding_pid_bak / "concurrent.txt").write_text("concurrent\n", encoding="utf-8")
 
-            new_tree = _create_11_asset_tree(tmp / "v3", version="3.1.4")
+            new_tree = _create_9_asset_tree(tmp / "v3", version="3.1.4")
             release_tgz = _build_tar_gz_bytes(new_tree)
 
             with _FixtureHTTPServer({"/rel.tar.gz": release_tgz}) as srv:
@@ -882,7 +884,7 @@ class TestAgyMattUpdater(unittest.TestCase):
             ]
             for label, rel_link, target, exc_cls in cases:
                 with self.subTest(case=label):
-                    bundle = _create_11_asset_tree(tmp / f"bundle-{label}")
+                    bundle = _create_9_asset_tree(tmp / f"bundle-{label}")
                     link_path = bundle / rel_link
                     if link_path.exists() or link_path.is_symlink():
                         link_path.unlink()
@@ -891,14 +893,14 @@ class TestAgyMattUpdater(unittest.TestCase):
                         validate_staged_bundle(bundle)
 
             # Chained relative symlink escaping staging_dir
-            chain_bundle = _create_11_asset_tree(tmp / "bundle-chain")
+            chain_bundle = _create_9_asset_tree(tmp / "bundle-chain")
             (chain_bundle / "skills" / "hop2").symlink_to(f"../../{rel_escape_to_outside}")
             (chain_bundle / "skills" / "tdd" / "hop1").symlink_to("../hop2")
             with self.assertRaises(UpdateError):
                 validate_staged_bundle(chain_bundle)
 
             # (b) Valid internal relative symlinks inside staging_dir are allowed
-            internal_bundle = _create_11_asset_tree(tmp / "bundle-internal")
+            internal_bundle = _create_9_asset_tree(tmp / "bundle-internal")
             (internal_bundle / "skills" / "tdd" / "rules_ref.md").symlink_to("../../rules/AGENTS.md")
             meta = validate_staged_bundle(internal_bundle)
             self.assertEqual(meta["version"], "1.2.3")
@@ -906,10 +908,10 @@ class TestAgyMattUpdater(unittest.TestCase):
             # (c) git-clone strategy passes '--' and rejects escaping symlinks before atomic_swap_bundle
             ws = tmp / "ws-git-sec02"
             plugin = ws / ".agents" / "plugins" / "agy-matt"
-            _create_11_asset_tree(plugin, version="1.0.0")
+            _create_9_asset_tree(plugin, version="1.0.0")
             (plugin / "SENTINEL.txt").write_text("intact\n", encoding="utf-8")
 
-            malicious_clone_src = _create_11_asset_tree(tmp / "clone-evil-src", version="2.0.0")
+            malicious_clone_src = _create_9_asset_tree(tmp / "clone-evil-src", version="2.0.0")
             (malicious_clone_src / "skills" / "tdd" / "leak.md").symlink_to(str(outside_file))
 
             bin_dir = tmp / "bin-sec02"
@@ -947,6 +949,49 @@ class TestAgyMattUpdater(unittest.TestCase):
                 json.loads((plugin / "plugin.json").read_text(encoding="utf-8"))["version"],
                 "1.0.0",
             )
+
+    def test_edge_parity_03_upgrade_cleans_legacy_hooks_and_schemas(self) -> None:
+        """
+        [EDGE-PARITY-03]: Idempotent 9-asset upgrade via run_self_update() replaces a legacy
+        11-asset bundle (containing hooks/ and schemas/) with a clean 9-asset bundle with zero
+        residual hooks/ or schemas/, zero broken symlinks, zero __pycache__, and intact live state.
+        """
+        from scripts.agy_matt.updater import UpdateConfig, run_self_update
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            ws = tmp / "consumer-ws"
+            plugin = ws / ".agents" / "plugins" / "agy-matt"
+            _create_9_asset_tree(plugin, version="1.0.0", include_legacy_hooks_schemas=True)
+            self.assertTrue((plugin / "hooks" / "research-cache.sh").is_file())
+            self.assertTrue((plugin / "schemas" / "workflow-schema.json").is_file())
+
+            live_state = ws / ".scratch" / "feat" / "state.json"
+            live_state.parent.mkdir(parents=True)
+            live_state.write_text('{"ticket": "03"}\n', encoding="utf-8")
+
+            # Source archive that still contains legacy hooks/ and schemas/ + __pycache__
+            new_tree = _create_9_asset_tree(
+                tmp / "src-with-legacy",
+                version="2.0.0",
+                include_authoring_clutter=True,
+                include_legacy_hooks_schemas=True,
+            )
+            release_tgz = _build_tar_gz_bytes(new_tree)
+
+            with _FixtureHTTPServer({"/rel.tar.gz": release_tgz}) as srv:
+                res = run_self_update(
+                    UpdateConfig(root=ws, release_url=f"{srv.base_url}/rel.tar.gz")
+                )
+
+            self.assertEqual(res.asset_count, 9)
+            self.assertEqual(res.assets, CANONICAL_ASSETS)
+            self.assertEqual({p.name for p in plugin.iterdir()}, set(CANONICAL_ASSETS))
+            self.assertFalse((plugin / "hooks").exists())
+            self.assertFalse((plugin / "schemas").exists())
+            self.assertFalse(list(plugin.rglob("__pycache__")))
+            self.assertFalse(list(plugin.rglob("*.pyc")))
+            self.assertEqual(live_state.read_text(encoding="utf-8"), '{"ticket": "03"}\n')
 
 
 if __name__ == "__main__":

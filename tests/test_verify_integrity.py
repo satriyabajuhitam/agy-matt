@@ -1599,7 +1599,7 @@ class TestTemplateValidator(unittest.TestCase):
         # Assert parity on live repository
         live_count, live_errors = self.validator.validate_templates(REPO_ROOT / "templates", root_dir=REPO_ROOT)
         self.assertEqual(live_errors, [], f"Expected zero false-positive errors on live repository, got: {live_errors}")
-        self.assertGreaterEqual(live_count, 40, f"Expected discovery of at least 40 templates across root and skills, got: {live_count}")
+        self.assertGreaterEqual(live_count, 38, f"Expected discovery of at least 38 templates across root and skills, got: {live_count}")
 
     def test_templates_stale_path_and_syntax_rejection_err_self_cont_01(self):
         """[ERR-SELF-CONT-01] Rejects stale relative template references and malformed template syntax."""
@@ -2432,9 +2432,9 @@ class TestLinkIntegrityValidator(unittest.TestCase):
 
 class TestInstallerAssetParityGate(unittest.TestCase):
     """
-    [PARITY-02] [ERR-PARITY-01]
-    Verifies mechanical 11-asset installer parity, bytecode purging, and executable
-    permission enforcement across all four distribution channels.
+    [PARITY-02] [PARITY-05] [ERR-PARITY-01] [ERR-PARITY-05]
+    Verifies mechanical 9-asset installer parity, bytecode purging, dynamic counts,
+    and executable permission enforcement across all four distribution channels + updater.py.
     """
 
     def setUp(self):
@@ -2443,7 +2443,7 @@ class TestInstallerAssetParityGate(unittest.TestCase):
         self.validator = ManifestValidator()
 
     def _create_mock_distribution_env(self, base_path: Path):
-        """Helper to create minimal valid distribution scripts in a temp directory."""
+        """Helper to create minimal valid 9-asset distribution scripts in a temp directory."""
         install_sh = base_path / "install.sh"
         scripts_dir = base_path / "scripts"
         scripts_dir.mkdir(parents=True, exist_ok=True)
@@ -2462,14 +2462,11 @@ class TestInstallerAssetParityGate(unittest.TestCase):
             '  "agents"\n'
             '  "rules"\n'
             '  "scripts"\n'
-            '  "hooks"\n'
             '  "templates"\n'
-            '  "schemas"\n'
             ")\n"
             'find "${TARGET_DIR}" -type d -name "__pycache__" -exec rm -rf {} +\n'
             'find "${TARGET_DIR}" -type f -name "*.pyc" -delete\n'
             'chmod -R +x "${TARGET_DIR}/scripts"\n'
-            'chmod -R +x "${TARGET_DIR}/hooks"\n'
         )
 
         for p in (install_sh, scripts_install, scripts_enable, scripts_package):
@@ -2481,7 +2478,13 @@ class TestInstallerAssetParityGate(unittest.TestCase):
         agy_matt_pkg = scripts_dir / "agy_matt"
         agy_matt_pkg.mkdir(parents=True, exist_ok=True)
         (agy_matt_pkg / "__init__.py").write_text("", encoding="utf-8")
-        (agy_matt_pkg / "updater.py").write_text("# updater\n", encoding="utf-8")
+        (agy_matt_pkg / "updater.py").write_text(
+            "CANONICAL_RUNTIME_ASSETS = (\n"
+            '    "plugin.json", "hooks.json", "icon.png", "README.md",\n'
+            '    "skills", "agents", "rules", "scripts", "templates",\n'
+            ")\n",
+            encoding="utf-8",
+        )
         (agy_matt_pkg / "cli.py").write_text('subparsers.add_parser("update")\n', encoding="utf-8")
 
         uninstall_sh = base_path / "uninstall.sh"
@@ -2491,7 +2494,7 @@ class TestInstallerAssetParityGate(unittest.TestCase):
         return install_sh, scripts_install, scripts_enable, scripts_package
 
     def test_installer_parity_live_repo(self):
-        """[PARITY-02] Live repo distribution scripts conform to 11-asset bundle with zero errors."""
+        """[PARITY-02] [PARITY-05] Live repo distribution scripts conform to 9-asset bundle with zero errors."""
         scanned, errors = self.validator.validate_installer_asset_parity(REPO_ROOT)
         self.assertEqual(scanned, 4)
         self.assertEqual(errors, [], f"Expected 0 errors on live repo, got: {[e.format() for e in errors]}")
@@ -2506,7 +2509,7 @@ class TestInstallerAssetParityGate(unittest.TestCase):
             self.assertEqual(errors, [])
 
     def test_installer_parity_missing_required_asset(self):
-        """[ERR-PARITY-01] Omission of required asset (e.g. schemas) emits actionable ValidationError."""
+        """[ERR-PARITY-01] Omission of required asset (e.g. templates) emits actionable ValidationError."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             self._create_mock_distribution_env(tmppath)
@@ -2522,13 +2525,10 @@ class TestInstallerAssetParityGate(unittest.TestCase):
                 '  "agents"\n'
                 '  "rules"\n'
                 '  "scripts"\n'
-                '  "hooks"\n'
-                '  "templates"\n'
                 ")\n"
                 'find "${TARGET_DIR}" -type d -name "__pycache__" -exec rm -rf {} +\n'
                 'find "${TARGET_DIR}" -type f -name "*.pyc" -delete\n'
                 'chmod -R +x "${TARGET_DIR}/scripts"\n'
-                'chmod -R +x "${TARGET_DIR}/hooks"\n'
             )
             drifted_script.write_text(bad_content, encoding="utf-8")
 
@@ -2538,7 +2538,7 @@ class TestInstallerAssetParityGate(unittest.TestCase):
             err = errors[0]
             self.assertEqual(err.file_path, drifted_script)
             self.assertEqual(err.category, "INSTALLER_PARITY_VIOLATION")
-            self.assertIn("schemas", err.message)
+            self.assertIn("templates", err.message)
             self.assertIn("scripts/install.sh", err.message)
 
     def test_installer_parity_extraneous_authoring_asset(self):
@@ -2558,16 +2558,13 @@ class TestInstallerAssetParityGate(unittest.TestCase):
                 '  "agents"\n'
                 '  "rules"\n'
                 '  "scripts"\n'
-                '  "hooks"\n'
                 '  "templates"\n'
-                '  "schemas"\n'
                 '  "tests"\n'
                 '  "docs"\n'
                 ")\n"
                 'find "${TARGET_DIR}" -type d -name "__pycache__" -exec rm -rf {} +\n'
                 'find "${TARGET_DIR}" -type f -name "*.pyc" -delete\n'
                 'chmod -R +x "${TARGET_DIR}/scripts"\n'
-                'chmod -R +x "${TARGET_DIR}/hooks"\n'
             )
             drifted_script.write_text(bad_content, encoding="utf-8")
 
@@ -2597,12 +2594,9 @@ class TestInstallerAssetParityGate(unittest.TestCase):
                 '  "agents"\n'
                 '  "rules"\n'
                 '  "scripts"\n'
-                '  "hooks"\n'
                 '  "templates"\n'
-                '  "schemas"\n'
                 ")\n"
                 'chmod -R +x "${TARGET_DIR}/scripts"\n'
-                'chmod -R +x "${TARGET_DIR}/hooks"\n'
             )
             drifted_script.write_text(bad_content, encoding="utf-8")
 
@@ -2611,7 +2605,7 @@ class TestInstallerAssetParityGate(unittest.TestCase):
             self.assertTrue(any(e.file_path == drifted_script and "__pycache__" in e.message for e in errors))
 
     def test_installer_parity_missing_executable_permissions(self):
-        """[PARITY-02] Missing +x permission enforcement on scripts or hooks emits ValidationError."""
+        """[PARITY-02] Missing +x permission enforcement on scripts emits ValidationError."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             self._create_mock_distribution_env(tmppath)
@@ -2627,19 +2621,112 @@ class TestInstallerAssetParityGate(unittest.TestCase):
                 '  "agents"\n'
                 '  "rules"\n'
                 '  "scripts"\n'
-                '  "hooks"\n'
                 '  "templates"\n'
-                '  "schemas"\n'
                 ")\n"
                 'find "${TARGET_DIR}" -type d -name "__pycache__" -exec rm -rf {} +\n'
                 'find "${TARGET_DIR}" -type f -name "*.pyc" -delete\n'
-                'chmod -R +x "${TARGET_DIR}/scripts"\n'
             )
             drifted_script.write_text(bad_content, encoding="utf-8")
 
             scanned, errors = self.validator.validate_installer_asset_parity(tmppath)
             self.assertEqual(scanned, 4)
-            self.assertTrue(any(e.file_path == drifted_script and "hooks" in e.message for e in errors))
+            self.assertTrue(any(e.file_path == drifted_script and "scripts" in e.message for e in errors))
+
+    def test_err_parity_05_rejects_legacy_hooks_schemas_and_hardcoded_counts(self):
+        """[ERR-PARITY-05] Rejects legacy hooks/schemas drift in installers or updater.py and hardcoded 25 skills / 7 rules banners."""
+        verify_py = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
+
+        # 1. Installer retaining legacy hooks and schemas
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            install_sh, _, _, _ = self._create_mock_distribution_env(tmppath)
+            install_sh.write_text(
+                install_sh.read_text(encoding="utf-8").replace('"templates"\n', '"hooks"\n  "templates"\n  "schemas"\n'),
+                encoding="utf-8",
+            )
+            _, errors = self.validator.validate_installer_asset_parity(tmppath)
+            self.assertTrue(
+                any(
+                    e.category == "INSTALLER_PARITY_VIOLATION"
+                    and e.file_path == install_sh
+                    and "hooks" in e.message
+                    and "schemas" in e.message
+                    for e in errors
+                ),
+                f"Expected INSTALLER_PARITY_VIOLATION for legacy hooks/schemas, got: {errors}",
+            )
+            proc = subprocess.run([sys.executable, str(verify_py), "--root", str(tmppath)], capture_output=True, text=True, timeout=10.0)
+            self.assertEqual(proc.returncode, 1)
+
+        # 2. updater.py CANONICAL_RUNTIME_ASSETS retaining hooks/schemas
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            self._create_mock_distribution_env(tmppath)
+            updater_py = tmppath / "scripts" / "agy_matt" / "updater.py"
+            updater_py.write_text(
+                "CANONICAL_RUNTIME_ASSETS = (\n"
+                '    "plugin.json", "hooks.json", "icon.png", "README.md",\n'
+                '    "skills", "agents", "rules", "scripts", "hooks", "templates", "schemas",\n'
+                ")\n",
+                encoding="utf-8",
+            )
+            _, errors = self.validator.validate_installer_asset_parity(tmppath)
+            self.assertTrue(
+                any(
+                    e.category == "INSTALLER_PARITY_VIOLATION"
+                    and e.file_path == updater_py
+                    and "hooks" in e.message
+                    for e in errors
+                ),
+                f"Expected INSTALLER_PARITY_VIOLATION for drifted updater.py, got: {errors}",
+            )
+
+        # 3. Installer reintroducing hardcoded "25 Skills" or "7 rules"
+        for snippet in ('echo "25 Standalone Skills"', 'echo "7 engineering standards rules"'):
+            with tempfile.TemporaryDirectory() as tmpdir:
+                tmppath = Path(tmpdir)
+                _, _, _, scripts_package = self._create_mock_distribution_env(tmppath)
+                scripts_package.write_text(
+                    scripts_package.read_text(encoding="utf-8") + f"\n{snippet}\n",
+                    encoding="utf-8",
+                )
+                _, errors = self.validator.validate_installer_asset_parity(tmppath)
+                self.assertTrue(
+                    any(
+                        e.category == "INSTALLER_PARITY_VIOLATION"
+                        and e.file_path == scripts_package
+                        for e in errors
+                    ),
+                    f"Expected INSTALLER_PARITY_VIOLATION for hardcoded banner {snippet!r}, got: {errors}",
+                )
+
+        # 4. updater.py missing CANONICAL_RUNTIME_ASSETS declaration completely
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            self._create_mock_distribution_env(tmppath)
+            updater_py = tmppath / "scripts" / "agy_matt" / "updater.py"
+            updater_py.write_text("# updater without declaration\n", encoding="utf-8")
+            _, errors = self.validator.validate_installer_asset_parity(tmppath)
+            self.assertTrue(
+                any(
+                    e.category == "INSTALLER_PARITY_VIOLATION"
+                    and e.file_path == updater_py
+                    and "CANONICAL_RUNTIME_ASSETS" in e.message
+                    for e in errors
+                ),
+                f"Expected INSTALLER_PARITY_VIOLATION for missing CANONICAL_RUNTIME_ASSETS, got: {errors}",
+            )
+
+        # 5. Inline comments inside RUNTIME_ASSETS=(...) do not corrupt parity parsing
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmppath = Path(tmpdir)
+            install_sh, _, _, _ = self._create_mock_distribution_env(tmppath)
+            install_sh.write_text(
+                install_sh.read_text(encoding="utf-8").replace('"templates"\n', '"templates"  # canonical 9-asset end\n'),
+                encoding="utf-8",
+            )
+            _, errors = self.validator.validate_installer_asset_parity(tmppath)
+            self.assertEqual(errors, [], f"Inline comment inside RUNTIME_ASSETS should be ignored, got: {errors}")
 
     def test_installer_parity_missing_channel_script(self):
         """[ERR-PARITY-01] Missing installer script emits INSTALLER_NOT_FOUND error."""
@@ -3459,12 +3546,11 @@ class TestModularRuntimeIntegrityDecoupling(unittest.TestCase):
             "#!/usr/bin/env bash\n"
             "RUNTIME_ASSETS=(\n"
             '  "plugin.json" "hooks.json" "icon.png" "README.md"\n'
-            '  "skills" "agents" "rules" "scripts" "hooks" "templates" "schemas"\n'
+            '  "skills" "agents" "rules" "scripts" "templates"\n'
             ")\n"
             'find "${TARGET_DIR}" -type d -name "__pycache__" -exec rm -rf {} +\n'
             'find "${TARGET_DIR}" -type f -name "*.pyc" -delete\n'
             'chmod -R +x "${TARGET_DIR}/scripts"\n'
-            'chmod -R +x "${TARGET_DIR}/hooks"\n'
         )
         (root / "scripts" / "agy_matt").mkdir(parents=True, exist_ok=True)
         for rel in ("install.sh", "scripts/install.sh", "scripts/enable-in-project.sh", "scripts/package-bundle.sh"):
@@ -3475,7 +3561,13 @@ class TestModularRuntimeIntegrityDecoupling(unittest.TestCase):
         cli.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
         cli.chmod(0o755)
         (root / "scripts" / "agy_matt" / "__init__.py").write_text("", encoding="utf-8")
-        (root / "scripts" / "agy_matt" / "updater.py").write_text("# updater\n", encoding="utf-8")
+        (root / "scripts" / "agy_matt" / "updater.py").write_text(
+            "CANONICAL_RUNTIME_ASSETS = (\n"
+            '    "plugin.json", "hooks.json", "icon.png", "README.md",\n'
+            '    "skills", "agents", "rules", "scripts", "templates",\n'
+            ")\n",
+            encoding="utf-8",
+        )
         (root / "scripts" / "agy_matt" / "cli.py").write_text('subparsers.add_parser("update")\n', encoding="utf-8")
         uninstall_sh = root / "uninstall.sh"
         uninstall_sh.write_text('#!/usr/bin/env bash\nSCOPE="project"\n', encoding="utf-8")

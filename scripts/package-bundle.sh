@@ -30,13 +30,11 @@ Artifacts Generated:
 
 Included Runtime Assets:
   - plugin.json, hooks.json, icon.png, README.md
-  - skills/ (25 standalone Matt Pocock engineering skills)
-  - agents/ (8 dedicated subagent definitions)
-  - rules/ (7 engineering standards rules: AGENTS.md, etc.)
-  - scripts/ (Runtime executables: adaptive-gate.sh, enable-in-project.sh, etc.)
-  - hooks/ (Runtime lifecycle hooks)
-  - templates/ (Domain templates and starter constraints)
-  - schemas/ (Workflow DAG schema & specification validation schemas)
+  - skills/ (standalone Matt Pocock engineering skills)
+  - agents/ (dedicated subagent definitions)
+  - rules/ (engineering standards and native glob rules)
+  - scripts/ (runtime executables: adaptive-gate.sh, enable-in-project.sh, etc.)
+  - templates/ (domain templates and starter constraints)
 
 Excluded Development Assets:
   - .git/, evals/, tests/, docs/, PROJECT_STATE.md, ARCHITECTURE.md,
@@ -86,9 +84,7 @@ RUNTIME_ASSETS=(
   "agents"
   "rules"
   "scripts"
-  "hooks"
   "templates"
-  "schemas"
 )
 
 # Copy strictly runtime assets into staging directory
@@ -116,16 +112,10 @@ done
 find "${STAGING_DIR}" -depth -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
 find "${STAGING_DIR}" -type f \( -name "*.pyc" -o -name ".DS_Store" -o -name "Thumbs.db" -o -name "*.swp" \) -delete 2>/dev/null || true
 
-# Ensure executable permissions on runtime scripts and hooks
+# Ensure executable permissions on runtime scripts
 if [[ -d "${STAGING_DIR}/scripts" ]]; then
   if ! chmod -R +x "${STAGING_DIR}/scripts" 2>/dev/null; then
     echo "Error: Failed to set executable permissions on ${STAGING_DIR}/scripts" >&2
-    exit 1
-  fi
-fi
-if [[ -d "${STAGING_DIR}/hooks" ]]; then
-  if ! chmod -R +x "${STAGING_DIR}/hooks" 2>/dev/null; then
-    echo "Error: Failed to set executable permissions on ${STAGING_DIR}/hooks" >&2
     exit 1
   fi
 fi

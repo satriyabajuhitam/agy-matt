@@ -85,7 +85,7 @@ else
   fail ".agents/plugins/agy-matt is not a physical directory (or is still a symlink)"
 fi
 
-CANONICAL_11_ASSETS=(
+CANONICAL_9_ASSETS=(
   "plugin.json"
   "hooks.json"
   "icon.png"
@@ -94,20 +94,18 @@ CANONICAL_11_ASSETS=(
   "agents"
   "rules"
   "scripts"
-  "hooks"
   "templates"
-  "schemas"
 )
 MISSING_CANONICAL=()
-for asset in "${CANONICAL_11_ASSETS[@]}"; do
+for asset in "${CANONICAL_9_ASSETS[@]}"; do
   if [[ ! -e "${PLUGIN_TARGET}/${asset}" ]]; then
     MISSING_CANONICAL+=("${asset}")
   fi
 done
-if [[ ${#MISSING_CANONICAL[@]} -eq 0 ]]; then
-  pass "All 11 canonical runtime assets present in enable-in-project copy"
+if [[ ${#MISSING_CANONICAL[@]} -eq 0 && ! -e "${PLUGIN_TARGET}/hooks" && ! -e "${PLUGIN_TARGET}/schemas" ]]; then
+  pass "All 9 canonical runtime assets present in enable-in-project copy (zero hooks/ or schemas/)"
 else
-  fail "Missing canonical runtime assets in enable-in-project copy: ${MISSING_CANONICAL[*]}"
+  fail "Canonical 9-asset parity check failed in enable-in-project copy (missing=${MISSING_CANONICAL[*]:-none})"
 fi
 
 if [[ -e "${PLUGIN_TARGET}/tests" || -e "${PLUGIN_TARGET}/docs" || -e "${PLUGIN_TARGET}/GLOSSARY.md" ]]; then
@@ -116,10 +114,10 @@ else
   pass "Zero authoring artifacts leaked into enable-in-project copy"
 fi
 
-if [[ -x "${PLUGIN_TARGET}/scripts/adaptive-gate.sh" && -x "${PLUGIN_TARGET}/hooks/research-cache.sh" ]]; then
-  pass "Executable permissions verified on scripts and hooks"
+if [[ -x "${PLUGIN_TARGET}/scripts/adaptive-gate.sh" && -x "${PLUGIN_TARGET}/scripts/agy-matt" ]]; then
+  pass "Executable permissions verified on scripts"
 else
-  fail "Executable permissions missing on enable-in-project scripts or hooks"
+  fail "Executable permissions missing on enable-in-project scripts"
 fi
 
 # Test 5: Zero pollution in .gitignore for default clean copy (ADR 0012)
@@ -215,7 +213,7 @@ fi
 MOCK_DIST="${TEST_TMP_DIR}/mock_dist"
 MOCK_BUNDLE_SRC="${TEST_TMP_DIR}/mock_release_src"
 mkdir -p "${MOCK_DIST}" "${MOCK_BUNDLE_SRC}"
-for asset in "${CANONICAL_11_ASSETS[@]}"; do
+for asset in "${CANONICAL_9_ASSETS[@]}"; do
   cp -R "${PLUGIN_ROOT}/${asset}" "${MOCK_BUNDLE_SRC}/${asset}"
 done
 # Strip any dev/pycache before packaging mock release
@@ -264,7 +262,7 @@ BASE_MOCK_URL="http://127.0.0.1:${MOCK_PORT}"
 create_mock_authoring_repo() {
   local dest="$1"
   mkdir -p "${dest}"
-  for asset in "${CANONICAL_11_ASSETS[@]}"; do
+  for asset in "${CANONICAL_9_ASSETS[@]}"; do
     cp -R "${PLUGIN_ROOT}/${asset}" "${dest}/${asset}"
   done
   mkdir -p "${dest}/tests" "${dest}/evals" "${dest}/docs" "${dest}/.scratch"
@@ -286,7 +284,7 @@ EOF
 }
 
 # Test 9: [SELF-HOST-01] Self-hosting activation in authoring repository installs isolated physical bundle from GitHub by default
-echo "Test 9: [SELF-HOST-01] Self-hosting default delegates to scripts/install.sh (physical 11-asset bundle)"
+echo "Test 9: [SELF-HOST-01] Self-hosting default delegates to scripts/install.sh (physical 9-asset bundle)"
 SELFHOST_GH_REPO="${TEST_TMP_DIR}/selfhost_gh_repo"
 create_mock_authoring_repo "${SELFHOST_GH_REPO}"
 git -C "${SELFHOST_GH_REPO}" checkout -q -b feat/test-branch
@@ -312,15 +310,15 @@ else
 fi
 
 SELF_GH_MISSING=()
-for asset in "${CANONICAL_11_ASSETS[@]}"; do
+for asset in "${CANONICAL_9_ASSETS[@]}"; do
   if [[ ! -e "${SELF_GH_TARGET}/${asset}" ]]; then
     SELF_GH_MISSING+=("${asset}")
   fi
 done
-if [[ ${#SELF_GH_MISSING[@]} -eq 0 && -f "${SELF_GH_TARGET}/skills/tdd/release_origin.txt" && ! -e "${SELF_GH_TARGET}/skills/tdd/feature_only.txt" ]]; then
-  pass "[SELF-HOST-01] Self-hosting bundle installed 11 assets from GitHub release decoupled from feature-branch edits"
+if [[ ${#SELF_GH_MISSING[@]} -eq 0 && ! -e "${SELF_GH_TARGET}/hooks" && ! -e "${SELF_GH_TARGET}/schemas" && -f "${SELF_GH_TARGET}/skills/tdd/release_origin.txt" && ! -e "${SELF_GH_TARGET}/skills/tdd/feature_only.txt" ]]; then
+  pass "[SELF-HOST-01] Self-hosting bundle installed 9 assets from GitHub release decoupled from feature-branch edits"
 else
-  fail "[SELF-HOST-01] Self-hosting bundle asset or decoupling check failed (missing=${SELF_GH_MISSING[*]})"
+  fail "[SELF-HOST-01] Self-hosting bundle asset or decoupling check failed (missing=${SELF_GH_MISSING[*]:-none})"
 fi
 
 if [[ -z "$(git -C "${SELFHOST_GH_REPO}" status --porcelain)" ]] && (cd "${SELFHOST_GH_REPO}" && ./scripts/enable-in-project.sh . --verify >/dev/null 2>&1); then
@@ -362,9 +360,9 @@ LEFTOVER_STAGE=$(find "${LOCAL_CUSTOM_TMP}" -mindepth 1 -maxdepth 1 2>/dev/null 
 
 if [[ "$SELF_LOCAL_EXIT" -eq 0 && -d "$SELF_LOCAL_TARGET" && ! -L "$SELF_LOCAL_TARGET" && \
       -f "${SELF_LOCAL_TARGET}/skills/tdd/local_uncommitted.txt" && \
-      -x "${SELF_LOCAL_TARGET}/scripts/agy-matt" && -x "${SELF_LOCAL_TARGET}/hooks/research-cache.sh" ]] && \
+      -x "${SELF_LOCAL_TARGET}/scripts/agy-matt" && ! -e "${SELF_LOCAL_TARGET}/hooks" && ! -e "${SELF_LOCAL_TARGET}/schemas" ]] && \
    grep -q "LOCAL_UNCOMMITTED_SCRIPT_EDIT" "${SELF_LOCAL_TARGET}/scripts/agy-matt"; then
-  pass "[SELF-HOST-02] --from-local installed uncommitted local changes with +x scripts and hooks"
+  pass "[SELF-HOST-02] --from-local installed uncommitted local changes with +x scripts and zero hooks/schemas"
 else
   fail "[SELF-HOST-02] --from-local failed (exit=${SELF_LOCAL_EXIT}, out=${SELF_LOCAL_OUT})"
 fi
@@ -560,7 +558,7 @@ mkdir -p "${MOCK_SRC_ENABLE}"
 echo '{"name": "agy-matt"}' > "${MOCK_SRC_ENABLE}/plugin.json"
 echo '{"hooks": []}' > "${MOCK_SRC_ENABLE}/hooks.json"
 echo "# agy-matt" > "${MOCK_SRC_ENABLE}/README.md"
-mkdir -p "${MOCK_SRC_ENABLE}/skills" "${MOCK_SRC_ENABLE}/agents" "${MOCK_SRC_ENABLE}/rules" "${MOCK_SRC_ENABLE}/scripts" "${MOCK_SRC_ENABLE}/hooks" "${MOCK_SRC_ENABLE}/templates" "${MOCK_SRC_ENABLE}/schemas"
+mkdir -p "${MOCK_SRC_ENABLE}/skills" "${MOCK_SRC_ENABLE}/agents" "${MOCK_SRC_ENABLE}/rules" "${MOCK_SRC_ENABLE}/scripts" "${MOCK_SRC_ENABLE}/templates"
 
 ENABLE_TARGET_ERR="${TEST_TMP_DIR}/enable_target_err_10"
 mkdir -p "$ENABLE_TARGET_ERR"
@@ -621,7 +619,7 @@ echo '{"name": "agy-matt"}' > "${MOCK_SRC_P3}/plugin.json"
 echo '{"hooks": []}' > "${MOCK_SRC_P3}/hooks.json"
 echo "fake-icon" > "${MOCK_SRC_P3}/icon.png"
 echo "# agy-matt" > "${MOCK_SRC_P3}/README.md"
-mkdir -p "${MOCK_SRC_P3}/skills/tdd" "${MOCK_SRC_P3}/agents" "${MOCK_SRC_P3}/rules" "${MOCK_SRC_P3}/hooks" "${MOCK_SRC_P3}/templates" "${MOCK_SRC_P3}/schemas"
+mkdir -p "${MOCK_SRC_P3}/skills/tdd" "${MOCK_SRC_P3}/agents" "${MOCK_SRC_P3}/rules" "${MOCK_SRC_P3}/templates"
 mkdir -p "${MOCK_SRC_P3}/scripts/agy_matt/__pycache__" "${MOCK_SRC_P3}/scripts/internal/__pycache__"
 printf '#!/usr/bin/env python3\nprint("ok")\n' > "${MOCK_SRC_P3}/scripts/agy-matt"
 chmod 644 "${MOCK_SRC_P3}/scripts/agy-matt"
@@ -922,6 +920,88 @@ if "$ENABLE_SCRIPT" "$RESIL_PROJ" --path "$PLUGIN_ROOT" >/dev/null 2>&1; then
   fi
 else
   fail "enable-in-project.sh crashed on non-dict plugins.json"
+fi
+
+# Test 27: [PARITY-05] [ERR-PARITY-05] [EDGE-PARITY-03] 9-asset parity, deduplicated helper, agy plugin validate --verify, and legacy hooks/schemas cleanup
+echo "Test 27: [PARITY-05] [ERR-PARITY-05] [EDGE-PARITY-03] Deduplication, agy plugin validate in --verify, and legacy hooks/schemas cleanup"
+if grep -qE 'source\s+"\$\{?SCRIPT_DIR\}?/install\.sh"' "$ENABLE_SCRIPT" && \
+   ! grep -q '^is_self_hosting_repo()' "$ENABLE_SCRIPT" && \
+   ! grep -q '^check_consumer_script_drift()' "$ENABLE_SCRIPT"; then
+  pass "[PARITY-05] enable-in-project.sh sources scripts/install.sh without duplicating drift/self-hosting helpers"
+else
+  fail "[PARITY-05] enable-in-project.sh still duplicates helpers instead of sourcing scripts/install.sh"
+fi
+
+if ! grep -qiE '25\s+([a-z-]+\s+){0,3}skills|7\s+([a-z-]+\s+){0,3}rules' "$ENABLE_SCRIPT"; then
+  pass "[PARITY-05] enable-in-project.sh contains zero hardcoded '25 skills' or '7 rules' banners"
+else
+  fail "[PARITY-05] enable-in-project.sh still contains hardcoded count banners"
+fi
+
+PARITY_PROJ="${TEST_TMP_DIR}/parity05_proj"
+mkdir -p "${PARITY_PROJ}/.agents/plugins/agy-matt/hooks" "${PARITY_PROJ}/.agents/plugins/agy-matt/schemas" "${PARITY_PROJ}/.scratch/live"
+echo "legacy-hook" > "${PARITY_PROJ}/.agents/plugins/agy-matt/hooks/research-cache.sh"
+echo "{}" > "${PARITY_PROJ}/.agents/plugins/agy-matt/schemas/workflow-schema.json"
+echo "live-state" > "${PARITY_PROJ}/.scratch/live/state.json"
+
+"$ENABLE_SCRIPT" "$PARITY_PROJ" --path "$PLUGIN_ROOT" --copy >/dev/null
+PARITY_TARGET="${PARITY_PROJ}/.agents/plugins/agy-matt"
+if [[ ! -e "${PARITY_TARGET}/hooks" && ! -e "${PARITY_TARGET}/schemas" && \
+      -f "${PARITY_TARGET}/plugin.json" && -f "${PARITY_PROJ}/.scratch/live/state.json" ]]; then
+  pass "[EDGE-PARITY-03] enable-in-project.sh upgrade removed legacy hooks/ and schemas/ while preserving live state"
+else
+  fail "[EDGE-PARITY-03] legacy hooks/ or schemas/ remained after upgrade or live state was disturbed"
+fi
+
+VERIFY_PARITY_OUT=$("$ENABLE_SCRIPT" "$PARITY_PROJ" --verify 2>&1)
+if echo "$VERIFY_PARITY_OUT" | grep -q "agy plugin validate"; then
+  pass "[PARITY-05] --verify executed native agy plugin validate check on healthy consumer bundle"
+else
+  fail "[PARITY-05] --verify did not report agy plugin validate execution (out: ${VERIFY_PARITY_OUT})"
+fi
+
+# [ERR-PARITY-05]: Consumer bundle failing agy plugin validate --json must fail --verify with exit 1
+if command -v agy >/dev/null 2>&1 || [[ -x "/home/agyuser/.local/bin/agy" ]]; then
+  echo "# Missing trigger frontmatter" > "${PARITY_TARGET}/rules/broken-rule.md"
+  set +e
+  BAD_VERIFY_OUT=$("$ENABLE_SCRIPT" "$PARITY_PROJ" --verify 2>&1)
+  BAD_VERIFY_EXIT=$?
+  set -e
+  if [[ "$BAD_VERIFY_EXIT" -eq 1 ]] && echo "$BAD_VERIFY_OUT" | grep -qiE "(agy plugin validate|broken-rule\.md|trigger)"; then
+    pass "[ERR-PARITY-05] --verify failed with exit 1 and agy plugin validate diagnostic on invalid consumer bundle"
+  else
+    fail "[ERR-PARITY-05] --verify did not fail cleanly on invalid consumer bundle (exit=${BAD_VERIFY_EXIT}, out=${BAD_VERIFY_OUT})"
+  fi
+fi
+
+# [EDGE-PARITY-03]: Symlinked enable-in-project.sh invocation & exported AGY_MATT_LIB_ONLY=1 guard
+SYM_BIN_DIR="${TEST_TMP_DIR}/sym_bin"
+mkdir -p "${SYM_BIN_DIR}"
+ln -s "${ENABLE_SCRIPT}" "${SYM_BIN_DIR}/enable-agy-matt"
+SYM_CALL_PROJ="${TEST_TMP_DIR}/sym_call_proj"
+mkdir -p "${SYM_CALL_PROJ}"
+if "${SYM_BIN_DIR}/enable-agy-matt" "${SYM_CALL_PROJ}" --path "$PLUGIN_ROOT" >/dev/null 2>&1 && \
+   [[ -f "${SYM_CALL_PROJ}/.agents/plugins/agy-matt/plugin.json" ]]; then
+  pass "[EDGE-PARITY-03] Symlinked enable-in-project.sh resolved SCRIPT_DIR and sourced scripts/install.sh cleanly"
+else
+  fail "[EDGE-PARITY-03] Symlinked enable-in-project.sh failed to resolve SCRIPT_DIR/install.sh"
+fi
+
+rm -rf "${SELFHOST_GH_REPO}/.agents/plugins/agy-matt"
+set +e
+LIB_ENV_OUT=$(
+  cd "${SELFHOST_GH_REPO}" && \
+  AGY_MATT_LIB_ONLY=1 \
+  AGY_MATT_RELEASE_URL="${BASE_MOCK_URL}/agy-matt.tar.gz" \
+  AGY_MATT_BRANCH_URL="${BASE_MOCK_URL}/missing-branch.tar.gz" \
+  ./scripts/enable-in-project.sh . 2>&1
+)
+LIB_ENV_EXIT=$?
+set -e
+if [[ "$LIB_ENV_EXIT" -eq 0 && -f "${SELFHOST_GH_REPO}/.agents/plugins/agy-matt/plugin.json" ]]; then
+  pass "[EDGE-PARITY-03] Exported AGY_MATT_LIB_ONLY=1 did not suppress self-hosting delegation to scripts/install.sh"
+else
+  fail "[EDGE-PARITY-03] Exported AGY_MATT_LIB_ONLY=1 broke self-hosting delegation (exit=${LIB_ENV_EXIT}, out=${LIB_ENV_OUT})"
 fi
 
 echo "============================================================"
