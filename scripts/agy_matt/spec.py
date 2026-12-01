@@ -37,6 +37,8 @@ __all__ = [
     "SpecPreflightResult",
     "SpecReconciler",
     "SpecSeamVerifier",
+    "SpecValidationReport",
+    "SpecValidationStats",
     "SpecValidator",
     "auto_discover_spec_and_issues",
     "build_spec_parser",
@@ -55,6 +57,14 @@ _GREENFIELD_CONTRACT_RE = re.compile(
 )
 _FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
 _BLANK_LINE_RE = re.compile(r"\r?\n[ \t]*\r?\n")
+_UNVERIFIED_TAG_RE = re.compile(r"\[\s*\u26a0\ufe0f?\s*UNVERIFIED\s*\]")
+_ACK_TAG_RE = re.compile(r"\[\s*\u23f3\s*ACK\s*\]")
+_ASSUMPTION_TAG_RE = re.compile(r"\[\s*(?:\u26a0\ufe0f?\s*UNVERIFIED|\u23f3\s*ACK)\s*\]")
+_SCHEDULED_TEST_COMMITMENT_RE = re.compile(
+    r"(?i)(?:\btest\s*:|\bverify\s*:|\bscheduled\s+test\b|\bempirical\s+test\b"
+    r"|\bpytest\b|\bunittest\b|\bvitest\b|\bjest\b|\bgo\s+test\b|\bcargo\s+test\b"
+    r"|(?<![A-Za-z0-9_])tests/)"
+)
 
 
 def _mask_preserving_newlines(segment: str) -> str:
@@ -201,6 +211,8 @@ class SpecValidationStats(TypedDict, total=False):
     modified_requirements: int
     removed_requirements: int
     requirements: int
+    unverified_assumptions: int
+    acked_assumptions: int
 
 
 class SpecValidationReport(TypedDict):
@@ -676,9 +688,18 @@ class SpecValidator:
                                     f"[{group_name}] Scenario '{sc.raw_title}' step ordering violation: WHEN must precede THEN"
                                 )
 
+        unverified_assumptions, acked_assumptions = self._validate_assumption_lifecycle(
+            content,
+            strict=strict,
+            errors=errors,
+            warnings=warnings,
+        )
+
         stats: SpecValidationStats = {
             "domain": domain or "",
             "total_scenarios": total_scenarios,
+            "unverified_assumptions": unverified_assumptions,
+            "acked_assumptions": acked_assumptions,
         }
         if ast_obj.spec_type == "delta":
             stats["added_requirements"] = len(ast_obj.added_requirements)
@@ -693,6 +714,51 @@ class SpecValidator:
             "warnings": warnings,
             "stats": stats,
         }
+
+    def _validate_assumption_lifecycle(
+        self,
+        content: str,
+        *,
+        strict: bool,
+        errors: list[str],
+        warnings: list[str],
+    ) -> tuple[int, int]:
+        """Scan non-exempt lines for bare [⚠️ UNVERIFIED] and [⏳ ACK] assumption tags."""
+        tag_lines = _mask_markdown_exemptions(content, mask_inline_code=True).splitlines()
+        prose_lines = _mask_markdown_exemptions(content, mask_inline_code=False).splitlines()
+        unverified_count = 0
+        acked_count = 0
+        target_bucket = errors if strict else warnings
+
+        for idx, tag_line in enumerate(tag_lines):
+            line_no = idx + 1
+            for match in _UNVERIFIED_TAG_RE.finditer(tag_line):
+                unverified_count += 1
+                target_bucket.append(
+                    f"Line {line_no}: Bare active assumption tag '{match.group(0)}' requires empirical "
+                    f"verification (remove tag after verifying) or explicit downgrade to '[⏳ ACK]' "
+                    f"with a scheduled empirical test plan."
+                )
+
+            for match in _ACK_TAG_RE.finditer(tag_line):
+                acked_count += 1
+                window_lines = [prose_lines[idx]] if idx < len(prose_lines) else []
+                non_empty_seen = 0
+                for next_idx in range(idx + 1, len(prose_lines)):
+                    candidate = prose_lines[next_idx]
+                    if candidate.strip():
+                        window_lines.append(candidate)
+                        non_empty_seen += 1
+                        if non_empty_seen >= 2:
+                            break
+                if not any(_SCHEDULED_TEST_COMMITMENT_RE.search(line) for line in window_lines):
+                    target_bucket.append(
+                        f"Line {line_no}: Bare acknowledged assumption tag '{match.group(0)}' is missing "
+                        f"a scheduled empirical test plan on the same line or within the next 2 non-empty "
+                        f"lines (e.g., 'Scheduled empirical test: tests/...')."
+                    )
+
+        return unverified_count, acked_count
 
 
 class SpecReconciler:
@@ -1533,7 +1599,7 @@ class SpecDriftChecker:
             "methods",
         }
     )
-    _ASSUMPTION_TAG_RE = re.compile(r"\[\s*(?:\u26a0\ufe0f?\s*UNVERIFIED|\u23f3\s*ACK)\s*\]")
+    _ASSUMPTION_TAG_RE = _ASSUMPTION_TAG_RE
     _TS_EXPORT_DECL_RE = re.compile(
         r"\bexport\s+(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?"
         r"(?:function\*?|class|const|let|var|type|interface|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)"

@@ -1730,6 +1730,141 @@ class TestTicket04CliConsolidation(unittest.TestCase):
             self.assertTrue((wt_dir / ".env").is_file())
             self.assertIn("test_wt_04_demo", (wt_dir / ".env").read_text(encoding="utf-8"))
 
+    def test_notrun_01_and_err_notrun_01_cli_report_guard(self) -> None:
+        """[NOTRUN-01] & [ERR-NOTRUN-01]: agy-matt report enforces NOT_RUN != PASS and --reviewer-status allowlist with exit 2."""
+        def _run_cli(repo_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [str(AGY_MATT_BIN), *args],
+                cwd=str(repo_path),
+                capture_output=True,
+                text=True,
+            )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir) / "repo"
+            repo.mkdir()
+            sha1 = _init_git_repo(repo, branch="feat/notrun-guard")
+            feat_dir = repo / ".scratch" / "notrun-guard"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True)
+            (issues_dir / "01-core.md").write_text(
+                f"# 01: Core\n\n**Status:** resolved\n**Verified Commit:** {sha1}\n**Seam:** src/core.py#run\n",
+                encoding="utf-8",
+            )
+            _run_cli(repo, "render", "--root", str(repo), "--feature", "notrun-guard")
+            proc_start = _run_cli(repo, "report", "code-review", "--start", "--root", str(repo), "--feature", "notrun-guard")
+            self.assertEqual(proc_start.returncode, 0, msg=proc_start.stderr)
+
+            state_before = (feat_dir / "state.json").read_text(encoding="utf-8")
+            tg_before = (feat_dir / "task-graph.md").read_text(encoding="utf-8")
+
+            # [ERR-NOTRUN-01] case (a): PASS with --axis-spec NOT_RUN -> exit 2, unmutated
+            proc_a = _run_cli(
+                repo,
+                "report",
+                "code-review",
+                "PASS",
+                "--axis-standards",
+                "PASS",
+                "--axis-spec",
+                "NOT_RUN",
+                "--root",
+                str(repo),
+                "--feature",
+                "notrun-guard",
+            )
+            self.assertEqual(proc_a.returncode, 2, msg=f"STDOUT: {proc_a.stdout}\nSTDERR: {proc_a.stderr}")
+            self.assertIn("[ERR-REV-NOTRUN]", proc_a.stderr)
+            self.assertEqual((feat_dir / "state.json").read_text(encoding="utf-8"), state_before)
+            self.assertEqual((feat_dir / "task-graph.md").read_text(encoding="utf-8"), tg_before)
+
+            # [ERR-NOTRUN-01] case (c): invalid --reviewer-status -> exit 2, unmutated
+            proc_c = _run_cli(
+                repo,
+                "report",
+                "code-review",
+                "PASS",
+                "--reviewer-status",
+                "UNKNOWN_STATE",
+                "--root",
+                str(repo),
+                "--feature",
+                "notrun-guard",
+            )
+            self.assertEqual(proc_c.returncode, 2, msg=f"STDOUT: {proc_c.stdout}\nSTDERR: {proc_c.stderr}")
+            self.assertEqual((feat_dir / "state.json").read_text(encoding="utf-8"), state_before)
+            self.assertEqual((feat_dir / "task-graph.md").read_text(encoding="utf-8"), tg_before)
+
+            # [NOTRUN-01]: FAIL with --axis-spec NOT_RUN and --reviewer-status NOT_RUN -> exit 0, fixLoopCount=1
+            proc_fail = _run_cli(
+                repo,
+                "report",
+                "code-review",
+                "FAIL",
+                "--axis-standards",
+                "PASS",
+                "--axis-spec",
+                "NOT_RUN",
+                "--reviewer-status",
+                "NOT_RUN",
+                "--summary",
+                "Spec reviewer timed out after retry",
+                "--root",
+                str(repo),
+                "--feature",
+                "notrun-guard",
+            )
+            self.assertEqual(proc_fail.returncode, 0, msg=f"STDOUT: {proc_fail.stdout}\nSTDERR: {proc_fail.stderr}")
+            self.assertIn("CODE_REVIEW_RESULT", proc_fail.stdout)
+            self.assertIn("verdict: FAIL", proc_fail.stdout)
+            self.assertIn("axis_spec: NOT_RUN", proc_fail.stdout)
+            self.assertIn("reviewer_status: NOT_RUN", proc_fail.stdout)
+            state_after_fail = json.loads((feat_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state_after_fail["phases"]["5"]["fixLoopCount"], 1)
+
+            # Advance code-review to PASS, start security-audit, and verify [ERR-NOTRUN-01] case (b)
+            self.assertEqual(
+                _run_cli(
+                    repo,
+                    "report",
+                    "code-review",
+                    "PASS",
+                    "--axis-standards",
+                    "PASS",
+                    "--axis-spec",
+                    "PASS",
+                    "--reviewer-status",
+                    "COMPLETED",
+                    "--root",
+                    str(repo),
+                    "--feature",
+                    "notrun-guard",
+                ).returncode,
+                0,
+            )
+            self.assertEqual(
+                _run_cli(repo, "report", "security-audit", "--start", "--root", str(repo), "--feature", "notrun-guard").returncode,
+                0,
+            )
+            sec_state_before = (feat_dir / "state.json").read_text(encoding="utf-8")
+            sec_tg_before = (feat_dir / "task-graph.md").read_text(encoding="utf-8")
+            proc_b = _run_cli(
+                repo,
+                "report",
+                "security-audit",
+                "PASS",
+                "--reviewer-status",
+                "NOT_RUN",
+                "--root",
+                str(repo),
+                "--feature",
+                "notrun-guard",
+            )
+            self.assertEqual(proc_b.returncode, 2, msg=f"STDOUT: {proc_b.stdout}\nSTDERR: {proc_b.stderr}")
+            self.assertIn("[ERR-REV-NOTRUN]", proc_b.stderr)
+            self.assertEqual((feat_dir / "state.json").read_text(encoding="utf-8"), sec_state_before)
+            self.assertEqual((feat_dir / "task-graph.md").read_text(encoding="utf-8"), sec_tg_before)
+
 
 if __name__ == "__main__":
     unittest.main()

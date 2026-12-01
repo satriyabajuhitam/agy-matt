@@ -251,6 +251,161 @@ class TestSpecValidator(unittest.TestCase):
             res = self.validator.validate_file(feat_dir)
             self.assertTrue(res["valid"])
 
+    def test_assump_01_acked_assumption_with_scheduled_test_passes_strict(self) -> None:
+        """[ASSUMP-01]: Bare [⏳ ACK] paired with scheduled empirical test within 2 non-empty lines passes strict validation."""
+        spec_content = (
+            "# Spec Delta: OAuth Refresh\n\n"
+            "Target Domain: auth\n"
+            "Target Spec: docs/specs/auth/spec.md\n\n"
+            "## ADDED Requirements\n"
+            "### Requirement: Token Refresh Window\n"
+            "Assume OAuth refresh token grace window is 60s [⏳ ACK]\n"
+            "\n"
+            "<!-- comment line does not consume non-empty budget -->\n"
+            "Scheduled empirical test: tests/test_oauth_refresh.py\n\n"
+            "#### Scenario: [AUTH-10] Grace Window\n"
+            "- GIVEN an expired access token\n"
+            "- WHEN refreshed within 60s\n"
+            "- THEN a new access token is issued\n"
+        )
+        res = self.validator.validate_string(spec_content, strict=True)
+        self.assertTrue(res["valid"], msg=res["errors"])
+        self.assertEqual(res["errors"], [])
+        self.assertEqual(res["warnings"], [])
+        self.assertEqual(res["stats"]["unverified_assumptions"], 0)
+        self.assertEqual(res["stats"]["acked_assumptions"], 1)
+
+        same_line_spec = (
+            "# Spec Delta: OAuth Refresh\n\n"
+            "Target Domain: auth\n"
+            "Target Spec: docs/specs/auth/spec.md\n\n"
+            "## ADDED Requirements\n"
+            "### Requirement: Token Refresh Window\n"
+            "Assume OAuth refresh token grace window is 60s [⏳ ACK] (`pytest tests/test_oauth_refresh.py`)\n\n"
+            "#### Scenario: [AUTH-10] Grace Window\n"
+            "- GIVEN an expired access token\n"
+            "- WHEN refreshed within 60s\n"
+            "- THEN a new access token is issued\n"
+        )
+        res_same = self.validator.validate_string(same_line_spec, strict=True)
+        self.assertTrue(res_same["valid"], msg=res_same["errors"])
+        self.assertEqual(res_same["stats"]["acked_assumptions"], 1)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            spec_path = ws / "delta.md"
+            spec_path.write_text(spec_content, encoding="utf-8")
+            proc = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "scripts" / "agy-matt"), "spec", "validate", str(spec_path), "--strict", "--json"],
+                cwd=str(ws),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"STDOUT: {proc.stdout}\nSTDERR: {proc.stderr}")
+            payload = json.loads(proc.stdout)
+            self.assertTrue(payload["valid"])
+            self.assertEqual(payload["stats"]["unverified_assumptions"], 0)
+            self.assertEqual(payload["stats"]["acked_assumptions"], 1)
+
+    def test_err_assump_01_unverified_and_unscheduled_ack_fail_strict_warn_lenient(self) -> None:
+        """[ERR-ASSUMP-01]: Bare [⚠️ UNVERIFIED] and unscheduled [⏳ ACK] fail --strict with 1-indexed lines and warn when strict=False."""
+        unverified_spec = (
+            "# Spec Delta: OAuth Refresh\n\n"
+            "Target Domain: auth\n"
+            "Target Spec: docs/specs/auth/spec.md\n\n"
+            "## ADDED Requirements\n"
+            "### Requirement: Token Refresh Window\n"
+            "Assume upstream endpoint supports PKCE downgrade [⚠️ UNVERIFIED].\n\n"
+            "#### Scenario: [AUTH-11] PKCE\n"
+            "- GIVEN an auth code\n"
+            "- WHEN exchanged\n"
+            "- THEN token is returned\n"
+        )
+        lenient_u = self.validator.validate_string(unverified_spec, strict=False)
+        self.assertTrue(lenient_u["valid"])
+        self.assertEqual(lenient_u["stats"]["unverified_assumptions"], 1)
+        self.assertEqual(lenient_u["stats"]["acked_assumptions"], 0)
+        self.assertTrue(any("8" in w and "empirical" in w.lower() for w in lenient_u["warnings"]), msg=lenient_u["warnings"])
+
+        unscheduled_ack_spec = (
+            "# Spec Delta: OAuth Refresh\n\n"
+            "Target Domain: auth\n"
+            "Target Spec: docs/specs/auth/spec.md\n\n"
+            "## ADDED Requirements\n"
+            "### Requirement: Token Refresh Window\n"
+            "Assume retry jitter uses 500ms floor [⏳ ACK].\n"
+            "Line one without commitment.\n"
+            "Line two without commitment.\n"
+            "Scheduled empirical test: tests/test_too_far.py\n\n"
+            "#### Scenario: [AUTH-12] Jitter\n"
+            "- GIVEN a transient 503\n"
+            "- WHEN retried\n"
+            "- THEN backoff applies\n"
+        )
+        lenient_a = self.validator.validate_string(unscheduled_ack_spec, strict=False)
+        self.assertTrue(lenient_a["valid"])
+        self.assertEqual(lenient_a["stats"]["unverified_assumptions"], 0)
+        self.assertEqual(lenient_a["stats"]["acked_assumptions"], 1)
+        self.assertTrue(any("8" in w and "test" in w.lower() for w in lenient_a["warnings"]), msg=lenient_a["warnings"])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            u_path = ws / "unverified.md"
+            a_path = ws / "unscheduled.md"
+            u_path.write_text(unverified_spec, encoding="utf-8")
+            a_path.write_text(unscheduled_ack_spec, encoding="utf-8")
+
+            proc_u = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "scripts" / "agy-matt"), "spec", "validate", str(u_path), "--strict"],
+                cwd=str(ws),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_u.returncode, 1, msg=f"STDOUT: {proc_u.stdout}\nSTDERR: {proc_u.stderr}")
+            self.assertIn("8", proc_u.stderr)
+            self.assertIn("empirical", proc_u.stderr.lower())
+
+            proc_a = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "scripts" / "agy-matt"), "spec", "validate", str(a_path), "--strict", "--json"],
+                cwd=str(ws),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_a.returncode, 1, msg=f"STDOUT: {proc_a.stdout}\nSTDERR: {proc_a.stderr}")
+            payload_a = json.loads(proc_a.stdout)
+            self.assertFalse(payload_a["valid"])
+            self.assertTrue(any("8" in err and "test" in err.lower() for err in payload_a["errors"]), msg=payload_a["errors"])
+
+    def test_edge_assump_01_code_spans_fences_and_comments_exempt(self) -> None:
+        """[EDGE-ASSUMP-01]: Inline code spans, fenced blocks, and HTML comments citing assumption tags pass strict mode with 0 counts."""
+        spec_content = (
+            "# Spec Delta: Assumption Docs\n\n"
+            "Target Domain: auth\n"
+            "Target Spec: docs/specs/auth/spec.md\n\n"
+            "## ADDED Requirements\n"
+            "### Requirement: Assumption Documentation\n"
+            "Document `[⚠️ UNVERIFIED]` and `` `[⏳ ACK]` `` inside inline code spans.\n"
+            "```markdown\n"
+            "Example bare [⚠️ UNVERIFIED] and [⏳ ACK] in backtick fence.\n"
+            "```\n"
+            "~~~\n"
+            "Example [⚠️ UNVERIFIED] in tilde fence.\n"
+            "~~~\n"
+            "<!--\n"
+            "Multiline comment [⏳ ACK] and [⚠️ UNVERIFIED]\n"
+            "-->\n\n"
+            "#### Scenario: [AUTH-13] Exempt Docs\n"
+            "- GIVEN a spec documenting assumption tags in code spans\n"
+            "- WHEN validated strictly\n"
+            "- THEN zero false positives occur\n"
+        )
+        res = self.validator.validate_string(spec_content, strict=True)
+        self.assertTrue(res["valid"], msg=res["errors"])
+        self.assertEqual(res["errors"], [])
+        self.assertEqual(res["warnings"], [])
+        self.assertEqual(res["stats"]["unverified_assumptions"], 0)
+        self.assertEqual(res["stats"]["acked_assumptions"], 0)
+
 
 class TestAdditiveScenarioMergingAndReconciler(unittest.TestCase):
     """Verifies Additive Scenario Merging and idempotent reconciliation."""

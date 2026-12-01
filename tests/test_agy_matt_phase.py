@@ -22,6 +22,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from scripts.agy_matt.phase import (
+    format_phase_signal,
     format_stop_turn_banner,
     matches_ticket_commit,
     reconcile_feature,
@@ -924,6 +925,120 @@ class TestJsonFirstStrictReconciler(unittest.TestCase):
             with self.assertRaises(PathConfinementError):
                 reconcile_feature(feat2)
             self.assertEqual(outside_file.read_text(encoding="utf-8"), original_outside)
+
+    def test_notrun_01_fail_verdict_preserves_notrun_and_reviewer_status(self) -> None:
+        """[NOTRUN-01]: FAIL verdict persists fixLoopCount and emits NOT_RUN axis and reviewer_status across phase payloads."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            _init_git_repo(repo, branch="main")
+            sha1 = _commit_file(repo, "src/a.py", "a = 1\n", "feat(01): a")
+            feat_dir = _setup_feature(
+                repo,
+                branch="main",
+                tickets={
+                    "01": TicketState(
+                        file="01-a.md",
+                        title="A",
+                        blockers=[],
+                        seam="src/a.py#a",
+                        status="resolved",
+                        commitSha=sha1,
+                    )
+                },
+            )
+            _write_ticket_md(feat_dir / "issues", "01-a.md", "01", "A", "resolved", verified_commit=sha1[:7])
+
+            start_phase(feat_dir, "code-review")
+            res = report_phase(
+                feat_dir,
+                "code-review",
+                "FAIL",
+                axis_standards="PASS",
+                axis_spec="NOT_RUN",
+                reviewer_status="not_run",
+                summary="Spec reviewer timed out after retry",
+            )
+            self.assertEqual(res.verdict, "FAIL")
+            self.assertEqual(res.fix_loop_count, 1)
+            self.assertIn("CODE_REVIEW_RESULT", res.payload)
+            self.assertIn("verdict: FAIL", res.payload)
+            self.assertIn("axis_standards: PASS", res.payload)
+            self.assertIn("axis_spec: NOT_RUN", res.payload)
+            self.assertIn("reviewer_status: NOT_RUN", res.payload)
+
+            st = load_state(feat_dir)
+            self.assertEqual(st.phases["5"].fixLoopCount, 1)
+            self.assertEqual(st.phases["5"].verdict, "FAIL")
+
+            # Verify reviewer_status formatting across security-audit and pr, and omission when empty
+            sec_sig = format_phase_signal("security-audit", "FAIL", reviewer_status="not_run", findings="Timed out")
+            self.assertIn("SECURITY_AUDIT_RESULT", sec_sig)
+            self.assertIn("reviewer_status: NOT_RUN", sec_sig)
+
+            pr_sig = format_phase_signal("pr", "PASS", reviewer_status="completed", findings="PR opened")
+            self.assertIn("PR_RESULT", pr_sig)
+            self.assertIn("reviewer_status: COMPLETED", pr_sig)
+
+            plain_sig = format_phase_signal("code-review", "PASS")
+            self.assertNotIn("reviewer_status:", plain_sig)
+
+    def test_err_notrun_01_pass_with_notrun_and_invalid_reviewer_status_abort_before_mutation(self) -> None:
+        """[ERR-NOTRUN-01]: PASS with whole-word NOT_RUN or invalid reviewer_status raises StateValidationError without mutating disk."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            _init_git_repo(repo, branch="main")
+            sha1 = _commit_file(repo, "src/a.py", "a = 1\n", "feat(01): a")
+            feat_dir = _setup_feature(
+                repo,
+                branch="main",
+                tickets={
+                    "01": TicketState(
+                        file="01-a.md",
+                        title="A",
+                        blockers=[],
+                        seam="src/a.py#a",
+                        status="resolved",
+                        commitSha=sha1,
+                    )
+                },
+            )
+            _write_ticket_md(feat_dir / "issues", "01-a.md", "01", "A", "resolved", verified_commit=sha1[:7])
+
+            start_phase(feat_dir, "code-review")
+            state_before = (feat_dir / "state.json").read_text(encoding="utf-8")
+            tg_before = (feat_dir / "task-graph.md").read_text(encoding="utf-8")
+
+            notrun_cases: list[tuple[str, str, str, str, str]] = [
+                ("PASS", "NOT_RUN", "", "", ""),
+                ("not_run", "PASS", "", "", ""),
+                ("", "", "NOT_RUN", "", ""),
+                ("", "", "", "Reviewer reported not_run due to timeout", ""),
+                ("", "", "", "", "Spec axis: NOT_RUN"),
+            ]
+            for axis_std, axis_sp, rev_st, summ, find in notrun_cases:
+                with self.assertRaises(StateValidationError) as ctx:
+                    report_phase(
+                        feat_dir,
+                        "code-review",
+                        "PASS",
+                        axis_standards=axis_std,
+                        axis_spec=axis_sp,
+                        reviewer_status=rev_st,
+                        summary=summ,
+                        findings=find,
+                    )
+                self.assertIn("[ERR-REV-NOTRUN]", str(ctx.exception))
+                self.assertEqual((feat_dir / "state.json").read_text(encoding="utf-8"), state_before)
+                self.assertEqual((feat_dir / "task-graph.md").read_text(encoding="utf-8"), tg_before)
+
+            with self.assertRaises(StateValidationError):
+                report_phase(feat_dir, "code-review", "PASS", reviewer_status="UNKNOWN_STATE")
+            self.assertEqual((feat_dir / "state.json").read_text(encoding="utf-8"), state_before)
+            self.assertEqual((feat_dir / "task-graph.md").read_text(encoding="utf-8"), tg_before)
+
+            # Non-whole-word substring like CANNOT_RUN must not falsely trigger [ERR-REV-NOTRUN]
+            ok_res = report_phase(feat_dir, "code-review", "PASS", summary="Checked CANNOT_RUN edge word safely")
+            self.assertEqual(ok_res.verdict, "PASS")
 
 
 if __name__ == "__main__":
