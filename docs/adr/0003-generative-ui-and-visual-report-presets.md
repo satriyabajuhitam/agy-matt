@@ -1,5 +1,8 @@
 # ADR 0003: Generative UI, Visual Report Presets, and Local Report Preview Server
 
+## Status
+Accepted — Calibrated by [ADR 0059](./0059-native-first-alignment-anti-bloat-and-structural-validation.md) (local HTTP preview server retired in favor of native `generative_ui` / HTML Artifacts)
+
 ## Context
 The `agy-matt` plugin includes visual engineering skills—notably `/improve-codebase-architecture` (which surveys shallow modules and proposes deepening opportunities) and `/prototype` (which builds rapid logic and UI throwaway spikes). However:
 1. Visual reports were previously generated with ad-hoc styling and direct CDN dependencies without standard semantic design tokens or offline fallback stylesheets.

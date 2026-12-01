@@ -1,4 +1,6 @@
-# ADR 0050: Filesystem Background Watcher, Concurrency Claim Authorization, and Command Center Stop Hook Disarm
+# ADR 0050 (0050-B): Filesystem Background Watcher, Concurrency Claim Authorization, and Command Center Stop Hook Disarm
+
+> **Numbering Disambiguation (`0050-B`)**: Two historical ADRs share prefix `0050-`. Per `DEC-04`, both filenames are preserved to keep existing cross-links valid. This record is **`0050-B`** (filesystem background watcher & claim tokens); the sibling record is **`0050-A`** ([`0050-decommission-implement-spec-and-swarm-main-flow-optimizations.md`](./0050-decommission-implement-spec-and-swarm-main-flow-optimizations.md)).
 
 ## Status
 Accepted — Extends [ADR 0030](./0030-return-to-manual-operator-controlled-main-flow.md) and [ADR 0049](./0049-command-center-tab-spawner-and-one-way-ticket-orchestration.md).

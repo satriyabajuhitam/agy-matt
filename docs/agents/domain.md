@@ -91,4 +91,4 @@ Living specifications (`docs/specs/<domain>/spec.md`) define the observable beha
   - *Greenfield Mode*: If `docs/specs/<domain>/spec.md` does not exist, synthesize a baseline Living System Specification.
   - *Brownfield Delta Mode*: If `docs/specs/<domain>/spec.md` exists, synthesize a Delta Specification with `## ADDED Requirements`, `## MODIFIED Requirements`, and `## REMOVED Requirements`.
 - **Additive Scenario Invariant**: When modifying requirements, unmentioned preexisting scenarios are automatically preserved by the reconciler. Deletions must occur exclusively through `## REMOVED Requirements`.
-- **Pre-PR Reconciliation**: In `/pr`, delta specifications are reconciled into `docs/specs/<domain>/spec.md` via `./scripts/verify-spec.sh --reconcile`, committing living specifications directly to version control.
+- **Pre-PR Reconciliation**: In `/pr`, delta specifications are reconciled into `docs/specs/<domain>/spec.md` via `.agents/plugins/agy-matt/scripts/agy-matt spec --reconcile`, committing living specifications directly to version control.

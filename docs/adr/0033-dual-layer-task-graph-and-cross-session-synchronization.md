@@ -1,7 +1,7 @@
 # ADR 0033: Dual-Layer Task Graph Cockpit & Cross-Session Filesystem Synchronization
 
 ## Status
-Accepted
+Superseded by [ADR 0035](./0035-lean-on-disk-task-graph-and-brain-mirroring-deprecation.md) and [ADR 0054](./0054-json-first-unidirectional-state-and-modular-runtime.md) (originally Accepted)
 
 ## Context
 Following the return to the Manual Operator-Controlled Main Flow ([ADR 0030](./0030-return-to-manual-operator-controlled-main-flow.md)), development work is distributed across distinct conversation tabs: a central Command Center session managing inception, specification, ticket decomposition, and review coordination, and focused Worker Sessions executing single tickets via `/implement`.

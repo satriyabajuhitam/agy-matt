@@ -1,7 +1,7 @@
 # ADR 0022: Full-Cycle Phase Orchestrator & Intelligent Post-Implementation Routing
 
 ## Status
-Accepted
+Superseded by [ADR 0030](./0030-return-to-manual-operator-controlled-main-flow.md) (originally Accepted)
 
 ## Context
 In ADR 0021, the Autonomous Report-Back Loop established cross-conversation signaling from worker sessions back to the Command Center upon ticket resolution. When all tickets in a DAG are marked `resolved`, the Command Center previously responded with a simple recommendation: *"Run `/code-review`"*.

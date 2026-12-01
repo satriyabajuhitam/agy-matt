@@ -1,5 +1,8 @@
 # ADR 0015: Ticket-Centric Metadata & Lean Flow Ergonomics
 
+## Status
+Accepted
+
 ## Context
 In ADR 0007, we established the "Zero-Click Push Invariant" to eliminate ticket handoff friction by having `/to-tickets` output ready-to-run starter prompts across multiple sessions. While this improved handoff predictability, real-world development highlighted significant metadata sediment and quadruple redundancy:
 1. **Multi-Layer Prompt Duplication**: The identical multi-line prompt block (`/implement ... Context: ... Seam: ... Verification: ... Guardrails: ...`) was simultaneously duplicated in:

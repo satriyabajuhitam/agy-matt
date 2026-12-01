@@ -4103,6 +4103,208 @@ class TestNativePlatformValidateGate(unittest.TestCase):
             self.assertIn("Status: ALL AUTOMATED TESTS & INTEGRITY INVARIANTS PASSED.", proc_root_tests.stdout)
 
 
+def _check_turn1_doc_budgets(repo_root: Path) -> list[str]:
+    """Validate Turn-1 root documentation size ceilings (PROJECT_STATE <= 15 KB, ARCHITECTURE <= 10 KB)."""
+    violations: list[str] = []
+    budgets = (("PROJECT_STATE.md", 15000), ("ARCHITECTURE.md", 10000))
+    for rel_name, max_bytes in budgets:
+        target = repo_root / rel_name
+        if not target.is_file():
+            violations.append(f"{rel_name} missing")
+            continue
+        actual = target.stat().st_size
+        if actual > max_bytes:
+            violations.append(f"{rel_name} size {actual} bytes exceeds ceiling {max_bytes} bytes")
+    return violations
+
+
+def _is_scratch_tier3_prune_safe(repo_root: Path, candidate: Path) -> bool:
+    """Enforce DEC-05 confinement: allow pruning only known Tier 3 names inside <repo_root>/.scratch/."""
+    scratch_root = (repo_root / ".scratch").resolve()
+    resolved = candidate.resolve()
+    try:
+        rel = resolved.relative_to(scratch_root)
+    except ValueError:
+        return False
+    return len(rel.parts) == 1 and rel.parts[0] in {"boost-lab", "cache", "agent-skills-repo"}
+
+
+class TestRootDocHygieneAndScratchRetention(unittest.TestCase):
+    """[DOC-HYG-03] [ERR-DOC-HYG-02] [EDGE-DOC-HYG-02] [SCRATCH-RET-01] [ERR-SCRATCH-01] [EDGE-SCRATCH-01]."""
+
+    def test_doc_hyg_03_turn1_budgets_synced_docs_adr_statuses_and_specs(self) -> None:
+        """[DOC-HYG-03] Turn-1 root docs stay within byte budgets and knowledge docs/ADRs/specs pass hygiene checks."""
+        if LinkIntegrityValidator is None:
+            self.fail("LinkIntegrityValidator could not be imported")
+
+        budget_violations = _check_turn1_doc_budgets(REPO_ROOT)
+        self.assertEqual(budget_violations, [], f"Turn-1 budget violations: {budget_violations}")
+
+        project_state_path = REPO_ROOT / "PROJECT_STATE.md"
+        architecture_path = REPO_ROOT / "ARCHITECTURE.md"
+        self.assertLessEqual(
+            project_state_path.stat().st_size + architecture_path.stat().st_size,
+            25000,
+            "Combined Turn-1 docs (PROJECT_STATE.md + ARCHITECTURE.md) must stay <= 25 KB",
+        )
+
+        project_state = project_state_path.read_text(encoding="utf-8")
+        self.assertIn("## Current State", project_state)
+        self.assertNotIn("Bang Ben", project_state)
+        self.assertNotIn("/srv/agy-workspaces", project_state)
+        self.assertTrue((REPO_ROOT / "docs" / "archive" / "PROJECT_STATE_HISTORY.md").is_file())
+
+        architecture = architecture_path.read_text(encoding="utf-8")
+        self.assertIn("9", architecture)
+        self.assertIn("agy_matt", architecture)
+        for stale in ("Bang Ben", "hooks/research-cache.sh", "scripts/serve-report.sh", "rules/subagent-orchestration.md"):
+            self.assertNotIn(stale, architecture)
+
+        glossary = (REPO_ROOT / "GLOSSARY.md").read_text(encoding="utf-8")
+        self.assertIn("**Report Preview Server** *(Retired under ADR 0059)*", glossary)
+        self.assertIn("9 canonical assets", glossary)
+        self.assertNotIn("in always-on rules (`rules/operational-invariants.md`)", glossary)
+        self.assertNotIn("codified under `rules/polyglot-standards.md`", glossary)
+        self.assertNotIn("`scripts/`, `hooks/`, `templates/`, `schemas/`", glossary)
+
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("Main Flow (5 Skills)", readme)
+        self.assertIn("Engineering (9 Skills)", readme)
+        self.assertNotIn("Main Flow (6 Skills)", readme)
+        self.assertNotIn("11-asset", readme)
+        self.assertNotIn("PR --> R[\"/retro", readme)
+        self.assertIn("Polyglot", readme)
+
+        coding_standards = (REPO_ROOT / "CODING_STANDARDS.md").read_text(encoding="utf-8")
+        self.assertIn("[ANCHOR-RULE-01]", coding_standards)
+        self.assertIn("-> None", coding_standards)
+        for dead in ("rules/subagent-orchestration.md", "rules/gemini-behavior-guardrails.md", "scripts/verify-research.sh", "reserving non-zero exits strictly for intentional stop gates"):
+            self.assertNotIn(dead, coding_standards)
+
+        domain_doc = (REPO_ROOT / "docs" / "agents" / "domain.md").read_text(encoding="utf-8")
+        self.assertIn("agy-matt spec --reconcile", domain_doc)
+        self.assertNotIn("./scripts/verify-spec.sh --reconcile", domain_doc)
+
+        issue_tracker_doc = (REPO_ROOT / "docs" / "agents" / "issue-tracker.md").read_text(encoding="utf-8")
+        self.assertIn("state.json", issue_tracker_doc)
+        self.assertIn("Tier 1", issue_tracker_doc)
+        self.assertIn("Tier 2", issue_tracker_doc)
+        self.assertIn("Tier 3", issue_tracker_doc)
+
+        early_and_superseded = (
+            "0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0015", "0016",
+            "0021", "0022", "0024", "0026", "0027", "0033", "0036", "0042", "0043", "0052",
+        )
+        adr_dir = REPO_ROOT / "docs" / "adr"
+        for num in early_and_superseded:
+            matches = list(adr_dir.glob(f"{num}-*.md"))
+            self.assertEqual(len(matches), 1, f"Expected 1 ADR for {num}")
+            adr_text = matches[0].read_text(encoding="utf-8")
+            self.assertRegex(adr_text, r"(?m)^## Status\s*$", f"Missing '## Status' in {matches[0].name}")
+
+        for superseded_num in ("0010", "0011", "0021", "0022", "0024", "0026", "0027", "0033", "0036", "0052"):
+            adr_file = next(adr_dir.glob(f"{superseded_num}-*.md"))
+            self.assertIn("Superseded", adr_file.read_text(encoding="utf-8"), f"{adr_file.name} must indicate Superseded")
+
+        for deprecated_spec in ("implement-spec", "lean-rules-architecture"):
+            spec_text = (REPO_ROOT / "docs" / "specs" / deprecated_spec / "spec.md").read_text(encoding="utf-8")
+            self.assertRegex(spec_text, r"(?im)^Status:\s*Deprecated\b")
+
+        for living_spec in (
+            "implement",
+            "implement-spawn",
+            "research",
+            "diagnosing-bugs",
+            "improve-codebase-architecture",
+            "polyglot-standards-and-ast-automation",
+            "to-spec",
+        ):
+            spec_text = (REPO_ROOT / "docs" / "specs" / living_spec / "spec.md").read_text(encoding="utf-8")
+            self.assertNotIn("file:///srv/agy-workspaces", spec_text, f"{living_spec}/spec.md contains hardcoded host URI")
+
+        _, _, link_errors = LinkIntegrityValidator().validate_all(REPO_ROOT)
+        self.assertEqual(link_errors, [], f"Repo link validation failed: {link_errors}")
+
+    def test_err_doc_hyg_02_rejects_oversized_root_docs_and_broken_archive_adr_links(self) -> None:
+        """[ERR-DOC-HYG-02] Fails fast when Turn-1 docs exceed size caps or archived/ADR docs contain broken links."""
+        if LinkIntegrityValidator is None:
+            self.fail("LinkIntegrityValidator could not be imported")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / "PROJECT_STATE.md").write_text("x" * 15001, encoding="utf-8")
+            (tmp_root / "ARCHITECTURE.md").write_text("y" * 10001, encoding="utf-8")
+            violations = _check_turn1_doc_budgets(tmp_root)
+            self.assertEqual(len(violations), 2)
+
+            archive_dir = tmp_root / "docs" / "archive"
+            archive_dir.mkdir(parents=True)
+            (archive_dir / "PROJECT_STATE_HISTORY.md").write_text("[Broken](../../missing.md)\n", encoding="utf-8")
+            adr_dir = tmp_root / "docs" / "adr"
+            adr_dir.mkdir(parents=True)
+            (adr_dir / "0001-test.md").write_text(
+                "# ADR 0001\n[Broken ADR](../../nope.md)\n[Broken Anchor](#nonexistent-section)\n",
+                encoding="utf-8",
+            )
+
+            _, _, errs = LinkIntegrityValidator().validate_all(tmp_root)
+            broken_files = {e.file_path.name for e in errs if e.category == "BROKEN_INTERNAL_LINK"}
+            broken_anchor_files = {e.file_path.name for e in errs if e.category == "BROKEN_ANCHOR"}
+            self.assertIn("PROJECT_STATE_HISTORY.md", broken_files)
+            self.assertIn("0001-test.md", broken_files)
+            self.assertIn("0001-test.md", broken_anchor_files)
+
+    def test_edge_doc_hyg_02_preserves_0050_adr_filenames_with_ab_banners(self) -> None:
+        """[EDGE-DOC-HYG-02] Both docs/adr/0050-* filenames remain intact with explicit 0050-A / 0050-B banners."""
+        adr_dir = REPO_ROOT / "docs" / "adr"
+        adr_a = adr_dir / "0050-decommission-implement-spec-and-swarm-main-flow-optimizations.md"
+        adr_b = adr_dir / "0050-filesystem-background-watcher-and-reactive-auto-chaining.md"
+        self.assertTrue(adr_a.is_file())
+        self.assertTrue(adr_b.is_file())
+        text_a = adr_a.read_text(encoding="utf-8")[:600]
+        text_b = adr_b.read_text(encoding="utf-8")[:600]
+        self.assertIn("0050-A", text_a)
+        self.assertIn("0050-B", text_a)
+        self.assertIn("0050-B", text_b)
+        self.assertIn("0050-A", text_b)
+
+    def test_doc_scratch_ret_01_err_scratch_01_and_edge_scratch_01_retention_policy(self) -> None:
+        """[SCRATCH-RET-01] [ERR-SCRATCH-01] [EDGE-SCRATCH-01] Tier 3 throwaway dirs removed while Tier 1 active tracks preserved."""
+        scratch_dir = REPO_ROOT / ".scratch"
+        for tier3 in ("boost-lab", "cache", "agent-skills-repo"):
+            self.assertFalse((scratch_dir / tier3).exists(), f"Tier 3 directory .scratch/{tier3} should be removed")
+        if scratch_dir.is_dir():
+            self.assertTrue((scratch_dir / "repo-audit").is_dir())
+            self.assertTrue((scratch_dir / "repo-audit-remediation").is_dir())
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / ".scratch" / "repo-audit-remediation").mkdir(parents=True)
+            (tmp_root / ".scratch" / "boost-lab").mkdir(parents=True)
+            (tmp_root / "docs").mkdir(parents=True)
+
+            self.assertFalse(_is_scratch_tier3_prune_safe(tmp_root, tmp_root / ".scratch" / "repo-audit-remediation"))
+            self.assertFalse(_is_scratch_tier3_prune_safe(tmp_root, tmp_root / ".scratch" / "custom-feature"))
+            self.assertFalse(_is_scratch_tier3_prune_safe(tmp_root, tmp_root / "docs"))
+            self.assertFalse(_is_scratch_tier3_prune_safe(tmp_root, tmp_root / ".scratch" / ".." / "docs"))
+            self.assertTrue(_is_scratch_tier3_prune_safe(tmp_root, tmp_root / ".scratch" / "boost-lab"))
+
+            escaped_link = tmp_root / ".scratch" / "cache"
+            escaped_link.symlink_to(tmp_root / "docs")
+            self.assertFalse(_is_scratch_tier3_prune_safe(tmp_root, escaped_link))
+            escaped_link.unlink()
+
+            for tier3_name in ("boost-lab", "cache", "agent-skills-repo"):
+                target = tmp_root / ".scratch" / tier3_name
+                if target.exists() and _is_scratch_tier3_prune_safe(tmp_root, target):
+                    shutil.rmtree(target)
+                # Re-running cleanup on absent directory remains idempotent without error
+                if target.exists() and _is_scratch_tier3_prune_safe(tmp_root, target):
+                    shutil.rmtree(target)
+                self.assertFalse(target.exists())
+            self.assertTrue((tmp_root / ".scratch" / "repo-audit-remediation").is_dir())
+
+
 if __name__ == "__main__":
     filtered_args = []
     for arg in sys.argv:

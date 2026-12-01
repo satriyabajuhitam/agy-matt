@@ -1,16 +1,18 @@
 # Spec: Lean Rules Architecture & Truncation-Resilient Progressive Skills
 
 Domain: lean-rules-architecture
-Status: ready-for-agent
+Status: Deprecated
+
+> **Deprecated (`AUD-033`)**: The nested `rules/` `@[...]` include architecture specified here was superseded by [ADR 0059](../../adr/0059-native-first-alignment-anti-bloat-and-structural-validation.md) in favor of Antigravity's native 1-level `rules/` loader (`rules/AGENTS.md` + `trigger: glob` language rules). Retained solely as historical reference.
 
 ## Context & Motivation
 Under Antigravity's customization specification, workspace rules (`GEMINI.md` / `AGENTS.md`) are always-on instructions injected directly into every turn within the `<user_rules>` system block. The Antigravity runtime enforces a strict **Per-File Size Limit of 24 KB (24,000 bytes)** after expanding native include directives (`@[label](path)`), silently truncating rule text on line boundaries whenever content exceeds this cap.
 
-In `agy-matt`, the master rules composer [`rules/AGENTS.md`](file:///srv/agy-workspaces/booster/agy-matt/rules/AGENTS.md) expanded to **54,620 bytes**, causing Antigravity to silently drop **29,833 bytes** (>54% of total rules). Crucial operational guardrails—notably `subagent-orchestration.md` (defining the Anti-Monolithic Invariant and Single-Ticket Micro-Swarm triggers) and `prompt-engineering-discipline.md`—were 100% truncated from `<user_rules>` across all sessions. When downstream repositories (such as `agy-memory`) experienced automatic session compaction, the ephemeral skill instructions were wiped from active context, and with rules truncated, the agent operated without system-level guardrails, falling into inline code editing bias in the primary session.
+In `agy-matt`, the master rules composer [`rules/AGENTS.md`](../../../rules/AGENTS.md) expanded to **54,620 bytes**, causing Antigravity to silently drop **29,833 bytes** (>54% of total rules). Crucial operational guardrails—notably `subagent-orchestration.md` (defining the Anti-Monolithic Invariant and Single-Ticket Micro-Swarm triggers) and `prompt-engineering-discipline.md`—were 100% truncated from `<user_rules>` across all sessions. When downstream repositories (such as `agy-memory`) experienced automatic session compaction, the ephemeral skill instructions were wiped from active context, and with rules truncated, the agent operated without system-level guardrails, falling into inline code editing bias in the primary session.
 
 Furthermore, skills designed for deep work (such as `writing-for-agents`) frequently remained dormant because passive frontmatter descriptions failed to match real-time prompt authoring and subagent brief construction.
 
-This specification formalizes the **Lean Rules Architecture & Truncation-Resilient Progressive Skills Engine** ([ADR 0016](file:///srv/agy-workspaces/booster/agy-matt/docs/adr/0016-lean-rules-architecture-and-progressive-skills-refactoring.md)), establishing a lean tricameral rule composition under 20 KB, the Dual-Anchor Activation Pattern to awaken dormant skills on-demand, an automated mechanical size guard in the validator suite, and clean manifest synchronization.
+This specification formalizes the **Lean Rules Architecture & Truncation-Resilient Progressive Skills Engine** ([ADR 0016](../../../docs/adr/0016-lean-rules-architecture-and-progressive-skills-refactoring.md)), establishing a lean tricameral rule composition under 20 KB, the Dual-Anchor Activation Pattern to awaken dormant skills on-demand, an automated mechanical size guard in the validator suite, and clean manifest synchronization.
 
 ---
 

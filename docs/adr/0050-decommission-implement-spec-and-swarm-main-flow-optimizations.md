@@ -1,4 +1,6 @@
-# ADR 0050: Decommissioning `/implement-spec` & Native `/swarm` Main Flow Optimizations
+# ADR 0050 (0050-A): Decommissioning `/implement-spec` & Native `/swarm` Main Flow Optimizations
+
+> **Numbering Disambiguation (`0050-A`)**: Two historical ADRs share prefix `0050-`. Per `DEC-04`, both filenames are preserved to keep existing cross-links valid. This record is **`0050-A`** (decommissioning `/implement-spec`); the sibling record is **`0050-B`** ([`0050-filesystem-background-watcher-and-reactive-auto-chaining.md`](./0050-filesystem-background-watcher-and-reactive-auto-chaining.md)).
 
 ## Status
 Accepted — Supersedes [ADR 0036](./0036-guarded-autonomous-pipeline.md) and extends [ADR 0031](./0031-three-tier-swarm-and-ephemeral-context-hygiene.md) and [ADR 0049](./0049-command-center-tab-spawner-and-one-way-ticket-orchestration.md).

@@ -1,5 +1,8 @@
 # ADR 0016: Lean Rules Architecture & Truncation-Resilient Progressive Skills
 
+## Status
+Superseded/Calibrated by [ADR 0059](./0059-native-first-alignment-anti-bloat-and-structural-validation.md) (nested `rules/` `@[...]` include layout retired in favor of 1-level native `rules/`; progressive skills disclosure preserved)
+
 ## Context
 In Antigravity, workspace rules (`GEMINI.md` / `AGENTS.md`) serve as always-on system instructions injected into every agent turn within the `<user_rules>` system block. Sesuai spesifikasi resmi Antigravity ([`rules.md`](file:///home/agyuser/.gemini/antigravity/builtin/skills/agy-customizations/docs/rules.md)), the runtime enforces a strict **Per-File Size Limit of 24 KB (24,000 bytes)** after expanding native include directives (`@[label](path)`), silently truncating rule text on line boundaries whenever content exceeds the cap.
 

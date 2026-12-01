@@ -1,7 +1,7 @@
 # ADR 0027: Commit-Based Idempotency & Resilient Cross-Conversation Signaling
 
 ## Status
-Accepted
+Superseded by [ADR 0030](./0030-return-to-manual-operator-controlled-main-flow.md) (originally Accepted)
 
 ## Context
 In [ADR 0021](0021-autonomous-cross-conversation-signal-and-session-anchor.md), [ADR 0024](0024-unified-swarm-signal-protocol-and-lifecycle-synchronization.md), and [ADR 0026](0026-autonomous-cross-conversation-main-flow-engine.md), we established the cross-conversation signaling architecture enabling isolated worker sessions (`/implement <NN>`) to autonomously notify the Command Center (`/to-tickets`) upon ticket completion via ConnectRPC (`scripts/resolve-ticket.sh` executing `agentapi_client.py send`).

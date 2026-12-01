@@ -1,5 +1,8 @@
 # ADR 0009: Empirical Decision Gates, Anti-Slop Discipline & Adversarial Interrogation
 
+## Status
+Accepted
+
 ## Context
 Following a comparative architectural study of `cursor/plugins/pstack` (created by Lauren Tan / @poteto), five structural behavioral vulnerabilities common to LLM coding agents were evaluated within the `agy-matt` ecosystem:
 

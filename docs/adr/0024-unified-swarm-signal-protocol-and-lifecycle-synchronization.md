@@ -1,7 +1,7 @@
 # ADR 0024: Unified Swarm Signal Protocol & Lifecycle Synchronization
 
 ## Status
-Accepted (Supersedes [SUPP-01] in ADR 0020 & ADR 0021)
+Superseded by [ADR 0030](./0030-return-to-manual-operator-controlled-main-flow.md) (originally Accepted; superseded `[SUPP-01]` in ADR 0020 & ADR 0021)
 
 ## Context
 In ADR 0020 and ADR 0021, the Autonomous Report-Back Loop was established to allow single-ticket worker sessions (`/implement <NN>`) to notify the Command Center (`/to-tickets`) upon completion via ConnectRPC (`agentapi_client.py send`).

@@ -1,5 +1,8 @@
 # ADR 0004: Full-Stack Workflow Adaptations
 
+## Status
+Accepted
+
 ## Context
 The `agy-matt` plugin was initially designed and benchmarked against pure logic, CLI engines, and standalone TypeScript libraries. When applied to full-stack web applications (Next.js, Remix, Node/Fastify, Prisma/Drizzle, Tailwind CSS, PostgreSQL):
 1. **Relational Schema Churn**: Strict prohibition of horizontal cuts in `skills/to-tickets/` contradicted the architecture example in `skills/implement-spec/references/WORKTREE-SWARM.md`. Pure vertical slicing from inception caused repeated schema rework and migration collisions between parallel worktrees.

@@ -1,7 +1,7 @@
 # ADR 0021: Autonomous Cross-Conversation Signal & Command Center Session Anchor
 
 ## Status
-Accepted
+Superseded by [ADR 0030](./0030-return-to-manual-operator-controlled-main-flow.md) (originally Accepted)
 
 ## Context
 In ADR 0015 and ADR 0020, single-ticket execution was decoupled into isolated worker sessions (`/implement <NN>`), while task graph decomposition and DAG tracking remained centralized in the Command Center session (`/to-tickets`). Under this model, worker sessions mutate physical ticket files on disk (`Status: in-progress` $\to$ `Status: resolved`), preventing race conditions and keeping worker context windows unpolluted.

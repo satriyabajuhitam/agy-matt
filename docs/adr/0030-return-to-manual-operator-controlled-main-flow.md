@@ -54,7 +54,7 @@ flowchart TD
 
 ### 1. Decommissioning of Cross-Conversation IPC
 - The ConnectRPC client (`agentapi_client.py`) and background signaling logic are completely decoupled from the Main Flow toolchain.
-- The execution engines [`scripts/internal/resolve_ticket.py`](../../scripts/internal/resolve_ticket.py) and [`scripts/internal/report_phase.py`](../../scripts/internal/report_phase.py) are stripped of all ConnectRPC dispatch, socket polling, suppression loops, and conversation-id lookups.
+- The execution engines `scripts/internal/resolve_ticket.py` and `scripts/internal/report_phase.py` *(later unified into [`scripts/agy_matt/`](../../scripts/agy_matt/) under [ADR 0054](./0054-json-first-unidirectional-state-and-modular-runtime.md))* are stripped of all ConnectRPC dispatch, socket polling, suppression loops, and conversation-id lookups.
 - Both scripts become pure, deterministic, zero-dependency CLI utilities operating strictly against the local filesystem and terminal standard streams.
 
 ### 2. Filesystem-as-Truth State Synchronization

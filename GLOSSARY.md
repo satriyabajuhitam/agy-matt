@@ -44,8 +44,8 @@ _Avoid_: Hook filtering, cancel bypass
 The deterministic 4-tier precedence order used by the Adaptive Quality Gate to select test/typecheck runners: explicit local script $\rightarrow$ declarative config $\rightarrow$ toolchain heuristics $\rightarrow$ graceful fallback.
 _Avoid_: Runner order, fallback order
 
-**Report Preview Server**:
-A zero-dependency, Python-driven local HTTP daemon and CLI runner (`scripts/serve-report.sh`) that serves generated HTML architecture reports and UI prototypes on a dynamic localhost/WSL2 port with clickable browser URLs and cross-platform launcher integration.
+**Report Preview Server** *(Retired under ADR 0059)*:
+A legacy Python-driven local HTTP daemon and CLI runner (`scripts/serve-report.sh`, retired in Track 66 per ADR 0059 and superseded by native `generative_ui` / HTML Artifacts) that previously served generated HTML architecture reports and UI prototypes on a localhost/WSL2 port.
 _Avoid_: Web server, dev server
 
 **Visual Report Preset**:
@@ -144,8 +144,8 @@ _Avoid_: Prompt tests, eval benchmarks
 A concurrent 1-turn release orchestration pattern (`/ship`) within `skills/pr/SKILL.md` that simultaneously dispatches `code-reviewer` and `security-auditor` in parallel, synthesizing findings into a unified `GO | NO-GO` verdict and enforcing a mandatory Rollback Plan (trigger conditions, rollback procedure, estimated RTO) for all releases.
 _Avoid_: Release gate, ship checklist
 
-**WebFetch Research Cache Hook**:
-A deterministic Antigravity `PreToolUse` lifecycle hook (`hooks/research-cache.sh`) that hashes target URLs via SHA-256 and validates cached HTTP responses using `curl -I --header "If-None-Match: <etag>"`, immediately returning exit code 2 on HTTP 304 Not Modified responses to stream cached content directly to the model and bypass redundant external fetches.
+**WebFetch Research Cache Hook** *(Retired under ADR 0059)*:
+A legacy `PreToolUse` lifecycle hook (`hooks/research-cache.sh`, retired in Track 66 per ADR 0059) that hashed target URLs via SHA-256 and attempted HTTP 304 conditional revalidation before Antigravity's native `PreToolUse` fail-open specification rendered custom cache hooks redundant.
 _Avoid_: Web cache, URL proxy
 
 **Empirical Question Gate**:
@@ -205,7 +205,7 @@ The canonical deployment standard where an Antigravity plugin is installed as an
 _Avoid_: Machine-local symlink distribution, dirty gitignore injection, git submodule coupling
 
 **Runtime Plugin Bundle**:
-The self-contained deployable unit of `agy-matt` (`plugin.json`, `hooks.json`, `icon.png`, `README.md`, `skills/`, `agents/`, `rules/`, `scripts/`, `hooks/`, `templates/`, `schemas/`) packaged for downstream consumer projects, strictly excluding developer metadata, authoring tests, routing evals, internal ADR documentation, and development state files.
+The self-contained deployable unit of `agy-matt` (`plugin.json`, `hooks.json`, `icon.png`, `README.md`, `skills/`, `agents/`, `rules/`, `scripts/`, `templates/` — 9 canonical assets after retiring `hooks/` and `schemas/` under ADR 0059) packaged for downstream consumer projects, strictly excluding developer metadata, authoring tests, routing evals, internal ADR documentation, and development state files.
 _Avoid_: Full repository clone, monorepo copy-paste, internal test suite leaking
 
 **Living System Specification**:
@@ -225,11 +225,11 @@ The failure mode in upstream Spec-Driven Development tools where an AI coding as
 _Avoid_: Silent spec deletion, LLM truncation bug
 
 **Idempotent Spec Reconciliation**:
-The mechanical process (`verify_spec.py --reconcile`) of applying a delta specification's intent onto a target living specification such that repeated executions produce identical AST states, enabling seamless re-application following Git branch rebases without line-offset merge conflicts.
+The mechanical process (`.agents/plugins/agy-matt/scripts/agy-matt spec --reconcile`) of applying a delta specification's intent onto a target living specification such that repeated executions produce identical AST states, enabling seamless re-application following Git branch rebases without line-offset merge conflicts.
 _Avoid_: Git merge patching, manual spec sync
 
-**Declarative Artifact DAG Schema**:
-A machine-readable JSON specification (`schemas/workflow-schema.json`) defining the directed acyclic graph of project artifacts and their prerequisite phases, enabling mechanical enforcement of phase boundaries and preventing premature implementation jumps.
+**Declarative Artifact DAG Schema** *(Retired under ADR 0059)*:
+A legacy machine-readable JSON schema (`schemas/workflow-schema.json`, retired per ADR 0059 after `state.json` and `agy-matt` phase gates assumed phase-boundary enforcement) previously defining project artifacts and prerequisite phases.
 _Avoid_: Prose guidelines, informal workflow steps
 
 **Two-Stage Micro-Swarm**:
@@ -269,7 +269,7 @@ An Antigravity markdown artifact strictly dedicated to rendering interactive Mer
 _Avoid_: Prompt catalog, prompt task graph
 
 **Dual-Anchor Activation Pattern**:
-The architectural pattern ensuring dormant skills are autonomously invoked by agents through two mutually reinforcing anchors: an action-oriented semantic trigger in YAML frontmatter (`description`) and a mandatory single-line referral invariant (*Binding Rule Pointer*) in always-on rules (`rules/operational-invariants.md`).
+The architectural pattern ensuring dormant skills are autonomously invoked by agents through two mutually reinforcing anchors: an action-oriented semantic trigger in YAML frontmatter (`description`) and a mandatory single-line referral invariant (*Binding Rule Pointer*) in always-on rules (`rules/AGENTS.md`, consolidating legacy `rules/operational-invariants.md`).
 _Avoid_: Skill auto-triggering, heuristic discovery
 
 **Binding Rule Pointer**:
@@ -332,8 +332,8 @@ _Avoid_: Autonomous frontier draining, coordinator overreach, automatic ticket p
 The Command Center dynamic filtering mechanism that inspects on-disk ticket states and automatically suppresses `in-progress` tickets from the active frontier recommendation stream (`[DASH-02]`), preventing concurrent worker sessions from claiming the same ticket.
 _Avoid_: Duplicate ticket assignment, blind frontier handoff
 
-**Command Center Session Anchor**:
-The persistent metadata record (`.scratch/<feature-slug>/session.json`) capturing the primary Command Center conversation ID, active feature slug, and initialization timestamp, enabling isolated worker sessions to resolve cross-conversation notification targets without coupling ticket definitions to ephemeral session IDs.
+**Command Center Session Anchor** *(Legacy; unified into Feature State Store)*:
+The legacy metadata record (`.scratch/<feature-slug>/session.json`, unified into `.scratch/<feature-slug>/state.json` under ADR 0054) originally capturing the primary Command Center conversation ID, active feature slug, and initialization timestamp.
 _Avoid_: Hardcoded conversation ID, ephemeral session pointer, manual session pairing
 
 **Cross-Conversation Autonomous Signal**:
@@ -369,7 +369,7 @@ The defensive runtime mechanism inside ticket resolution helpers that inspects t
 _Avoid_: Self-signaling loop, single-tab race condition, duplicate turn collision
 
 **Macro Phase Synchronization**:
-The architectural separation of concerns where individual ticket markdown files (`.scratch/<feature-slug>/issues/*.md`) strictly track micro-level implementation resolution (`Status: resolved`), while macro-level feature readiness across SDLC phases (`implementation` $\to$ `code-review` $\to$ `security-audit` $\to$ `pr`) is synchronized exclusively within the session anchor (`.scratch/<feature-slug>/session.json`).
+The architectural separation of concerns where individual ticket markdown files (`.scratch/<feature-slug>/issues/*.md`) strictly track micro-level implementation resolution (`Status: resolved`), while macro-level feature readiness across SDLC phases (`implementation` $\to$ `code-review` $\to$ `security-audit` $\to$ `pr`) is synchronized exclusively within `.scratch/<feature-slug>/state.json`.
 _Avoid_: Mass ticket status mutation, phase leakage into ticket metadata
 
 **Dynamic Client Discovery**:
@@ -381,7 +381,7 @@ The reliability design principle treating cross-conversation IPC signals strictl
 _Avoid_: Hard failure on IPC timeout, commit rollback on signal error
 
 **Dual-Mode Reviewer Invariant**:
-The dispatch discipline preserving `agents/code-reviewer.md` as a strictly read-only auditor (`[view_file, run_command, send_message]`) for `/code-review`, while mandating `TypeName: "self"` with `Role: "Active Improvement Worker"` for Stage 2 in `/implement` to inherit file-mutation tools without compromising reviewer immutability.
+The dispatch discipline preserving `agents/code-reviewer.md` as a strictly read-only auditor (`[read_file, run_command, send_message]`) for `/code-review`, while mandating `TypeName: "self"` with `Role: "Active Improvement Worker"` for Stage 2 in `/implement` to inherit file-mutation tools without compromising reviewer immutability.
 _Avoid_: Write tool inflation on passive reviewer, lack of mutation tools on active worker, 9th subagent sprawl
 
 **Fail-Safe Escalation Degradation**:
@@ -441,7 +441,7 @@ The defensive lifecycle guard in `scripts/internal/adaptive_gate.py` that checks
 _Avoid_: Intermediate subagent commit interception, duplicate TICKET_RESOLVED_SIGNAL dispatch, hijacking active worker sessions
 
 **Phase Reporting CLI Helper**:
-The zero-dependency CLI executable (`scripts/report-phase.sh`) standardizing post-implementation review and audit signal transmission (`CODE_REVIEW_RESULT`, `SECURITY_AUDIT_RESULT`) to the Command Center via ConnectRPC, updating `activePhase` in `session.json`, and enforcing an unambiguous STOP TURN directive.
+The unified CLI subcommand (`.agents/plugins/agy-matt/scripts/agy-matt report`, superseding legacy `scripts/report-phase.sh` and ConnectRPC IPC) standardizing post-implementation review and audit persistence (`CODE_REVIEW_RESULT`, `SECURITY_AUDIT_RESULT`) in `state.json` and `task-graph.md`, enforcing an unambiguous STOP TURN directive.
 _Avoid_: Unstructured prose review reporting, manual agentapi_client invocation, off-piste PR authoring in audit sessions
 
 **Strict PR Airgap Invariant**:
@@ -477,15 +477,15 @@ The coordinator execution constraint requiring the primary Pipeline Coordinator 
 _Avoid_: Verbose test streaming, uncompressed terminal dumping, raw log pollution
 
 **Stage-Gated Single-Dispatch Invariant**:
-The execution boundary rule strictly prohibiting background subagents (Stage 1 Builder and Stage 2 Active Improvement Worker) from mutating ticket statuses on disk in `.scratch/`, setting `Status: resolved`, or attempting cross-conversation ConnectRPC IPC. Ticket resolution via `scripts/resolve-ticket.sh` is solely authorized for the primary Pipeline Coordinator in Step 5 after the Double-Verification Gate exits with code 0, operating purely on disk with commit-based idempotency.
+The execution boundary rule strictly prohibiting background subagents (Stage 1 Builder and Stage 2 Active Improvement Worker) from mutating ticket statuses on disk in `.scratch/`, setting `Status: resolved`, or attempting cross-conversation ConnectRPC IPC. Ticket resolution via `.agents/plugins/agy-matt/scripts/agy-matt resolve` (superseding legacy `scripts/resolve-ticket.sh`) is solely authorized for the primary Pipeline Coordinator in Step 5 after the Double-Verification Gate exits with code 0, operating purely on disk with commit-based idempotency.
 _Avoid_: Premature ticket resolution, subagent ticket status mutation, intermediate resolve-ticket execution
 
 **Zero-IPC Filesystem-as-Truth Lifecycle**:
 The operational architecture strictly eliminating autonomous ConnectRPC cross-conversation signaling (`agentapi_client.py send`, legacy `[SIG-01]`, `[SIG-02]`, `[WAKE-01]`, `commandCenterConversationId`) across all skills, rules, and runbooks, relying exclusively on local filesystem state, resilient CLI helpers, and operator-controlled hand-offs under Recommend-and-Stop discipline.
 _Avoid_: Autonomous cross-conversation IPC, background notification sockets, wake-up daemon signaling
 
-**Resilient Phase Reporting Cascade**:
-The deterministic fallback CLI execution pattern (`[ -f "./scripts/report-phase.sh" ] && ... || .agents/plugins/agy-matt/scripts/report-phase.sh`) ensuring evaluation phase reports execute seamlessly across standalone repository clones, consumer plugin workspaces, and symlinked developer environments without Exit 127 errors.
+**Resilient Phase Reporting Cascade** *(Superseded by Unified Plugin CLI under ADR 0056/0059)*:
+The legacy shell fallback pattern (`[ -f "./scripts/report-phase.sh" ] && ... || .agents/plugins/agy-matt/scripts/report-phase.sh`), superseded by direct invocation of `.agents/plugins/agy-matt/scripts/agy-matt report` (`scripts/agy_matt/phase.py`).
 _Avoid_: Hardcoded script paths, consumer workspace Exit 127, unhandled plugin relative path resolution
 
 **Ephemeral Remediation Worker**:
@@ -633,7 +633,7 @@ The operational invocation model supporting both repository-wide structural disc
 _Avoid_: Rigid repo-only scanning, manual-only module selection, forced all-or-nothing exploration
 
 **Deterministic Task Graph Scaffolding**:
-Programmatic, zero-improvisation generation of `.scratch/<feature-slug>/task-graph.md` executed strictly via CLI runner (`resolve_ticket.py --render-dashboard`), eliminating LLM authoring drift, hallucinatory prompt sections, and structural schema corruption.
+Programmatic, zero-improvisation generation of `.scratch/<feature-slug>/task-graph.md` executed strictly via CLI runner (`.agents/plugins/agy-matt/scripts/agy-matt render`, backed by `scripts/agy_matt/renderer.py`, superseding legacy `resolve_ticket.py --render-dashboard`), eliminating LLM authoring drift, hallucinatory prompt sections, and structural schema corruption.
 _Avoid_: Manual task graph creation, LLM dashboard synthesis, free-text markdown drafting
 
 **Clustered Subgraph Cockpit**:
@@ -672,8 +672,8 @@ _Avoid_: Blind commit inheritance, unconditional frontmatter reset, stale graph 
 The language-agnostic subagent quality rule binding zero-error static analysis and test execution dynamically to the active repository's verification contract rather than a hardcoded single-language compiler, while strictly prohibiting type-suppression escape hatches across all ecosystems.
 _Avoid_: Hardcoded `tsc`-only prompt, language-locked builder invariant, blind type suppression
 
-**Subagent Orchestration Modules**:
-The modular decomposition of Trigger A–H subagent delegation rules into isolated, single-responsibility files under `rules/orchestration/`, composed via Antigravity include directives under `rules/subagent-orchestration.md` to prevent context window bloat while satisfying static integrity validators.
+**Subagent Orchestration Modules** *(Superseded by Native 1-Level Rules under ADR 0059)*:
+The retired decomposition of Trigger A–H rules under `rules/orchestration/` and `rules/subagent-orchestration.md` (superseded under ADR 0059 because Antigravity's native 1-level `rules/` loader ignores nested subdirectories and non-`trigger:` sibling files, shifting workflow orchestration to `skills/` and `rules/AGENTS.md`).
 _Avoid_: Monolithic orchestration rule, flat prompt dump, uncomposed trigger file
 
 **Progressive Disclosure Ceiling**:
@@ -699,7 +699,7 @@ The operational termination protocol distinguishing session responsibilities:
 _Avoid_: Monolithic Recommend-and-Stop, worker downstream drift, blanket next-step emissions
 
 **Polyglot Quality Standards**:
-The architectural extension translating Total TypeScript rigor into equivalent strict typechecking, boundary parsing, and error-handling idioms across Python (`mypy --strict`, Pydantic v2 schemas), Go (minimal boundary interfaces, explicit error wrapping with `%w`), and Rust (ownership discipline, strict `Result<T, E>` / `Option<T>` with `?` operator over blind unwrap), codified under `rules/polyglot-standards.md`.
+The architectural extension translating Total TypeScript rigor into equivalent strict typechecking, boundary parsing, and error-handling idioms across Python (`mypy --strict`, Pydantic v2 schemas), Go (minimal boundary interfaces, explicit error wrapping with `%w`), and Rust (ownership discipline, strict `Result<T, E>` / `Option<T>` with `?` operator over blind unwrap), codified under native 1-level `trigger: glob` rules (`rules/typescript-standards.md`, `rules/python-standards.md`, `rules/go-standards.md`, `rules/rust-standards.md`) and `rules/AGENTS.md` (superseding monolithic `rules/polyglot-standards.md`).
 _Avoid_: TypeScript-only quality standards, loose typing in backends, ecosystem fragmentation
 
 **Zero-Dependency AST Transformer (Stdlib AST Codemod)**:
@@ -739,7 +739,7 @@ The operational bypass flag (`/research <query> --direct`) permitting the Pipeli
 _Avoid_: Fast search, single research, unchecked bypass
 
 **Pluggable Discovery Provider**:
-The retrieval architecture in `/research` enabling opt-in neural search backends (such as Exa.ai or Context7) when specific environment variables (`EXA_API_KEY`, `CONTEXT7_TOKEN`) are detected, while gracefully defaulting to native Antigravity primitives (`search_web`, `read_url_content`) with zero external configuration or subscription requirements.
+The retrieval architecture in `/research` enabling opt-in neural search backends (such as Exa.ai or Context7) when specific environment variables (`EXA_API_KEY`, `CONTEXT7_TOKEN`) are detected, while gracefully defaulting to native Antigravity primitives (`search_web`, `read_file`) with zero external configuration or subscription requirements.
 _Avoid_: Hardcoded search engine, proprietary search lock-in, mandatory API key
 
 **Ultra-Lean Handoff**:
@@ -755,7 +755,7 @@ An explicit, intermediate lifecycle status (`⏳ ready-for-review`, `⏳ ready-f
 _Avoid_: False in-progress, premature execution state, passive pending
 
 **Phase Start Claim Protocol**:
-The operational command (`./scripts/report-phase.sh <phase> --start`) executed at Step 1 of an evaluation runbook (`/code-review`, `/security-audit`, `/pr`) that atomically transitions the phase status from `⏳ ready-for-<phase>` to `🟡 in-progress` in `.scratch/<feature-slug>/task-graph.md`.
+The operational command (`.agents/plugins/agy-matt/scripts/agy-matt report <phase> --start`, superseding legacy `./scripts/report-phase.sh`) executed at Step 1 of an evaluation runbook (`/code-review`, `/security-audit`, `/pr`) that atomically transitions the phase status from `⏳ ready-for-<phase>` to `🟡 in-progress` in `.scratch/<feature-slug>/task-graph.md`.
 _Avoid_: Auto-in-progress, silent start, unrecorded evaluation start
 
 **Implement-Spawn Engine**:
@@ -767,7 +767,7 @@ The decoupled, fire-and-forget orchestration model where the Command Center laun
 _Avoid_: Cross-conversation IPC, two-way signaling loop, auto-waking worker
 
 **Autonomous Pre-Flight Reconcile**:
-The automated filesystem inspection step executed prior to ticket spawning (via `./scripts/resolve-ticket.sh --reconcile`) that audits Git commit history on HEAD and ticket frontmatter under `.scratch/<feature-slug>/issues/`, self-healing any unsynchronized ticket states and refreshing the active frontier before launching new tabs.
+The automated filesystem inspection step executed prior to ticket spawning (via `.agents/plugins/agy-matt/scripts/agy-matt reconcile`, superseding legacy `./scripts/resolve-ticket.sh --reconcile`) that audits Git commit history on HEAD and ticket frontmatter under `.scratch/<feature-slug>/issues/`, self-healing any unsynchronized ticket states and refreshing the active frontier before launching new tabs.
 _Avoid_: Stale frontier spawning, manual state syncing, unverified ticket launches
 
 **Ticket Ingestion & Blocker Validation Gate**:
@@ -791,7 +791,7 @@ A zero-token background observation daemon combining low-latency (2-second) loca
 _Avoid_: Cron poller, hard-timeout watcher, chat-polling watcher
 
 **Unified Auto-Backgrounding**:
-The execution contract in `implement-spawn.sh --auto` that automatically forks and detaches the filesystem background watcher process directly upon spawning worker tabs, guaranteeing persistent monitoring without requiring secondary orchestrator tool dispatches.
+The execution contract in `.agents/plugins/agy-matt/scripts/agy-matt spawn --watch` (superseding legacy `implement-spawn.sh --auto`) that automatically monitors the filesystem background watcher process directly upon spawning worker tabs, guaranteeing persistent monitoring without requiring secondary orchestrator tool dispatches.
 _Avoid_: Manual watcher dispatch, multi-step tab spawning, orchestrator memory dependency
 
 **Workspace Boundary Guard**:
@@ -859,7 +859,7 @@ The dogfooding deployment model inside the `agy-matt` authoring repository where
 _Avoid_: Live self-symlink (`../..`), in-place source-as-runtime coupling, committed self-copy
 
 **Atomic Plugin Self-Update**:
-The built-in per-project update mechanism (`.agents/plugins/agy-matt/scripts/agy-matt update`) that downloads and validates the canonical 11-asset runtime bundle from GitHub in a temporary staging directory before atomically replacing `.agents/plugins/agy-matt/` with rollback on failure, enabling independent project updates without external wrapper scripts or Git submodules.
+The built-in per-project update mechanism (`.agents/plugins/agy-matt/scripts/agy-matt update`) that downloads and validates the canonical 9-asset runtime bundle from GitHub in a temporary staging directory before atomically replacing `.agents/plugins/agy-matt/` with rollback on failure, enabling independent project updates without external wrapper scripts or Git submodules.
 _Avoid_: Manual copy-paste updates, committed project updater wrappers, in-place partial overwrites
 
 **Authoring-Only Root Manifesto**:

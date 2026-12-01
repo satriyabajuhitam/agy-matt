@@ -1,5 +1,8 @@
 # ADR 0008: Zero-Dependency Lexical Routing Evaluator & Collision Gate
 
+## Status
+Accepted
+
 ## Context
 Following a comparative investigation of `addyosmani/agent-skills` (cataloging SDLC release gates, eval suites, and lexical collision gates), two structural reliability gaps were identified in the `agy-matt` ecosystem:
 1. **Absence of Zero-Token Routing Verification**:

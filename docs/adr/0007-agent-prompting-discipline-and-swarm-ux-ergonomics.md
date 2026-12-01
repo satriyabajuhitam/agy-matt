@@ -1,5 +1,8 @@
 # ADR 0007: Agent Prompting Discipline & Swarm UX Ergonomics
 
+## Status
+Accepted
+
 ## Context
 When developers use `agy-matt` to build complex software, two major ergonomic friction points and one capability gap emerge across multi-session workflows and subagent swarms:
 1. **Multi-Session Ticket Handoff Friction**:
