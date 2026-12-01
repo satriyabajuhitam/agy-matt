@@ -51,7 +51,7 @@ If you catch yourself reading source code to form theories before a red-capable 
 
 ### Step 5: Double-Verification Gate & Bounded Summary ([GATE-01], [GATE-02])
 1. Primary coordinator executes `.scratch/diagnostics/<bug-id>/repro.sh` in primary terminal, asserting exit code 0.
-2. Verifies `tsc --noEmit` and tests pass cleanly, and asserts `git grep '[DEBUG-'` returns zero results.
+2. Verifies the repository's polyglot static analysis and test suite pass cleanly (`./scripts/verify-build.sh`, `./scripts/verify-plugin-integrity.sh`, or ecosystem checks: `tsc --noEmit`, `python3 -m mypy`, `go vet ./...`, `cargo check`), and asserts `git grep '[DEBUG-'` returns zero results.
 3. Bounded chat summary: strictly bounded to <= 15 lines displaying bug ID, confirmed root cause, verified seam, and artifact pointers. Concludes with **Recommend-and-Stop**.
 
 ---
@@ -98,6 +98,6 @@ Halt diagnosis and re-examine state if any of these red flags are observed:
 - Leaving `[DEBUG-xxxx]` probe strings in repository source files (`git grep '[DEBUG-'` must return zero results).
 - Claiming a bug is resolved without verifying that the original Phase 1 feedback loop command passes cleanly (green).
 - Attempting a third bug patch after two consecutive test failures on the same command without `<shared_premise>` and `<falsification_test>`.
-- Declaring bug resolved without independently executing `repro.sh`, targeted test suite, and `tsc --noEmit` on repository HEAD in primary terminal ([GATE-01]).
+- Declaring bug resolved without independently executing `repro.sh`, targeted test suite, and the ecosystem static/compiler gate (`tsc --noEmit`, `python3 -m mypy`, `go vet`, `cargo check`, or `./scripts/verify-plugin-integrity.sh`) on repository HEAD in primary terminal ([GATE-01]).
 - Dumping raw stack traces, compiler output, or terminal progress logs exceeding 15 lines into primary chat session ([GATE-02]).
 - Leaving untracked probe files or scratch logs outside `.scratch/diagnostics/` when verifying working tree status ([EDGE-GATE-02]).

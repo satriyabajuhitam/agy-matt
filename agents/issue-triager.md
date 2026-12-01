@@ -4,8 +4,8 @@ description: >-
   Inbound issue and external PR triage auditor evaluating claims empirically,
   querying .out-of-scope/ prior art, and producing actionable agent briefs.
 tools:
-  - view_file
-  - write_to_file
+  - read_file
+  - write_file
   - run_command
   - send_message
 subagent: true

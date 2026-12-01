@@ -1,6 +1,8 @@
 # HTML Report Format & Visual Patterns
 
-The architectural review report is rendered as a single, self-contained HTML file in the OS temp directory or as an interactive Antigravity HTML Artifact.
+[← Back to improve-codebase-architecture SKILL.md](../SKILL.md)
+
+The architectural review report is rendered **primarily as an interactive Antigravity `generative_ui` / HTML Artifact** for direct in-editor inspection without starting a background HTTP preview server. When an offline static file is needed, save a single self-contained HTML file using [`templates/report-template.html`](../../../templates/report-template.html) and [`templates/report-tokens.css`](../../../templates/report-tokens.css) purely as static HTML reference.
 
 Tailwind CSS and Mermaid are loaded via CDN. Hand-crafted CSS/SVG divs are mixed with Mermaid to prevent visual monotony.
 

@@ -123,7 +123,7 @@ Fewer entry points require fewer test suites. Simpler parameters require less sy
 When designing a new module boundary or deepening an existing one, execute the **Design It Twice** pattern. Based on John Ousterhout's principle (*your first design idea is rarely your best*), the architecture is stress-tested through a mandatory **two-pass cross-examination procedure** powered by competing `design-explorer` subagents:
 
 ### Pass 1: Concurrent Generation of Independent Variants
-Dispatch 2 to 3 parallel `design-explorer` subagents (`Workspace: "inherit"`, `Model: "pro"`) with contrasting archetypal briefs:
+Dispatch 2 to 3 parallel `design-explorer` subagents (`Workspace: "inherit"`; inherit model tier per `model: inherit`) with contrasting archetypal briefs:
 - **Variant A (Minimalist)**: 1-3 entry points maximum, maximum leverage per entry point, hiding all internal state machines and complexity behind the seam.
 - **Variant B (Extensible / Fluent)**: Composable pipelines, custom middleware hooks, or fluent builders allowing consumers to adapt to uncommon edge cases without modifying internals.
 - **Variant C (Common-Path Zero-Config)**: Optimized for the 90% common case with a single-function call and sensible defaults.

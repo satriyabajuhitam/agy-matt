@@ -58,22 +58,19 @@ For UI Prototype spikes, utilize the standalone zero-dependency preset [`templat
 - Assign `data-variant="A"`, `data-variant="B"`, or `data-variant="C"` attributes to your structural variant containers. The switcher automatically handles visibility toggling, URL query parameter synchronization (`?variant=A|B|C`), and hotkey shortcuts (`1`, `2`, `3`, `ArrowLeft`, `ArrowRight`).
 - Organize prototype outputs under `.scratch/prototypes/<timestamp>-<slug>.html` (or `.scratch/prototypes/<name>.html`).
 
-### Preview Server & Interactive Clickable URLs
-Serve prototype spikes instantly using the zero-dependency report preview server:
-```bash
-./scripts/serve-report.sh .scratch/prototypes/<timestamp>-<slug>.html
-```
-The server outputs clickable local and LAN URLs (e.g. `http://localhost:4173/<name>.html` or `http://localhost:4173/<timestamp>-<slug>.html`), automatically handles cross-platform browser opening (`wslview`, `explorer.exe`, `xdg-open`), and shuts down after 10 minutes of inactivity.
+### Generative UI & Interactive Artifacts (Primary Rendering Path)
+In Google Antigravity, render Logic Prototypes and standalone HTML spikes **primarily via native `generative_ui` / interactive HTML Artifacts** so reviewers can test and click through state transitions directly in the IDE without starting background HTTP preview servers.
 
-### Generative UI & Interactive Artifacts
-In Google Antigravity, Logic Prototypes can also be rendered directly as an interactive HTML Artifact in the IDE. Bang Ben can test and click through state transitions directly without starting background servers.
+### Standalone HTML & Project Dev Server Fallback
+- **Logic Prototypes**: Save standalone single-file HTML demos under `.scratch/prototypes/<timestamp>-<slug>.html` when shareable offline HTML files are requested.
+- **UI Prototypes**: Embed [`templates/prototype-switcher.html`](../../templates/prototype-switcher.html) styled with [`templates/report-tokens.css`](../../templates/report-tokens.css) (`data-variant="A|B|C"`, `?variant=A|B|C`, hotkeys `1`/`2`/`3`/`ArrowLeft`/`ArrowRight`), or mount variants inside the project's native dev server (`npm start` / `pnpm dev`).
 
 ### Rapid In-Memory Fixtures via `/scenario --memory`
 When prototypes require realistic state models or domain entity graphs (e.g., users with subscriptions, products with variants, order pipelines), use [`/scenario --memory`](../scenario/SKILL.md) to generate lightweight, type-safe in-memory factory fixtures (`buildUser()`, `createScenario()`). This keeps prototype code completely detached from database setup or migration steps while preserving type accuracy and realistic mock data.
 
 ### Isolated Spike Workspaces (Trigger F: `Workspace: "branch"`)
 When exploring disruptive UI spikes or deep architectural rewrites:
-- Dispatch the dedicated `prototype-builder` subagent (`TypeName: "prototype-builder"` or `"self"`) with `Workspace: "branch"`.
+- Dispatch the dedicated `prototype-builder` subagent (`TypeName: "prototype-builder"`) with `Workspace: "branch"`.
 - The subagent executes the spike in a fully isolated cloned repository without touching your active working branch.
 - If approved, cherry-pick the validated files back into the primary workspace.
 

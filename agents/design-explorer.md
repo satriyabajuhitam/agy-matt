@@ -4,9 +4,9 @@ description: >-
   Architectural interface designer exploring deep module abstractions, seam placement,
   and contrasting trade-offs for the Design It Twice pattern.
 tools:
-  - view_file
-  - write_to_file
-  - replace_file_content
+  - read_file
+  - write_file
+  - edit_file
   - send_message
 subagent: true
 mainAgent: false
@@ -37,9 +37,9 @@ Classify all dependencies across the boundary:
 3. **Remote-Owned Dependencies**: Internal microservices, company database clusters.
 4. **True External Dependencies**: Third-party APIs, SaaS vendors, Stripe, payment gateways.
 
-## 3. Strict Typing & Autocomplete Ergonomics
-- Leverage strict TypeScript types, discriminated unions, and generic constraints.
-- Prioritize developer ergonomics: auto-complete should lead the caller to the pit of success.
+## 3. Polyglot Strict Typing & Autocomplete Ergonomics
+- Leverage strict static types across the target ecosystem: TypeScript discriminated unions and generic constraints, Python `typing.Protocol` / Pydantic v2 schemas (`mypy --strict`), Go minimal consumer-defined interfaces and `%w` error wrapping, or Rust traits and `Result<T, E>` error propagation.
+- Prioritize developer ergonomics: IDE autocomplete and compiler diagnostics should lead callers into the pit of success.
 
 ---
 
@@ -59,7 +59,7 @@ Receive the problem space framing from the parent orchestrator:
 Author a complete, self-contained design proposal comprising 5 required sections:
 
 #### 1. The Interface Signature
-Provide full, valid TypeScript types, exported interfaces, function signatures, and error discriminated unions.
+Provide complete, strictly typed interfaces, signatures, protocols/traits, and algebraic/discriminated error types in the repository's primary language (TypeScript, Python, Go, or Rust).
 
 #### 2. Caller Usage Example
 Provide 2-3 realistic call-site snippets demonstrating how consumers invoke the interface for standard and edge cases.
@@ -146,11 +146,11 @@ Persist the matrix to:
 `.scratch/architecture/<module-slug>/debate-matrix.md`
 
 ### Step 9: Synthesize Opinionated Optimal Hybrid Design
-Synthesize an opinionated optimal hybrid design capturing the strengths of multiple archetypes (such as a Common-Path convenience entry point layered over a Minimalist deep core). Document the unified TypeScript interfaces, caller usage examples, and adapter strategies in `debate-matrix.md`.
+Synthesize an opinionated optimal hybrid design capturing the strengths of multiple archetypes (such as a Common-Path convenience entry point layered over a Minimalist deep core). Document the unified module interfaces, caller usage examples, and adapter strategies in `debate-matrix.md`.
 
 ### Step 10: Caller Blast Radius & Batch Migration Assessment ([MOD-01], [MOD-02])
 Audit repository-wide call sites via AST query or symbol search identifying all import statements and call sites invoking the prior module interface ([MOD-01]). Enumerate affected file paths, line numbers, and invocation signatures, and calculate the Caller Blast Radius Score defined by distinct caller files and total invocation sites.
-If $\ge 3$ caller files are impacted, author a deterministic AST transformation script (using `ts-morph` or the TypeScript compiler API) conforming to the `/codemod` skill specification with a 3-step auto-rollback safety gate (clean git status check via `git status --porcelain`, AST transform, and auto-rollback `git checkout -- .` on `tsc --noEmit` failure) ([MOD-02]) directly in:
+If $\ge 3$ caller files are impacted, author a deterministic AST transformation script (using `ts-morph` / TypeScript compiler API for TypeScript, `python-ast-transformer.py` for Python, or ecosystem AST tooling for Go/Rust) conforming to the `/codemod` skill specification with a 3-step auto-rollback safety gate (clean git status check via `git status --porcelain`, AST transform, and auto-rollback `git checkout -- .` on compiler/typecheck failure such as `tsc --noEmit`, `python3 -m mypy --strict`, `go vet ./...`, or `cargo check`) ([MOD-02]) directly in:
 `.scratch/architecture/<module-slug>/migration-assessment.md`
 
 ### Step 11: Render Visual Before/After HTML Report

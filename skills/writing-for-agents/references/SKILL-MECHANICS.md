@@ -60,3 +60,12 @@ When user-invoked skills multiply past what human memory can effortlessly track,
 - A single user-invoked skill that maps the entire ecosystem and recommends the exact flow based on user intent.
 - Operates on the "Recommend and Stop" principle: it guides the human to the right specialized skill without polluting context or attempting to execute the downstream workflow itself.
 - Visualizes decision boundaries using Mermaid flowcharts and phase boundary matrices.
+
+---
+
+## 4. Antigravity Body Limits, Schema & `agy plugin validate --strict`
+
+- **24,000-Byte Silent Cutoff**: Antigravity's plugin loader truncates `SKILL.md`, `agents/*.md`, and `rules/*.md` bodies beyond **24,000 bytes** without crashing at runtime. Target `<= 16 KB` for skills and `<= 18 KB` for agents using progressive disclosure (`references/*.md`).
+- **Valid Skill Frontmatter Keys**: `name` (must match directory slug), `description` (with trigger phrasing `Use when...`), and optional `disable-model-invocation: true` for explicit human commands.
+- **Valid Agent Frontmatter Keys**: `name` (must match filename stem), `description`, `tools` (canonical names: `read_file`, `edit_file`, `write_file`, `run_command`, `send_message`, `invoke_subagent`), `subagent`, `mainAgent`, `model: inherit`, `commandExecutionPolicy`, `skills`. Never declare invalid keys such as `role:`.
+- **Pre-Flight Check**: Run `agy plugin validate --strict` (or `agy plugin validate --json .`) to fail on any body-size overflow, ignored nested rule, or malformed frontmatter before release.

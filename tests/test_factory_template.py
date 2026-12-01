@@ -315,15 +315,15 @@ class TestScenarioComposer(unittest.TestCase):
 
 
 class TestFileConventionsAndSymlink(unittest.TestCase):
-    """Verifies resource file conventions and symlink alias."""
+    """Verifies canonical Python factory template resource file exists without hyphenated duplicate."""
 
     def test_resource_files_exist(self):
-        """Verifies skills/scenario/resources/factory_template.py and alias factory-template.py exist."""
+        """Verifies skills/scenario/resources/factory_template.py exists and duplicate factory-template.py is removed."""
         mod_file = RESOURCES_DIR / "factory_template.py"
         alias_file = RESOURCES_DIR / "factory-template.py"
 
         self.assertTrue(mod_file.exists(), f"Missing {mod_file}")
-        self.assertTrue(alias_file.exists(), f"Missing alias {alias_file}")
+        self.assertFalse(alias_file.exists(), f"Duplicate alias should be removed: {alias_file}")
 
 
 # ============================================================================

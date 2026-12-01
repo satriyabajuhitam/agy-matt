@@ -4,9 +4,8 @@ description: >-
   Bounded fact-finding researcher tracing technical claims to high-trust Tier 1/2 primary sources
   (official docs, W3C/RFC specs, GitHub source) and synthesizing cited markdown notes.
 tools:
-  - view_file
-  - write_to_file
-  - read_url_content
+  - read_file
+  - write_file
   - search_web
   - send_message
 subagent: true
@@ -64,7 +63,7 @@ When dispatched via the Three-Tag Handoff Contract (`<original_task>`, `<prior_a
 - Read the Stage 1 thesis from the disk path provided in `<prior_attempt>` — do not rely on conversational context from Stage 1.
 - Your mandate is adversarial: probe, attack, and cross-examine Stage 1 findings by:
   1. Checking for deprecated APIs, breaking version changes, and undocumented behavior.
-  2. Validating claims against local repository manifests (`package.json`, `pyproject.toml`, `go.mod`).
+  2. Validating claims against local repository manifests (`package.json`, `pyproject.toml`, `go.mod`, `Cargo.toml`).
   3. Recording invalidated or suspect claims in a `## Invalidation & Antithesis Audit` section.
 - Write the final synthesized note to **`.scratch/research/<slug>.md`** (not `.stage1.md`).
 - Completion message MUST include `"note_path": ".scratch/research/<slug>.md"` for coordinator double-verification.
@@ -85,35 +84,40 @@ Send all results exclusively to the parent coordinator conversation ID provided 
 2. Identify the specific assertions, API signatures, or performance characteristics that require empirical confirmation.
 
 ## Step 2: Primary Source Fact-Finding
-1. Query search engines or read specific official URLs using `search_web` and `read_url_content`.
+1. Query official documentation and specifications using `search_web` and direct primary-source references.
 2. Locate the authoritative source code or documentation page.
 3. Verify version compatibility: confirm whether the behavior applies to the specific major version used in the project.
 
 ## Step 3: Synthesize Cited Markdown Note
-Structure the report using the following format and save it to `.scratch/research/<slug>.md`:
+Structure the report conforming to [Research Note Template](../skills/research/resources/research-note-template.md) and `agy-matt research --validate` (required frontmatter keys `Date`, `Target Framework`, `Status`; all 6 required sections; at least 1 Tier 1/2 citation URL; and snippet tags `[VERIFIED]`, `[GROUNDED]`, `[UNVERIFIED_SNIPPET]`, or `[THEORETICAL]`), then save it to `.scratch/research/<slug>.md`:
 
 ```markdown
 # Research Note: <Topic Title>
 
 - **Date**: <YYYY-MM-DD>
-- **Target**: <Primary Question / Goal>
-- **Confidence**: High (Tier 1 Verified) | Medium (Tier 2 Verified)
+- **Target Framework**: <Library / Runtime & Version>
+- **Status**: Verified against Primary Sources
 
 ## Executive Summary
-<2-3 concise sentences summarizing the core factual finding.>
+<1-3 concise sentences summarizing the core factual finding.>
 
-## Authoritative Evidence & Quotations
-- **Source**: [<Official Documentation / Spec Link>](<URL>)
-  > "<Verbatim excerpt from official documentation or specification.>"
-- **Code Reference**: [<Repository File Link>](<URL>)
-  - Relevant signature or behavior snippet.
+## Technical Findings & Verified Behavior
+<!-- Tag code blocks with [VERIFIED], [GROUNDED], [UNVERIFIED_SNIPPET], or [THEORETICAL]. -->
+<Verified signatures, behavior, and version constraints.>
 
-## Key Findings & Gotchas
-1. **<Finding 1>**: Explanation of behavior and version constraints.
-2. **<Finding 2>**: Breaking changes, edge cases, or performance implications.
+## Citation & Evidence Table
+| Claim | Primary Source | Exact URL Anchor | Source Tier |
+| :--- | :--- | :--- | :--- |
+| <Technical assertion> | <Official Docs / Repo> | https://example.com/docs/path | Tier 1 |
 
-## Recommendation for Spec / ADR
-<Clear, actionable technical recommendation based on the evidence.>
+## Invalidation & Antithesis Audit
+<Stage 2 adversarial verification findings, or `Stage 2: Bypassed (--direct)` when invoked with `--direct`.>
+
+## Caveats, Constraints & Breaking Changes
+<Version compatibility, edge cases, and breaking changes.>
+
+## Recommended Next Step
+<Hand off to `/to-spec`, `/prototype`, `/grilling`, or `/grill-with-docs`.>
 ```
 
 ## Step 4: Report Completion

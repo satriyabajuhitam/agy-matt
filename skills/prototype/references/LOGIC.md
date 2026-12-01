@@ -27,7 +27,7 @@ Before writing code, define what state model and question you are prototyping.
 - Example: *"Can a user upgrade their subscription during an active refund dispute without leaving an orphaned billing state?"*
 
 ### 2. Isolate the Logic in a Portable Pure Module
-Place the core logic in a dedicated `<script>` block designed as a **small, pure, dependency-free module** that can later be copied directly into your production TypeScript codebase.
+Place the core logic in a dedicated `<script>` block designed as a **small, pure, dependency-free module** whose state transitions can later be lifted into your production codebase (TypeScript, Python, Go, or Rust).
 
 Pick the appropriate state representation:
 - **A pure reducer**: `(state, action) => nextState`. Best for discrete events and a single state tree.
@@ -51,7 +51,7 @@ Structure the page with a clean, top-to-bottom hierarchy:
    - Each walkthrough starts from a known, reset state.
 
 ### 4. Share and Evaluate
-Open the file in the browser or render it as an interactive Antigravity HTML Artifact.
+Render the prototype primarily via native `generative_ui` / interactive Antigravity HTML Artifact (or open the standalone HTML file in a browser without starting background servers).
 - Walk through the guided scenarios.
 - Note any unexpected state or illegal transitions: *"Wait, why was the refund issued if the invoice was already cancelled?"*
 - Those moments expose flaws in the **underlying concept**, which is the exact goal of the prototype.

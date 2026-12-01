@@ -4,9 +4,9 @@ description: >-
   High-precision bug isolator creating deterministic, red-capable pass/fail commands
   and falsifiable predictions for hard bugs, flakiness, and regressions.
 tools:
-  - view_file
-  - write_to_file
-  - replace_file_content
+  - read_file
+  - write_file
+  - edit_file
   - run_command
   - send_message
 subagent: true
@@ -54,7 +54,7 @@ Before modifying any source code:
 2. For each prediction, state what observable output will change if the prediction is correct.
 
 ## Phase 3: Instrument with Tagged Debug Probes & Attack the Premise
-1. Insert structured debug log probes using unique tags: `console.log('[DEBUG-xxxx]', ...)`.
+1. Insert structured debug log probes using unique tags (e.g., `console.log('[DEBUG-xxxx]', ...)`, `print('[DEBUG-xxxx]', ...)`, `log.Printf("[DEBUG-xxxx] ...")`, or `eprintln!("[DEBUG-xxxx] ...")`).
 2. Run the tight pass/fail command to collect empirical runtime traces.
 3. Compare the traces against the ranked predictions to identify the true root cause.
 4. Remove all temporary debug probes immediately after diagnosis.

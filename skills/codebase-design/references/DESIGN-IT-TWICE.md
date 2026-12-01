@@ -50,7 +50,7 @@ Invoke 3 or more subagents in parallel using `invoke_subagent`. Each subagent re
 
 ### Standard Deliverables Required from Each Subagent:
 Every subagent must return:
-1. **The Interface**: Complete TypeScript types, function signatures, parameters, invariants, ordering constraints, and error modes.
+1. **The Interface**: Complete typed interfaces/protocols/traits, function signatures, parameters, invariants, ordering constraints, and error modes in the project's primary language (TypeScript, Python, Go, or Rust).
 2. **Caller Usage Example**: Code showing how standard call sites use the interface.
 3. **Behind the Seam**: What complexity the implementation hides from the caller.
 4. **Adapter Strategy**: How dependencies across the seam are satisfied in test vs production.
