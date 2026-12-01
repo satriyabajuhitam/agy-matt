@@ -1,0 +1,25 @@
+{
+  "skill_name": "lite",
+  "trigger": {
+    "positive": [
+      "Fast-track lite single-session workflow for scoped 1 to 3 file quick fix",
+      "Make a small scoped edit across 2 files with critique pause and baseline checklist",
+      "Run quick local refactor in a single session with fresh diff check",
+      "Apply a quick patch across 1 to 3 files using checklist exec and review controls"
+    ],
+    "negative": [
+      {
+        "prompt": "Execute and deliver work based on assigned ticket from issue tracker with micro-swarm TDD builder",
+        "owner": "implement"
+      },
+      {
+        "prompt": "Synthesize conversation decisions into an exhaustive publishable technical specification ready-for-agent",
+        "owner": "to-spec"
+      },
+      {
+        "prompt": "Diagnose hard bug and intermittent flakiness with tight pass/fail feedback loop and falsifiable predictions",
+        "owner": "diagnosing-bugs"
+      }
+    ]
+  }
+}
