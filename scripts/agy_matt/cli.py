@@ -1021,7 +1021,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_update.add_argument("--json", dest="json_output", action="store_true", help="Emit machine-readable JSON output")
 
     # Dispatched directly in main() before argparse; registered here for --help.
-    subparsers.add_parser("spec", add_help=False, help="Run living specification validator, preflight gate & delta reconciler")
+    subparsers.add_parser("spec", add_help=False, help="Run living specification validator, drift checker, preflight gate & delta reconciler")
     subparsers.add_parser("research", add_help=False, help="Validate research notes and Stage 1 buffers")
     p_spawn = subparsers.add_parser("spawn", add_help=False, help="Run multi-wave Command Center tab spawner")
     p_spawn.add_argument("tickets", nargs="*", default=[], help="Target ticket IDs")
