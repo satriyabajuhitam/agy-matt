@@ -45,6 +45,9 @@ except ImportError:
 STAGE_5_COMMIT_AND_RESOLVE: str = "STAGE_5_COMMIT_AND_RESOLVE"
 
 DEFAULT_TIMEOUT = 180
+_IN_PROGRESS_STATUS_RE = re.compile(
+    r"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*Status:\*\*|Status:)[ \t]*in-progress\b"
+)
 
 
 
@@ -670,7 +673,7 @@ def _discover_active_ticket_verification(repo_dir: Path) -> Optional[str]:
             text = ticket_file.read_text(encoding="utf-8")
         except OSError:
             continue
-        if not re.search(r"(?i)(?:\*\*Status:\*\*|Status:)\s*in-progress\b", text):
+        if not _IN_PROGRESS_STATUS_RE.search(text):
             continue
         cmd = extract_ticket_verification_command(ticket_file)
         if cmd and _referenced_local_paths_exist(repo_dir, cmd):
@@ -827,7 +830,7 @@ def _find_active_ticket(
             if m and int(m.group(1)) == num:
                 try:
                     txt = tf.read_text(encoding="utf-8")
-                    return bool(re.search(r"(?i)\*\*Status:\*\*\s*in-progress", txt))
+                    return bool(_IN_PROGRESS_STATUS_RE.search(txt))
                 except Exception:
                     pass
         return False
@@ -911,7 +914,7 @@ def _find_active_ticket(
             for tf in sorted(issues_dir.glob("*.md")):
                 try:
                     txt = tf.read_text(encoding="utf-8")
-                    if re.search(r"(?i)\*\*Status:\*\*\s*in-progress", txt):
+                    if _IN_PROGRESS_STATUS_RE.search(txt):
                         stem_m = re.match(r"^(?:ticket-|issue-|#)?0*([0-9]{1,3})\b", tf.stem)
                         if stem_m:
                             first_line = txt.splitlines()[0] if txt else ""

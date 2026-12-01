@@ -42,9 +42,9 @@ if str(INTERNAL_SCRIPTS_DIR) not in sys.path:
 try:
     from scripts.internal.verify_integrity import LinkIntegrityValidator, ValidationError
 except ImportError:
-    from verify_integrity import LinkIntegrityValidator, ValidationError  # type: ignore[no-redef]
+    from verify_integrity import LinkIntegrityValidator, ValidationError  # type: ignore[import-not-found,no-redef]
 
-from factory_template import (
+from factory_template import (  # type: ignore[import-not-found]
     TopologicalPlan,
     TopologicalSortError,
     reset_sequences,
@@ -269,16 +269,19 @@ class TestPolyglotAutomation(unittest.TestCase):
 
             broken_adr_err = next((e for e in broken_errors if "0045-nonexistent-polyglot.md" in e.message), None)
             self.assertIsNotNone(broken_adr_err)
+            assert broken_adr_err is not None
             self.assertEqual(broken_adr_err.category, "BROKEN_INTERNAL_LINK")
             self.assertEqual(broken_adr_err.line, 3)
 
             broken_rule_err = next((e for e in broken_errors if "nonexistent-polyglot-rule.md" in e.message), None)
             self.assertIsNotNone(broken_rule_err)
+            assert broken_rule_err is not None
             self.assertEqual(broken_rule_err.category, "BROKEN_INTERNAL_LINK")
             self.assertEqual(broken_rule_err.line, 4)
 
             broken_anchor_err = next((e for e in broken_errors if "nonexistent-anchor" in e.message), None)
             self.assertIsNotNone(broken_anchor_err)
+            assert broken_anchor_err is not None
             self.assertEqual(broken_anchor_err.category, "BROKEN_ANCHOR")
             self.assertEqual(broken_anchor_err.line, 5)
 

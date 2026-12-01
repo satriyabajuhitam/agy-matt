@@ -14,12 +14,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 class TestPruneMultiWorkerSplitAndMandatoryReview(unittest.TestCase):
     """Verifies [PRUNE-01] Prune Multi-Worker Split and Mandatory Review Invocations."""
 
-    def setUp(self):
+    def setUp(self) -> None:
         self.skill_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
         self.assertTrue(self.skill_path.is_file(), "skills/implement/SKILL.md must exist")
         self.content = self.skill_path.read_text(encoding="utf-8")
 
-    def test_prune_01_excise_stage_1a_1b_decomposition(self):
+    def test_prune_01_excise_stage_1a_1b_decomposition(self) -> None:
         """[PRUNE-01] Stage 1A and Stage 1B decomposition and --split complexity check are excised."""
         self.assertNotIn(
             "Stage 1A",
@@ -57,7 +57,7 @@ class TestPruneMultiWorkerSplitAndMandatoryReview(unittest.TestCase):
             "skills/implement/SKILL.md must not contain references to Green Worker",
         )
 
-    def test_prune_02_excise_mandatory_review_on_every_ticket(self):
+    def test_prune_02_excise_mandatory_review_on_every_ticket(self) -> None:
         """[PRUNE-01] Mandatory Stage 2 review on every ticket is excised in favor of adaptive gating."""
         self.assertNotIn(
             "Two-Stage Micro-Swarm is mandatory",
@@ -74,12 +74,12 @@ class TestPruneMultiWorkerSplitAndMandatoryReview(unittest.TestCase):
 class TestSingleHopSubagentBuilderAndTargetedSeamGate(unittest.TestCase):
     """Verifies Track 22 Ticket 02: Single-Hop Subagent Builder & Targeted Seam Double-Verification Gate."""
 
-    def setUp(self):
+    def setUp(self) -> None:
         self.skill_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
         self.assertTrue(self.skill_path.is_file(), "skills/implement/SKILL.md must exist")
         self.content = self.skill_path.read_text(encoding="utf-8")
 
-    def test_single_hop_01_orch_01_builder_delegation(self):
+    def test_single_hop_01_orch_01_builder_delegation(self) -> None:
         """[ORCH-01] Primary orchestrator transitions to Pipeline Coordinator, dispatches single spec-implementer."""
         # 1. Pipeline Coordinator persona transition
         self.assertIn(
@@ -102,7 +102,7 @@ class TestSingleHopSubagentBuilderAndTargetedSeamGate(unittest.TestCase):
         self.assertIn("Double-Verification Gate", self.content)
         self.assertIn("[PRE-01]", self.content)
 
-    def test_single_hop_02_gate_01_targeted_seam_double_verification(self):
+    def test_single_hop_02_gate_01_targeted_seam_double_verification(self) -> None:
         """[GATE-01] Targeted seam double-verification gate with polyglot verification and exit code 0."""
         self.assertIn("[GATE-01]", self.content)
         self.assertIn("Double-Verification Gate", self.content)
@@ -129,6 +129,7 @@ class TestCommandCenterPromptExclusivityAndWorkerSuppression(unittest.TestCase):
         # 2. Extract Step 5 section
         step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", self.imp_content, re.DOTALL)
         self.assertIsNotNone(step5_match, "skills/implement/SKILL.md must define Step 5")
+        assert step5_match is not None
         s5 = step5_match.group(0)
 
         self.assertIn("Prompt Suppression", s5)
@@ -212,6 +213,7 @@ class TestSingleTicketFrontierBoundaryAndFinalDagDirective(unittest.TestCase):
         # 2. Extract Step 5 section
         step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", self.imp_content, re.DOTALL)
         self.assertIsNotNone(step5_match, "skills/implement/SKILL.md must define Step 5")
+        assert step5_match is not None
         s5 = step5_match.group(0)
 
         # 3. Assert [ERR-EXCL-01] single-ticket frontier boundary protection

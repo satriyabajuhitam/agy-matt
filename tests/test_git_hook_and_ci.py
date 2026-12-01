@@ -21,7 +21,7 @@ from scripts.internal.verify_integrity import ManifestValidator
 
 
 class TestGitHookInstaller(unittest.TestCase):
-    def test_installer_script_exists_and_is_executable(self):
+    def test_installer_script_exists_and_is_executable(self) -> None:
         installer = REPO_ROOT / "scripts" / "install-git-hooks.sh"
         self.assertTrue(installer.exists(), f"Installer script not found at {installer}")
         self.assertTrue(
@@ -43,7 +43,7 @@ class TestGitHookInstaller(unittest.TestCase):
         shutil.copy(installer, scripts_dir / "install-git-hooks.sh")
         return scripts_dir
 
-    def test_installer_in_temp_git_repo(self):
+    def test_installer_in_temp_git_repo(self) -> None:
         """Test installing the pre-commit hook in an isolated temporary Git repository."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -89,7 +89,7 @@ class TestGitHookInstaller(unittest.TestCase):
             self.assertEqual(result2.returncode, 0, "Second invocation must succeed idempotently")
             self.assertTrue(hook_path.exists())
 
-    def test_pre_commit_hook_blocks_on_integrity_failure(self):
+    def test_pre_commit_hook_blocks_on_integrity_failure(self) -> None:
         """Verify that pre-commit hook blocks commits if verify-plugin-integrity.sh fails."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -146,13 +146,13 @@ class TestGitHookInstaller(unittest.TestCase):
 
 
 class TestHooksQualityGate(unittest.TestCase):
-    def test_hooks_json_validates_cleanly(self):
+    def test_hooks_json_validates_cleanly(self) -> None:
         hooks_path = REPO_ROOT / "hooks.json"
         validator = ManifestValidator()
         errors = validator.validate_hooks(hooks_path)
         self.assertEqual(errors, [], f"hooks.json failed validation: {errors}")
 
-    def test_hooks_json_contains_plugin_integrity_check(self):
+    def test_hooks_json_contains_plugin_integrity_check(self) -> None:
         hooks_path = REPO_ROOT / "hooks.json"
         content = hooks_path.read_text(encoding="utf-8")
         data = json.loads(content)
@@ -389,7 +389,7 @@ class TestHooksQualityGate(unittest.TestCase):
             self.assertEqual(res_sym_foreign.stderr, "")
             self.assertEqual(res_sym_foreign.stdout, "")
 
-    def test_hooks_quality_gate_stop_behavior(self):
+    def test_hooks_quality_gate_stop_behavior(self) -> None:
         """Simulate execution of the adaptive quality gate Stop hook on clean repository."""
         hooks_path = REPO_ROOT / "hooks.json"
         content = hooks_path.read_text(encoding="utf-8")

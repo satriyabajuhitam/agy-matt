@@ -21,7 +21,6 @@ import struct
 import subprocess
 import sys
 from dataclasses import dataclass
-from typing import Any
 from urllib.parse import unquote
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -136,7 +135,7 @@ def _extract_markdown_body(content: str) -> str:
     return content
 
 
-def parse_frontmatter(content: str) -> dict[str, Any]:
+def parse_frontmatter(content: str) -> dict[str, object]:
     """
     Extracts and parses YAML frontmatter delimited by initial `---` lines.
     Zero-dependency stdlib parser supporting scalars, folded/literal multiline blocks, and lists.
@@ -154,7 +153,7 @@ def parse_frontmatter(content: str) -> dict[str, Any]:
         raise FrontmatterParseError("Unclosed YAML frontmatter; missing closing '---' delimiter.")
 
     fm_lines = lines[1:end_idx]
-    data: dict[str, Any] = {}
+    data: dict[str, object] = {}
     current_key: str | None = None
     multiline_mode: str | None = None
     multiline_buf: list[str] = []
@@ -242,6 +241,23 @@ class FrontmatterValidator:
     PRIMARY_SKILLS: set[str] = {"implement", "diagnosing-bugs"}
     MAX_PRIMARY_SKILL_LINES: int = 250
     REQUIRED_CORE_SECTIONS: list[str] = ["## Common Rationalizations", "## Red Flags"]
+    POLY_HYGIENE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+        (re.compile(r"Bang Ben"), "personal identifier 'Bang Ben'"),
+        (re.compile(r"/srv/agy-workspaces/"), "local workstation path '/srv/agy-workspaces/'"),
+        (re.compile(r"""\b[Mm]odel:\s*["']?(?:pro|flash)\b["']?"""), "legacy model pin ('pro'/'flash')"),
+        (re.compile(r"\bsession\.json\b"), "obsolete 'session.json' reference"),
+        (re.compile(r"\bagentapi_client\.py\b"), "dead 'agentapi_client.py' reference"),
+        (re.compile(r"\b(?:view_file|replace_file_content|write_to_file|read_url_content)\b"), "legacy tool name"),
+    )
+
+    def _validate_component_hygiene(self, file_path: Path, content: str) -> list[ValidationError]:
+        errors: list[ValidationError] = []
+        for line_no, line in enumerate(content.splitlines(), start=1):
+            for pattern, desc in self.POLY_HYGIENE_PATTERNS:
+                m = pattern.search(line)
+                if m:
+                    errors.append(ValidationError(file_path, "POLYGLOT_HYGIENE_VIOLATION", f"[ERR-POLY-02] Prohibited {desc} ({m.group(0)!r}) in '{file_path.name}'", line=line_no))
+        return errors
 
     def validate_skill(self, skill_path: Path, max_lines: int | None = None) -> list[ValidationError]:
         errors: list[ValidationError] = []
@@ -285,6 +301,7 @@ class FrontmatterValidator:
 
         if skill_name in self.PRIMARY_SKILLS:
             errors.extend(self.validate_skill_reference_navigation(skill_path))
+        errors.extend(self._validate_component_hygiene(skill_path, content))
         return errors
 
     def validate_skill_reference_navigation(self, skill_path: Path) -> list[ValidationError]:
@@ -409,40 +426,40 @@ class FrontmatterValidator:
         model = data.get("model")
         if not isinstance(model, str) or model.strip() != "inherit":
             errors.append(ValidationError(agent_path, "AGENT_MODEL_POLICY_VIOLATION", f"Inherit-First Model Policy violation: agent '{expected_name}' must declare 'model: inherit' (got {model!r})"))
-
+        if "role" in data:
+            errors.append(ValidationError(agent_path, "AGENT_ILLEGAL_FRONTMATTER_KEY", f"[ERR-POLY-02] Illegal agent frontmatter key 'role:' in '{agent_path.name}'"))
         body_bytes = len(_extract_markdown_body(content).encode("utf-8"))
         if body_bytes > MAX_COMPONENT_BODY_BYTES:
             errors.append(ValidationError(agent_path, "AGENT_BODY_SIZE_EXCEEDED", f"Agent '{expected_name}' body exceeds 24,000 bytes ({body_bytes} > {MAX_COMPONENT_BODY_BYTES} bytes)"))
+        errors.extend(self._validate_component_hygiene(agent_path, content))
         return errors
 
     def validate_all(self, root_dir: Path) -> tuple[int, int, list[ValidationError]]:
         all_errors: list[ValidationError] = []
-        skill_files = sorted((root_dir / "skills").glob("*/SKILL.md")) if (root_dir / "skills").exists() else []
+        skills_root, agents_root = root_dir / "skills", root_dir / "agents"
+        skill_files = sorted(skills_root.glob("*/SKILL.md")) if skills_root.exists() else []
+        agent_files = sorted(agents_root.glob("*.md")) if agents_root.exists() else []
         for sf in skill_files:
             all_errors.extend(self.validate_skill(sf))
-        agent_files = sorted((root_dir / "agents").glob("*.md")) if (root_dir / "agents").exists() else []
         for af in agent_files:
             all_errors.extend(self.validate_agent(af))
+        for dir_root, seen_set, label in ((skills_root, set(skill_files), "skill"), (agents_root, set(agent_files), "agent")):
+            if not dir_root.exists():
+                continue
+            for md_file in sorted(dir_root.rglob("*.md")):
+                if md_file not in seen_set and md_file.is_file():
+                    try:
+                        all_errors.extend(self._validate_component_hygiene(md_file, md_file.read_text(encoding="utf-8")))
+                    except Exception as exc:
+                        all_errors.append(ValidationError(md_file, "FILE_READ_ERROR", f"Could not read {label} file: {exc}"))
         return len(skill_files), len(agent_files), all_errors
 
 
 V1_MANIFEST_SCHEMA_URL: str = "https://antigravity.google/schemas/v1/plugin.json"
 MAX_SUGGESTED_PROMPTS: int = 3
-
 PERMITTED_MANIFEST_KEYS: set[str] = {
-    "$schema",
-    "name",
-    "displayName",
-    "description",
-    "version",
-    "suggestedPrompts",
-    "disabled",
-    "logo",
-    "author",
-    "homepage",
-    "repository",
-    "license",
-    "keywords",
+    "$schema", "name", "displayName", "description", "version", "suggestedPrompts",
+    "disabled", "logo", "author", "homepage", "repository", "license", "keywords",
 }
 
 
@@ -451,38 +468,12 @@ class ManifestValidator:
 
     MAX_EXPANDED_RULE_BYTES: int = MAX_RULES_AGENTS_BYTES
 
-    CORE_TEMPLATE_ASSETS: tuple[str, ...] = (
-        "report-template.html",
-        "report-tokens.css",
-        "prototype-switcher.html",
-        "CONSTRAINTS.md",
-    )
+    CORE_TEMPLATE_ASSETS: tuple[str, ...] = ("report-template.html", "report-tokens.css", "prototype-switcher.html", "CONSTRAINTS.md")
     DEPRECATED_TEMPLATE_SUBDIRS: tuple[str, ...] = ("codemod", "scenario")
-    CANONICAL_RUNTIME_ASSETS: tuple[str, ...] = (
-        "plugin.json",
-        "hooks.json",
-        "icon.png",
-        "README.md",
-        "skills",
-        "agents",
-        "rules",
-        "scripts",
-        "templates",
-    )
-    INSTALLER_CHANNELS: tuple[str, ...] = (
-        "install.sh",
-        "scripts/install.sh",
-        "scripts/enable-in-project.sh",
-        "scripts/package-bundle.sh",
-    )
+    CANONICAL_RUNTIME_ASSETS: tuple[str, ...] = ("plugin.json", "hooks.json", "icon.png", "README.md", "skills", "agents", "rules", "scripts", "templates")
+    INSTALLER_CHANNELS: tuple[str, ...] = ("install.sh", "scripts/install.sh", "scripts/enable-in-project.sh", "scripts/package-bundle.sh")
     REQUIRED_TICKET_TEMPLATES: tuple[str, ...] = ("ticket-template-local.md", "ticket-template-github.md")
-    REQUIRED_TICKET_METADATA_KEYS: tuple[str, ...] = (
-        "**Context:**",
-        "**Seam:**",
-        "**Must Not Touch:**",
-        "**Verification:**",
-        "**Guardrails:**",
-    )
+    REQUIRED_TICKET_METADATA_KEYS: tuple[str, ...] = ("**Context:**", "**Seam:**", "**Must Not Touch:**", "**Verification:**", "**Guardrails:**")
 
     BANNED_SHELL_COMMENT_PATTERNS = [
         (re.compile(r"^\s*#\s*Parse (?:options|args|arguments|flags)\b", re.IGNORECASE), "Parse options/args"),
@@ -500,7 +491,7 @@ class ManifestValidator:
         return FrontmatterValidator().validate_skill_reference_navigation(skill_path)
 
     def _validate_manifest_asset_path(
-        self, manifest_path: Path, field_name: str, field_val: Any
+        self, manifest_path: Path, field_name: str, field_val: object
     ) -> tuple[Path | None, list[ValidationError]]:
         if not isinstance(field_val, str) or not field_val.strip():
             return None, [ValidationError(manifest_path, "MALFORMED_FIELD", f"Field '{field_name}' must be a non-empty string in plugin.json")]
@@ -669,7 +660,7 @@ class ManifestValidator:
         if not isinstance(data, dict):
             return [ValidationError(hooks_path, "HOOKS_MALFORMED", "Root of hooks.json must be a JSON object")]
 
-        def check_hook_item(item: Any, scope: str) -> None:
+        def check_hook_item(item: object, scope: str) -> None:
             if not isinstance(item, dict):
                 errors.append(ValidationError(hooks_path, "HOOKS_MALFORMED_COMMAND", f"Hook entry in '{scope}' must be an object"))
                 return
@@ -698,7 +689,7 @@ class ManifestValidator:
                 elif not os.access(target_script, os.X_OK):
                     errors.append(ValidationError(hooks_path, "HOOKS_SCRIPT_NOT_EXECUTABLE", f"Hook script '{script_token}' in '{scope}' is not executable (+x)"))
 
-        def check_event_item(item: Any, scope: str) -> None:
+        def check_event_item(item: object, scope: str) -> None:
             if not isinstance(item, dict):
                 errors.append(ValidationError(hooks_path, "HOOKS_MALFORMED_COMMAND", f"Hook entry in '{scope}' must be an object"))
                 return
@@ -1321,14 +1312,7 @@ class ManifestValidator:
                             for line_no, line_text in enumerate(py_source.splitlines(), start=1):
                                 m_ret = retired_py_ref_re.search(line_text)
                                 if m_ret:
-                                    errors.append(
-                                        ValidationError(
-                                            py_path,
-                                            "RETIRED_ASSET_REFERENCE",
-                                            f"Python script {prefix}{py_path.name} retains dangling reference to retired asset '{m_ret.group(0)}' ([ERR-CLI-05])",
-                                            line=line_no,
-                                        )
-                                    )
+                                    errors.append(ValidationError(py_path, "RETIRED_ASSET_REFERENCE", f"Python script {prefix}{py_path.name} retains dangling reference to retired asset '{m_ret.group(0)}' ([ERR-CLI-05])", line=line_no))
                     except SyntaxError as syn_err:
                         errors.append(ValidationError(py_path, "SCRIPT_SYNTAX_ERROR", f"Python script {prefix}{py_path.name} has syntax error: {syn_err}", line=syn_err.lineno))
                     except Exception as exc:

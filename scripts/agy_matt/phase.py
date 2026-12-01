@@ -15,7 +15,15 @@ from pathlib import Path
 import re
 import subprocess
 
-from .dag import DagCycleError, compute_active_frontier, parse_ticket_blockers
+from .dag import (
+    NON_TICKET_FILES,
+    DagCycleError,
+    TicketMarkdownMetadata,
+    compute_active_frontier,
+    parse_ticket_blockers,
+    parse_ticket_markdown,
+    strip_status_decorations,
+)
 from .renderer import ScaffoldEmptyError, write_task_graph
 from .state import (
     FeatureState,
@@ -47,32 +55,13 @@ __all__ = [
     "start_phase",
 ]
 
-_NON_TICKET_FILES: frozenset[str] = frozenset(
-    {"readme.md", "index.md", "task-graph.md", "spec.md"}
-)
 _RESOLVED_STATUSES: frozenset[str] = frozenset(
     {"resolved", "closed", "completed", "done"}
 )
-_HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 _FULL_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
-_TICKET_STEM_ID_RE = re.compile(r"^([0-9]{1,3})(?:[-_.]|$)")
-_H1_ID_RE = re.compile(r"(?m)^#+\s+([0-9]{1,3})\s*:")
-_H1_TITLE_RE = re.compile(r"(?m)^#+\s+(?:[0-9]{1,3}\s*:\s*)?(.+)$")
-_FENCE_RE = re.compile(r"^[ \t]*`{3,}")
-# [ANCHOR-RULE-01] Strict multiline start-of-line anchors for ticket metadata
-_STATUS_LINE_RE = re.compile(
-    r"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*Status:\*\*|Status:)[ \t]*([^\n\r]+)$"
-)
-_COMMIT_LINE_RE = re.compile(
-    r"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*(?:Verified Commit|Verified Commit SHA|Commit SHA|Commit):\*\*|(?:Verified Commit|Verified Commit SHA|Commit SHA|Commit):)[ \t]*([^\n\r]+)$"
-)
-_BLOCKED_BY_LINE_RE = re.compile(
-    r"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*Blocked\s+by:\*\*|Blocked\s+by:)[ \t]*(.*)$"
-)
 _PR_PREFIX_RE = re.compile(
     r"(?i)\b(?:pull\s*request|pull-request|pr|gh|pull)\s*[:#-]?\s*[\(\[]?\s*$"
 )
-_STATUS_EMOJIS: tuple[str, ...] = ("✅", "🟡", "⏳", "⬜", "⚠️", "🔄", "⏭️")
 
 _EVAL_PHASE_ALIASES: dict[str, tuple[str, str]] = {
     "5": ("5", "code-review"),
@@ -123,16 +112,6 @@ class ReconciliationSummary:
     task_graph_path: Path | None = None
 
 
-@dataclass(frozen=True, slots=True)
-class _DiskFrontmatter:
-    tid: str
-    path: Path
-    title: str
-    status: str
-    blockers: tuple[str, ...]
-    commit_sha: str | None
-
-
 def _resolve_base_feature_dir(feature_dir: Path | str) -> Path:
     p = Path(feature_dir)
     if p.name in ("state.json", "session.json", "task-graph.md", "issues"):
@@ -167,16 +146,8 @@ def _default_phase_deliverable(feature: str, phase_key: str) -> str:
     return "Draft PR & Spec Reconciliation"
 
 
-def _strip_status_decorations(raw_status: str) -> str:
-    cleaned = raw_status.strip().strip("`*_ ")
-    for prefix in _STATUS_EMOJIS:
-        if cleaned.startswith(prefix):
-            cleaned = cleaned[len(prefix) :].strip("`*_ ")
-    return cleaned
-
-
 def _is_resolved_status(raw_status: str) -> bool:
-    norm = _strip_status_decorations(raw_status).lower().replace(" ", "-")
+    norm = strip_status_decorations(raw_status).lower().replace(" ", "-")
     return norm in _RESOLVED_STATUSES
 
 
@@ -408,75 +379,12 @@ def _get_scoped_commits(
     return commits
 
 
-def _strip_fenced_blocks(content: str) -> str:
-    kept: list[str] = []
-    in_fence = False
-    for line in content.splitlines():
-        if _FENCE_RE.match(line):
-            in_fence = not in_fence
-            continue
-        if not in_fence:
-            kept.append(line)
-    return "\n".join(kept)
+def _parse_ticket_frontmatter(ticket_path: Path) -> TicketMarkdownMetadata:
+    return parse_ticket_markdown(ticket_path, strip_title_prefix=True, fallback_h1_id=True)
 
 
-def _parse_ticket_frontmatter(ticket_path: Path) -> _DiskFrontmatter:
-    raw = ticket_path.read_text(encoding="utf-8").replace("\r\n", "\n")
-    non_fenced = _strip_fenced_blocks(raw)
-
-    m_id = _TICKET_STEM_ID_RE.match(ticket_path.stem)
-    if m_id:
-        tid = f"{int(m_id.group(1)):02d}"
-    else:
-        m_h1 = _H1_ID_RE.search(non_fenced)
-        tid = f"{int(m_h1.group(1)):02d}" if m_h1 else ticket_path.stem
-
-    m_title = _H1_TITLE_RE.search(non_fenced)
-    title = m_title.group(1).strip() if m_title else ticket_path.stem
-
-    m_status = _STATUS_LINE_RE.search(non_fenced)
-    raw_status = re.sub(r"<!--.*?-->", "", m_status.group(1)).strip() if m_status else "ready-for-agent"
-    status = _strip_status_decorations(raw_status) or "ready-for-agent"
-
-    m_commit = _COMMIT_LINE_RE.search(non_fenced)
-    commit_sha: str | None = None
-    if m_commit:
-        raw_commit = re.sub(r"<!--.*?-->", "", m_commit.group(1)).strip("`*_ \t")
-        if raw_commit and raw_commit != "-" and _HEX_SHA_RE.fullmatch(raw_commit):
-            commit_sha = raw_commit.lower()
-
-    m_blockers = _BLOCKED_BY_LINE_RE.search(non_fenced)
-    raw_blockers = ""
-    if m_blockers:
-        inline_val = m_blockers.group(1).strip()
-        if inline_val:
-            raw_blockers = inline_val
-        else:
-            tail_lines = non_fenced[m_blockers.end() :].splitlines()
-            bullets: list[str] = []
-            for tail in tail_lines:
-                stripped_tail = tail.strip()
-                if not stripped_tail and not bullets:
-                    continue
-                if stripped_tail.startswith(("- ", "* ")):
-                    bullets.append(stripped_tail)
-                else:
-                    break
-            raw_blockers = "\n".join(bullets)
-    blockers = tuple(parse_ticket_blockers(raw_blockers))
-
-    return _DiskFrontmatter(
-        tid=tid,
-        path=ticket_path,
-        title=title,
-        status=status,
-        blockers=blockers,
-        commit_sha=commit_sha,
-    )
-
-
-def _scan_issues_frontmatter(issues_dir: Path) -> dict[str, _DiskFrontmatter]:
-    records: dict[str, _DiskFrontmatter] = {}
+def _scan_issues_frontmatter(issues_dir: Path) -> dict[str, TicketMarkdownMetadata]:
+    records: dict[str, TicketMarkdownMetadata] = {}
     if issues_dir.is_symlink():
         raise PathConfinementError(f"Symlinked issues directory rejected: '{issues_dir}'")
     if not issues_dir.is_dir():
@@ -485,7 +393,7 @@ def _scan_issues_frontmatter(issues_dir: Path) -> dict[str, _DiskFrontmatter]:
         issues_dir.parent, issues_dir, must_exist=True, allow_equal=False, check_readable=True
     )
     for path in sorted(confined_issues.glob("*.md")):
-        if path.name.lower() in _NON_TICKET_FILES:
+        if path.name.lower() in NON_TICKET_FILES:
             continue
         if path.is_symlink():
             raise PathConfinementError(f"Symlinked ticket file rejected: '{path}'")

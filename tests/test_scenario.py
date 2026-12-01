@@ -23,14 +23,14 @@ PY_ALIAS_PATH = REPO_ROOT / "skills" / "scenario" / "resources" / "factory-templ
 class TestScenarioSkillRunbook(unittest.TestCase):
     """Verifies skills/scenario/SKILL.md frontmatter, documentation, and dual-mode guide."""
 
-    def test_skill_file_exists(self):
+    def test_skill_file_exists(self) -> None:
         """Verifies skills/scenario/SKILL.md exists."""
         self.assertTrue(
             SKILL_PATH.exists(),
             f"Required skill runbook missing: {SKILL_PATH}",
         )
 
-    def test_frontmatter_validity(self):
+    def test_frontmatter_validity(self) -> None:
         """Verifies YAML frontmatter conforms to Antigravity plugin standards."""
         content = SKILL_PATH.read_text(encoding="utf-8")
         self.assertTrue(content.startswith("---\n"), "SKILL.md must start with '---'")
@@ -51,7 +51,7 @@ class TestScenarioSkillRunbook(unittest.TestCase):
         self.assertEqual(name_val, "scenario", "Frontmatter 'name' must match folder slug 'scenario'")
         self.assertIsNotNone(desc_val, "Frontmatter 'description' must be present and non-empty")
 
-    def test_dual_mode_documentation(self):
+    def test_dual_mode_documentation(self) -> None:
         """Verifies dual-mode (--memory vs --db) guidance is clearly detailed."""
         content = SKILL_PATH.read_text(encoding="utf-8")
 
@@ -64,7 +64,7 @@ class TestScenarioSkillRunbook(unittest.TestCase):
         self.assertIn("DATABASE_URL", content, "Must reference worktree DATABASE_URL")
         self.assertIn("topological", content.lower(), "Must specify foreign-key topological order")
 
-    def test_factory_conventions_and_scenario_composer(self):
+    def test_factory_conventions_and_scenario_composer(self) -> None:
         """Verifies factory path conventions and scenario composer guidance."""
         content = SKILL_PATH.read_text(encoding="utf-8")
         self.assertIn("tests/factories/", content, "Must document tests/factories/ directory convention")
@@ -75,14 +75,14 @@ class TestScenarioSkillRunbook(unittest.TestCase):
 class TestScenarioFactoryTemplate(unittest.TestCase):
     """Verifies skills/scenario/resources/factory-template.ts structure and type safety blueprint."""
 
-    def test_template_file_exists(self):
+    def test_template_file_exists(self) -> None:
         """Verifies skills/scenario/resources/factory-template.ts exists."""
         self.assertTrue(
             TEMPLATE_PATH.exists(),
             f"Missing required factory template blueprint: {TEMPLATE_PATH}",
         )
 
-    def test_template_exports_core_utilities(self):
+    def test_template_exports_core_utilities(self) -> None:
         """Verifies template exports sequence, resetSequences, defineFactory, and createScenario."""
         content = TEMPLATE_PATH.read_text(encoding="utf-8")
 
@@ -92,14 +92,14 @@ class TestScenarioFactoryTemplate(unittest.TestCase):
         self.assertIn("createScenario", content, "Template must export createScenario()")
         self.assertIn("export async function createScenario", content, "Template must export createScenario() as async function")
 
-    def test_dual_mode_builder_methods(self):
+    def test_dual_mode_builder_methods(self) -> None:
         """Verifies template exposes build (in-memory) and create (database persistence) methods."""
         content = TEMPLATE_PATH.read_text(encoding="utf-8")
 
         self.assertIn("build(", content, "Factory blueprint must expose build() for in-memory objects")
         self.assertIn("create(", content, "Factory blueprint must expose create() for relational persistence")
 
-    def test_orm_type_inference_patterns(self):
+    def test_orm_type_inference_patterns(self) -> None:
         """Verifies template showcases Prisma and Drizzle static type inference without any."""
         content = TEMPLATE_PATH.read_text(encoding="utf-8")
 
@@ -112,7 +112,7 @@ class TestScenarioFactoryTemplate(unittest.TestCase):
         self.assertNotIn(": any", content, "Template must not use unconstrained : any")
         self.assertNotIn("as any", content, "Template must not use as any casts")
 
-    def test_no_double_casting_in_template(self):
+    def test_no_double_casting_in_template(self) -> None:
         """Verifies template has zero double-casting (as unknown as ...) adhering to rules/typescript-standards.md § 3."""
         content = TEMPLATE_PATH.read_text(encoding="utf-8")
         self.assertNotIn(
@@ -121,7 +121,7 @@ class TestScenarioFactoryTemplate(unittest.TestCase):
             "Template must not contain double-casting ('as unknown as')",
         )
 
-    def test_no_speculative_generality_deep_partial(self):
+    def test_no_speculative_generality_deep_partial(self) -> None:
         """Verifies template eliminates Fowler Smell #9 by removing unreferenced DeepPartial<T>."""
         content = TEMPLATE_PATH.read_text(encoding="utf-8")
         self.assertNotIn(
@@ -130,7 +130,7 @@ class TestScenarioFactoryTemplate(unittest.TestCase):
             "Template must not define unreferenced speculative utility DeepPartial<T>",
         )
 
-    def test_create_scenario_sound_narrowing_and_no_blind_assertions(self):
+    def test_create_scenario_sound_narrowing_and_no_blind_assertions(self) -> None:
         """Verifies createScenario eliminates blind type assertions in favor of runtime narrowing."""
         content = TEMPLATE_PATH.read_text(encoding="utf-8")
         self.assertNotIn(
@@ -153,7 +153,7 @@ class TestScenarioFactoryTemplate(unittest.TestCase):
 class TestScenarioBehavioralExecution(unittest.TestCase):
     """Runs behavioral Node.js evaluation on the template's factory logic."""
 
-    def test_node_execution_of_factory_logic(self):
+    def test_node_execution_of_factory_logic(self) -> None:
         """Executes Node.js evaluation of sequence counters, build overrides, and scenario resolution."""
         eval_script = """
 const activeSequences = [];
@@ -263,7 +263,7 @@ const scenarioRegistry = {
 class TestPythonScenarioFactoryTemplate(unittest.TestCase):
     """Verifies Python scenario factory blueprint (skills/scenario/resources/factory_template.py)."""
 
-    def test_python_template_files_exist(self):
+    def test_python_template_files_exist(self) -> None:
         """Verifies canonical Python factory template exists and duplicate hyphen alias is retired."""
         self.assertTrue(
             PY_TEMPLATE_PATH.exists(),
@@ -274,7 +274,7 @@ class TestPythonScenarioFactoryTemplate(unittest.TestCase):
             f"Duplicate Python factory template alias should be retired: {PY_ALIAS_PATH}",
         )
 
-    def test_python_template_exports_core_primitives(self):
+    def test_python_template_exports_core_primitives(self) -> None:
         """Verifies Python template defines sequence, reset_sequences, define_factory, and create_scenario."""
         content = PY_TEMPLATE_PATH.read_text(encoding="utf-8")
         self.assertIn("def sequence(", content)
@@ -283,7 +283,7 @@ class TestPythonScenarioFactoryTemplate(unittest.TestCase):
         self.assertIn("def create_scenario(", content)
         self.assertIn("class Factory(", content)
 
-    def test_python_behavioral_execution(self):
+    def test_python_behavioral_execution(self) -> None:
         """Executes behavioral Python verification for deterministic sequence and Pydantic factory."""
         test_script = f"""
 import sys

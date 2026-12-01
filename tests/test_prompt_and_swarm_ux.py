@@ -19,7 +19,7 @@ from scripts.internal.verify_integrity import (
 class TestStarterPromptTemplates(unittest.TestCase):
     """Test suite for Ticket 01: Ticket-Centric Metadata & Excision of Legacy Starter Prompts (ADR 0015)."""
 
-    def test_ticket_template_local_metadata_contracts(self):
+    def test_ticket_template_local_metadata_contracts(self) -> None:
         """[TC-01] Local ticket template promotes execution contracts to first-class Markdown key-values."""
         template_file = (
             REPO_ROOT / "skills" / "to-tickets" / "resources" / "ticket-template-local.md"
@@ -38,7 +38,7 @@ class TestStarterPromptTemplates(unittest.TestCase):
         self.assertIn("**Guardrails:**", content)
         self.assertIn("#Lxx-Lyy", content)
 
-    def test_ticket_template_local_excision_of_starter_prompt(self):
+    def test_ticket_template_local_excision_of_starter_prompt(self) -> None:
         """[TC-02] Local ticket template completely excises legacy starter prompt section and /implement code block."""
         template_file = (
             REPO_ROOT / "skills" / "to-tickets" / "resources" / "ticket-template-local.md"
@@ -56,7 +56,7 @@ class TestStarterPromptTemplates(unittest.TestCase):
             "ticket-template-local.md must not contain /implement invocation block",
         )
 
-    def test_ticket_template_github_metadata_contracts(self):
+    def test_ticket_template_github_metadata_contracts(self) -> None:
         """[TC-01] GitHub ticket template promotes execution contracts to first-class Markdown key-values."""
         template_file = (
             REPO_ROOT / "skills" / "to-tickets" / "resources" / "ticket-template-github.md"
@@ -74,7 +74,7 @@ class TestStarterPromptTemplates(unittest.TestCase):
         self.assertIn("**Verification:**", content)
         self.assertIn("**Guardrails:**", content)
 
-    def test_ticket_template_github_excision_of_starter_prompt(self):
+    def test_ticket_template_github_excision_of_starter_prompt(self) -> None:
         """[TC-02] GitHub ticket template completely excises legacy starter prompt section and /implement code block."""
         template_file = (
             REPO_ROOT / "skills" / "to-tickets" / "resources" / "ticket-template-github.md"
@@ -92,7 +92,7 @@ class TestStarterPromptTemplates(unittest.TestCase):
             "ticket-template-github.md must not contain /implement invocation block",
         )
 
-    def test_to_tickets_skill_zero_click_push(self):
+    def test_to_tickets_skill_zero_click_push(self) -> None:
         skill_file = REPO_ROOT / "skills" / "to-tickets" / "SKILL.md"
         self.assertTrue(skill_file.is_file(), "skills/to-tickets/SKILL.md must exist")
         content = skill_file.read_text(encoding="utf-8")
@@ -128,7 +128,7 @@ class TestStarterPromptTemplates(unittest.TestCase):
             "skills/implement/SKILL.md must specify Recommend-and-Stop termination",
         )
 
-    def test_code_review_skill_completion_handoff(self):
+    def test_code_review_skill_completion_handoff(self) -> None:
         skill_file = REPO_ROOT / "skills" / "code-review" / "SKILL.md"
         self.assertTrue(skill_file.is_file(), "skills/code-review/SKILL.md must exist")
         content = skill_file.read_text(encoding="utf-8")

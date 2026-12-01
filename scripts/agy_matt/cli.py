@@ -23,7 +23,14 @@ import subprocess
 import sys
 
 from . import PLUGIN_ROOT, bootstrap_plugin_runtime
-from .dag import DagCycleError, compute_active_frontier, parse_ticket_blockers
+from .dag import (
+    NON_TICKET_FILES,
+    TICKET_STEM_RE,
+    DagCycleError,
+    compute_active_frontier,
+    parse_ticket_blockers,
+    parse_ticket_markdown,
+)
 from .phase import (
     _normalize_eval_phase,
     reconcile_feature,
@@ -65,29 +72,6 @@ from .updater import (
 
 __all__ = ["build_parser", "main"]
 
-_NON_TICKET_FILES: frozenset[str] = frozenset(
-    {"readme.md", "index.md", "task-graph.md", "spec.md"}
-)
-_HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
-_TICKET_STEM_RE = re.compile(r"^([0-9]{1,3})(?:[-_.]|$)")
-_H1_TITLE_RE = re.compile(r"(?m)^#+\s+(.+)$")
-_FENCE_RE = re.compile(r"^[ \t]*`{3,}")
-_HTML_COMMENT_RE = re.compile(r"<!--.*?-->")
-_STATUS_LINE_RE = re.compile(
-    r"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*Status:\*\*|Status:)[ \t]*([^\n\r]+)$"
-)
-_BLOCKED_BY_LINE_RE = re.compile(
-    r"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*Blocked\s+by:\*\*|Blocked\s+by:)[ \t]*(.*)$"
-)
-_SEAM_LINE_RE = re.compile(
-    r"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*Seam:\*\*|Seam:)[ \t]*([^\n\r]+)$"
-)
-_COMMIT_LINE_RE = re.compile(
-    r"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*(?:Verified Commit|Verified Commit SHA|Commit SHA|Commit):\*\*|(?:Verified Commit|Verified Commit SHA|Commit SHA|Commit):)[ \t]*([^\n\r]+)$"
-)
-_STATUS_EMOJIS: tuple[str, ...] = ("✅", "🟡", "⏳", "⬜", "⚠️", "🔄", "⏭️")
-
-
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
@@ -98,79 +82,21 @@ def _ticket_sort_key(tid: str) -> tuple[int, int, str]:
     return (1, 0, tid)
 
 
-def _strip_status(raw: str) -> str:
-    no_comments = _HTML_COMMENT_RE.sub("", raw)
-    cleaned = no_comments.strip().strip("`*").strip()
-    for emoji in _STATUS_EMOJIS:
-        if cleaned.startswith(emoji):
-            cleaned = cleaned[len(emoji) :].strip()
-    return cleaned.split()[0].lower() if cleaned else "ready-for-agent"
-
-
-def _strip_fenced_blocks(content: str) -> str:
-    kept: list[str] = []
-    in_fence = False
-    for line in content.splitlines():
-        if _FENCE_RE.match(line):
-            in_fence = not in_fence
-            continue
-        if not in_fence:
-            kept.append(line)
-    return "\n".join(kept)
-
-
-def _extract_blockers_from_markdown(non_fenced: str) -> list[str]:
-    m_blockers = _BLOCKED_BY_LINE_RE.search(non_fenced)
-    if not m_blockers:
-        return []
-    inline_val = _HTML_COMMENT_RE.sub("", m_blockers.group(1)).strip()
-    if inline_val:
-        return parse_ticket_blockers(inline_val)
-    bullets: list[str] = []
-    for tail in non_fenced[m_blockers.end() :].splitlines():
-        stripped_tail = _HTML_COMMENT_RE.sub("", tail).strip()
-        if not stripped_tail and not bullets:
-            continue
-        if stripped_tail.startswith(("- ", "* ")):
-            bullets.append(stripped_tail)
-        else:
-            break
-    return parse_ticket_blockers("\n".join(bullets)) if bullets else []
-
-
 def _parse_bootstrap_ticket(md_path: Path, workspace_root: Path) -> tuple[str, TicketState]:
-    raw_text = md_path.read_text(encoding="utf-8").replace("\r\n", "\n")
-    non_fenced = _strip_fenced_blocks(raw_text)
+    meta = parse_ticket_markdown(md_path)
+    status = meta.status.split()[0].lower() if meta.status else "ready-for-agent"
+    commit_sha: str | None = meta.commit_sha
+    if commit_sha is not None:
+        try:
+            commit_sha = normalize_commit_sha(commit_sha, repo_dir=workspace_root)
+        except StateValidationError:
+            commit_sha = commit_sha.lower()
 
-    m_stem = _TICKET_STEM_RE.match(md_path.stem)
-    tid = f"{int(m_stem.group(1)):02d}" if m_stem else md_path.stem
-
-    m_title = _H1_TITLE_RE.search(non_fenced)
-    title = m_title.group(1).strip() if m_title else md_path.stem
-
-    m_status = _STATUS_LINE_RE.search(non_fenced)
-    status = _strip_status(m_status.group(1)) if m_status else "ready-for-agent"
-
-    blockers = _extract_blockers_from_markdown(non_fenced)
-
-    m_seam = _SEAM_LINE_RE.search(non_fenced)
-    seam = _HTML_COMMENT_RE.sub("", m_seam.group(1)).strip() if m_seam else ""
-
-    commit_sha: str | None = None
-    m_commit = _COMMIT_LINE_RE.search(non_fenced)
-    if m_commit:
-        raw_commit = _HTML_COMMENT_RE.sub("", m_commit.group(1)).strip("`*_ \t")
-        if raw_commit and raw_commit != "-" and _HEX_SHA_RE.fullmatch(raw_commit):
-            try:
-                commit_sha = normalize_commit_sha(raw_commit, repo_dir=workspace_root)
-            except StateValidationError:
-                commit_sha = raw_commit.lower()
-
-    return tid, TicketState(
+    return meta.tid, TicketState(
         file=md_path.name,
-        title=title,
-        blockers=blockers,
-        seam=seam,
+        title=meta.title,
+        blockers=list(meta.blockers),
+        seam=meta.seam,
         status=status,
         commitSha=commit_sha,
     )
@@ -222,7 +148,7 @@ def _bootstrap_feature_state(feature_dir: Path, workspace_root: Path) -> Feature
 
     tickets: dict[str, TicketState] = {}
     for md_path in sorted(confined_issues.glob("*.md")):
-        if md_path.name.lower() in _NON_TICKET_FILES:
+        if md_path.name.lower() in NON_TICKET_FILES:
             continue
         if md_path.is_symlink():
             raise PathConfinementError(f"Symlinked ticket file rejected: '{md_path}'")
@@ -322,7 +248,7 @@ def _normalize_ticket_key(state: FeatureState, raw_ref: str) -> str:
         cleaned = cleaned[6:]
     cleaned = cleaned.lstrip("#").strip()
     if cleaned.endswith(".md"):
-        m = _TICKET_STEM_RE.match(Path(cleaned).stem)
+        m = TICKET_STEM_RE.match(Path(cleaned).stem)
         if m:
             cleaned = m.group(1)
         else:

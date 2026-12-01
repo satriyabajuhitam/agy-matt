@@ -383,16 +383,37 @@ install_bundle_to_project() {
     exit 1
   fi
 
+  local tmp_target
+  tmp_target="$(mktemp -d "${plugins_dir}/.agy-matt.tmp.XXXXXX")"
+  if ! cp -R "${staging_dir}/." "${tmp_target}/"; then
+    rm -rf "${tmp_target}" 2>/dev/null || true
+    echo "Error: Failed to copy runtime bundle to staging path '${tmp_target}'" >&2
+    exit 1
+  fi
+  chmod 755 "${tmp_target}"
+
+  local backup_target=""
   if [[ -d "${plugin_target}" ]]; then
-    if ! rm -rf "${plugin_target}"; then
-      echo "Error: Failed to remove existing directory at ${plugin_target}" >&2
+    backup_target="${plugins_dir}/.agy-matt.bak.$$"
+    rm -rf "${backup_target}" 2>/dev/null || true
+    if ! mv "${plugin_target}" "${backup_target}"; then
+      rm -rf "${tmp_target}" 2>/dev/null || true
+      echo "Error: Failed to back up existing directory at '${plugin_target}'" >&2
       exit 1
     fi
   fi
 
-  if ! cp -R "${staging_dir}" "${plugin_target}"; then
+  if ! mv "${tmp_target}" "${plugin_target}"; then
+    if [[ -n "${backup_target}" && -d "${backup_target}" ]]; then
+      mv "${backup_target}" "${plugin_target}" 2>/dev/null || true
+    fi
+    rm -rf "${tmp_target}" 2>/dev/null || true
     echo "Error: Failed to copy runtime bundle to destination '${plugin_target}'" >&2
     exit 1
+  fi
+
+  if [[ -n "${backup_target}" && -d "${backup_target}" ]]; then
+    rm -rf "${backup_target}"
   fi
 
   echo "Updated project bundle: ${plugin_target}"

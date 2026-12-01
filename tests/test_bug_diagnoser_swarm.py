@@ -18,9 +18,10 @@ import traceback
 import unittest
 import unittest.mock
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Callable, TypedDict
+from typing import Any, Callable, TypedDict, overload
 
 from scripts.internal.verify_integrity import ManifestValidator, ValidationError
 
@@ -95,6 +96,22 @@ def validate_diagnostic_scope_flags(args: list[str] | str) -> str:
     if has_direct:
         return "direct"
     return "full"
+
+
+@overload
+def init_diagnostic_workspace(
+    repo_or_bug: Path | str,
+    bug_id_or_none: str,
+    base_dir: Path | None = None,
+) -> dict[str, Path]: ...
+
+
+@overload
+def init_diagnostic_workspace(
+    repo_or_bug: Path | str,
+    bug_id_or_none: None = None,
+    base_dir: Path | None = None,
+) -> Path: ...
 
 
 def init_diagnostic_workspace(
@@ -991,7 +1008,7 @@ def generate_probe_tag(prefix: str = "DEBUG") -> str:
     return f"[{prefix}-{token}]"
 
 
-def validate_workspace_paths(repo_root: Path | str, bug_id: str, paths: list[Path | str]) -> bool:
+def validate_workspace_paths(repo_root: Path | str, bug_id: str, paths: Sequence[Path | str]) -> bool:
     """
     Validates that all diagnostic scratch logs, trace captures, and patch diffs
     are written strictly inside .scratch/diagnostics/<bug-id>/ ([DISK-01]).
@@ -1353,7 +1370,9 @@ class TestDISKBugDiagnoserWorkspace(unittest.TestCase):
 
         orig_write_text = Path.write_text
         call_count = 0
-        def mocked_write_text(self_obj, text, *args, **kwargs):
+        def mocked_write_text(
+            self_obj: Path, text: str, *args: Any, **kwargs: Any
+        ) -> int:
             nonlocal call_count
             call_count += 1
             if call_count == 1:

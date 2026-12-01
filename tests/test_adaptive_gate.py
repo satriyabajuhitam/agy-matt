@@ -384,13 +384,13 @@ class TestAdaptiveGateUnit(unittest.TestCase):
             orig_load_state = getattr(gate_mod, "load_state", None)
             orig_load_exec = getattr(gate_mod, "_load_owned_execution_state", None)
             try:
-                gate_mod.load_state = None  # type: ignore[assignment]
-                gate_mod._load_owned_execution_state = None  # type: ignore[assignment]
+                setattr(gate_mod, "load_state", None)
+                setattr(gate_mod, "_load_owned_execution_state", None)
                 heal_res_no_mod = check_unsignaled_ticket_commits(repo_dir=ws)
                 self.assertFalse(heal_res_no_mod.get("healed"))
             finally:
-                gate_mod.load_state = orig_load_state  # type: ignore[assignment]
-                gate_mod._load_owned_execution_state = orig_load_exec  # type: ignore[assignment]
+                setattr(gate_mod, "load_state", orig_load_state)
+                setattr(gate_mod, "_load_owned_execution_state", orig_load_exec)
 
         # CLI subprocess exit 0 and {} stdout
         gate_py = REPO_ROOT / "scripts" / "internal" / "adaptive_gate.py"
@@ -2689,6 +2689,41 @@ class TestWorkspaceQualification(unittest.TestCase):
         self.assertFalse(is_qualified_workspace(12345))  # type: ignore[arg-type]
         self.assertFalse(is_qualified_workspace(""))
         self.assertFalse(is_qualified_workspace(Path("/non/existent/path/for/workspace/qualification")))
+
+    def test_anchor_rule_01_ignores_midline_status_prose_and_matches_anchored_metadata(self) -> None:
+        """[ANCHOR-RULE-01] Mid-line prose mentioning Status: in-progress must not trigger active-ticket detection."""
+        from scripts.internal.adaptive_gate import _discover_active_ticket_verification, _find_active_ticket
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir).resolve()
+            issues_dir = repo / ".scratch" / "demo-feat" / "issues"
+            issues_dir.mkdir(parents=True)
+            (repo / "run_check.py").write_text("print('ok')\n", encoding="utf-8")
+
+            # Ticket 01 has ready-for-agent metadata and only mentions Status: in-progress mid-line in prose
+            (issues_dir / "01-prose-only.md").write_text(
+                "# 01: Prose Mention\n"
+                "**Status:** ready-for-agent\n"
+                "**Verification:** `python3 run_check.py`\n\n"
+                "Note: Do not treat prose saying Status: in-progress or **Status:** in-progress as active.\n",
+                encoding="utf-8",
+            )
+            self.assertIsNone(_discover_active_ticket_verification(repo))
+            fdir, tid = _find_active_ticket([repo / ".scratch" / "demo-feat"], "feat: unrelated commit", "main")
+            self.assertIsNone(fdir)
+            self.assertIsNone(tid)
+
+            # Ticket 02 has start-of-line Status: in-progress metadata -> must be detected
+            (issues_dir / "02-anchored-active.md").write_text(
+                "# 02: Anchored Active\n"
+                "- **Status:** in-progress\n"
+                "**Verification:** `python3 run_check.py`\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(_discover_active_ticket_verification(repo), "python3 run_check.py")
+            fdir2, tid2 = _find_active_ticket([repo / ".scratch" / "demo-feat"], "feat: anchored active work", "main")
+            self.assertEqual(fdir2, repo / ".scratch" / "demo-feat")
+            self.assertEqual(tid2, "02")
 
 
 if __name__ == "__main__":

@@ -22,10 +22,14 @@ import time
 from typing import TextIO
 
 from .dag import (
+    NON_TICKET_FILES,
+    SEAM_LINE_RE,
+    TICKET_STEM_RE,
     DagCycleError,
     compute_active_frontier,
-    parse_ticket_blockers,
+    parse_ticket_markdown,
     strip_fenced_code_blocks,
+    strip_status_decorations,
     validate_dag,
 )
 from .phase import ReconciliationSummary, _ticket_sort_key, reconcile_feature
@@ -79,10 +83,6 @@ DEFAULT_MAX_CONCURRENCY: int = 5
 DEFAULT_SAFE_CONCURRENCY: int = 1
 
 _CONV_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")
-_SEAM_LINE_RE = re.compile(
-    r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*Seam:\*\*|Seam:)[ \t]*([^\n\r]+)$",
-    re.MULTILINE | re.IGNORECASE,
-)
 _MARKDOWN_LINK_RE = re.compile(r"^\[([^\]]+)\]\(([^)]+)\)")
 _RESOLVED_STATUSES: frozenset[str] = frozenset(
     {"resolved", "closed", "completed", "done"}
@@ -91,7 +91,6 @@ _IN_PROGRESS_STATUSES: frozenset[str] = frozenset({"in-progress", "in_progress"}
 _NON_SPAWNABLE_STATUSES: frozenset[str] = frozenset(
     {"wontfix", "escalated-to-human", "escalated", "needs-info", "ready-for-human"}
 )
-_STATUS_EMOJIS: tuple[str, ...] = ("✅", "🟡", "⏳", "⬜", "⚠️", "🔄", "⏭️")
 _SOURCE_PRIORITY: dict[str, int] = {
     "transcript.jsonl": 6,
     "execution-state.json": 5,
@@ -154,11 +153,7 @@ def _normalize_ticket_id(ticket_id: str) -> str:
 
 
 def _strip_status(raw_status: str) -> str:
-    cleaned = raw_status.strip().strip("`*_ ")
-    for prefix in _STATUS_EMOJIS:
-        if cleaned.startswith(prefix):
-            cleaned = cleaned[len(prefix) :].strip("`*_ ")
-    return cleaned.lower().replace(" ", "-")
+    return strip_status_decorations(raw_status).lower().replace(" ", "-")
 
 
 def _is_resolved(raw_status: str) -> bool:
@@ -662,7 +657,7 @@ def _get_ticket_seam_file(
         try:
             if ticket_path.is_file():
                 non_fenced = strip_fenced_code_blocks(ticket_path.read_text(encoding="utf-8"))
-                m = _SEAM_LINE_RE.search(non_fenced)
+                m = SEAM_LINE_RE.search(non_fenced)
                 if m:
                     raw_seam = m.group(1).strip()
         except (PermissionError, OSError):
@@ -1229,18 +1224,6 @@ def run_multi_wave_loop(
         sleeper(poll_interval)
 
 
-_NON_TICKET_FILES: frozenset[str] = frozenset(
-    {"readme.md", "index.md", "task-graph.md", "spec.md"}
-)
-_TICKET_STEM_RE = re.compile(r"^([0-9]{1,3})(?:[-_.]|$)")
-_H1_TITLE_RE = re.compile(r"(?m)^#+\s+(.+)$")
-_STATUS_LINE_RE = re.compile(
-    r"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*Status:\*\*|Status:)[ \t]*([^\n\r]+)$"
-)
-_BLOCKED_BY_LINE_RE = re.compile(
-    r"(?im)^[ \t]*(?:[-*][ \t]+)?(?:\*\*Blocked\s+by:\*\*|Blocked\s+by:)[ \t]*(.*)$"
-)
-_HTML_COMMENT_RE = re.compile(r"<!--.*?-->")
 _UUID_RE = re.compile(
     r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
 )
@@ -1600,33 +1583,19 @@ def _bootstrap_spawn_state(feature_dir: Path, workspace_root: Path) -> FeatureSt
 
     tickets: dict[str, TicketState] = {}
     for md_path in sorted(confined_issues.glob("*.md")):
-        if md_path.name.lower() in _NON_TICKET_FILES:
+        if md_path.name.lower() in NON_TICKET_FILES:
             continue
         if md_path.is_symlink():
             raise PathConfinementError(f"Symlinked ticket file rejected: '{md_path}'")
         if not md_path.is_file():
             continue
-        raw_text = md_path.read_text(encoding="utf-8").replace("\r\n", "\n")
-        non_fenced = strip_fenced_code_blocks(raw_text)
-        m_stem = _TICKET_STEM_RE.match(md_path.stem)
-        tid = f"{int(m_stem.group(1)):02d}" if m_stem else md_path.stem
-        m_title = _H1_TITLE_RE.search(non_fenced)
-        title = m_title.group(1).strip() if m_title else md_path.stem
-        m_status = _STATUS_LINE_RE.search(non_fenced)
-        status = _strip_status(m_status.group(1)) if m_status else "ready-for-agent"
-        m_block = _BLOCKED_BY_LINE_RE.search(non_fenced)
-        blockers = (
-            parse_ticket_blockers(_HTML_COMMENT_RE.sub("", m_block.group(1)).strip())
-            if m_block
-            else []
-        )
-        m_seam = _SEAM_LINE_RE.search(non_fenced)
-        seam = _HTML_COMMENT_RE.sub("", m_seam.group(1)).strip() if m_seam else ""
-        tickets[tid] = TicketState(
+        meta = parse_ticket_markdown(md_path)
+        status = _strip_status(meta.status) or "ready-for-agent"
+        tickets[meta.tid] = TicketState(
             file=md_path.name,
-            title=title,
-            blockers=blockers,
-            seam=seam,
+            title=meta.title,
+            blockers=list(meta.blockers),
+            seam=meta.seam,
             status=status,
             commitSha=None,
         )
@@ -1676,7 +1645,7 @@ def _parse_explicit_targets(raw_items: Sequence[str]) -> list[str]:
             if clean.lower().startswith(("ticket-", "tiket-")):
                 clean = clean.split("-", 1)[1].strip()
             if clean.endswith(".md"):
-                m_stem = _TICKET_STEM_RE.match(Path(clean).stem)
+                m_stem = TICKET_STEM_RE.match(Path(clean).stem)
                 clean = f"{int(m_stem.group(1)):02d}" if m_stem else Path(clean).stem
             elif clean.isdigit():
                 clean = f"{int(clean):02d}"

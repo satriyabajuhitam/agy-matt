@@ -23,29 +23,21 @@ from scripts.internal.verify_integrity import (
     CANONICAL_REPO_PREFIX,
     FrontmatterParseError,
     FrontmatterValidator,
+    LinkIntegrityValidator,
+    ManifestValidator,
     PERMITTED_MANIFEST_KEYS,
     ValidationError,
     parse_frontmatter,
     run_integrity_check,
 )
 
-try:
-    from scripts.internal.verify_integrity import ManifestValidator
-except ImportError:
-    ManifestValidator = None
-
-try:
-    from scripts.internal.verify_integrity import LinkIntegrityValidator
-except ImportError:
-    LinkIntegrityValidator = None
-
 
 class TestFrontmatterParser(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         if parse_frontmatter is None:
             self.fail("scripts.internal.verify_integrity module could not be imported (RED phase)")
 
-    def test_parse_valid_frontmatter_simple(self):
+    def test_parse_valid_frontmatter_simple(self) -> None:
         text = """---
 name: my-skill
 description: A short description
@@ -56,7 +48,7 @@ description: A short description
         self.assertEqual(data.get("name"), "my-skill")
         self.assertEqual(data.get("description"), "A short description")
 
-    def test_parse_folded_scalar(self):
+    def test_parse_folded_scalar(self) -> None:
         text = """---
 name: complex-skill
 description: >-
@@ -67,10 +59,10 @@ description: >-
 """
         data = parse_frontmatter(text)
         self.assertEqual(data.get("name"), "complex-skill")
-        self.assertIn("First line of description.", data.get("description", ""))
-        self.assertIn("Second line of description.", data.get("description", ""))
+        self.assertIn("First line of description.", str(data.get("description", "")))
+        self.assertIn("Second line of description.", str(data.get("description", "")))
 
-    def test_parse_list_and_booleans(self):
+    def test_parse_list_and_booleans(self) -> None:
         text = """---
 name: agent-one
 description: Description
@@ -87,24 +79,24 @@ mainAgent: false
         self.assertIs(data.get("subagent"), True)
         self.assertIs(data.get("mainAgent"), False)
 
-    def test_missing_frontmatter_raises_error(self):
+    def test_missing_frontmatter_raises_error(self) -> None:
         text = "# No frontmatter here"
         with self.assertRaises(FrontmatterParseError):
             parse_frontmatter(text)
 
-    def test_unclosed_frontmatter_raises_error(self):
+    def test_unclosed_frontmatter_raises_error(self) -> None:
         text = "---\nname: unclosed\n"
         with self.assertRaises(FrontmatterParseError):
             parse_frontmatter(text)
 
 
 class TestFrontmatterValidator(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         if FrontmatterValidator is None:
             self.fail("FrontmatterValidator could not be imported (RED phase)")
         self.validator = FrontmatterValidator()
 
-    def test_validate_skill_clean(self):
+    def test_validate_skill_clean(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             skill_dir = Path(tmpdir) / "skills" / "sample-skill"
             skill_dir.mkdir(parents=True)
@@ -116,7 +108,7 @@ class TestFrontmatterValidator(unittest.TestCase):
             errors = self.validator.validate_skill(skill_file)
             self.assertEqual(errors, [])
 
-    def test_validate_skill_name_mismatch(self):
+    def test_validate_skill_name_mismatch(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             skill_dir = Path(tmpdir) / "skills" / "sample-skill"
             skill_dir.mkdir(parents=True)
@@ -128,7 +120,7 @@ class TestFrontmatterValidator(unittest.TestCase):
             errors = self.validator.validate_skill(skill_file)
             self.assertTrue(any("Strict Naming Invariant" in err.message for err in errors))
 
-    def test_validate_skill_missing_description(self):
+    def test_validate_skill_missing_description(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             skill_dir = Path(tmpdir) / "skills" / "sample-skill"
             skill_dir.mkdir(parents=True)
@@ -140,7 +132,7 @@ class TestFrontmatterValidator(unittest.TestCase):
             errors = self.validator.validate_skill(skill_file)
             self.assertTrue(any("description" in err.message for err in errors))
 
-    def test_validate_skill_trigger_phrase_enforcement(self):
+    def test_validate_skill_trigger_phrase_enforcement(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             skill_dir = Path(tmpdir) / "skills" / "sample-skill"
             skill_dir.mkdir(parents=True)
@@ -171,7 +163,7 @@ class TestFrontmatterValidator(unittest.TestCase):
                 trigger_errors = [e for e in errors if e.category == "TRIGGER_PHRASE_MISSING"]
                 self.assertEqual(trigger_errors, [], f"Trigger '{trigger_desc}' should have passed")
 
-    def test_validate_core_operational_skill_sections(self):
+    def test_validate_core_operational_skill_sections(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             skills_dir = Path(tmpdir) / "skills"
 
@@ -222,7 +214,7 @@ class TestFrontmatterValidator(unittest.TestCase):
             section_errors = [e for e in errors if e.category == "MISSING_SECTION"]
             self.assertEqual(section_errors, [])
 
-    def test_skill_edge_prog_disc_01_runbook_sequence_and_milestones(self):
+    def test_skill_edge_prog_disc_01_runbook_sequence_and_milestones(self) -> None:
         """[EDGE-PROG-DISC-01] Runbook sequence and milestone contract preservation across progressive disclosure."""
         implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
         diag_path = REPO_ROOT / "skills" / "diagnosing-bugs" / "SKILL.md"
@@ -263,7 +255,7 @@ class TestFrontmatterValidator(unittest.TestCase):
         self.assertIn("--diagnose-only", diag_text)
         self.assertIn("--direct", diag_text)
 
-    def test_skill_err_prog_disc_02_line_count_ceiling_exceeded(self):
+    def test_skill_err_prog_disc_02_line_count_ceiling_exceeded(self) -> None:
         """[ERR-PROG-DISC-02] Primary skill line count ceiling overflow triggers SKILL_LINE_COUNT_EXCEEDED."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -293,7 +285,7 @@ class TestFrontmatterValidator(unittest.TestCase):
             mv_line_errors = [e for e in mv_errors if e.category == "SKILL_LINE_COUNT_EXCEEDED"]
             self.assertEqual(len(mv_line_errors), 1)
 
-    def test_skill_err_prog_disc_02_frontmatter_validation_failure(self):
+    def test_skill_err_prog_disc_02_frontmatter_validation_failure(self) -> None:
         """[ERR-PROG-DISC-02] Primary skill frontmatter violation triggers SKILL_FRONTMATTER_INVALID."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -335,31 +327,31 @@ class TestFrontmatterValidator(unittest.TestCase):
             self.assertTrue(len(mv_fm_errors) > 0)
 
 
-    def test_validate_agent_clean(self):
+    def test_validate_agent_clean(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             agent_dir = Path(tmpdir) / "agents"
             agent_dir.mkdir(parents=True)
             agent_file = agent_dir / "sample-agent.md"
             agent_file.write_text(
-                "---\nname: sample-agent\ndescription: Valid agent\nmodel: inherit\ntools:\n  - view_file\n---\n# Prompt\n",
+                "---\nname: sample-agent\ndescription: Valid agent\nmodel: inherit\ntools:\n  - read_file\n---\n# Prompt\n",
                 encoding="utf-8",
             )
             errors = self.validator.validate_agent(agent_file)
             self.assertEqual(errors, [])
 
-    def test_validate_agent_name_mismatch(self):
+    def test_validate_agent_name_mismatch(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             agent_dir = Path(tmpdir) / "agents"
             agent_dir.mkdir(parents=True)
             agent_file = agent_dir / "sample-agent.md"
             agent_file.write_text(
-                "---\nname: wrong-agent-name\ndescription: Valid agent\nmodel: inherit\ntools:\n  - view_file\n---\n# Prompt\n",
+                "---\nname: wrong-agent-name\ndescription: Valid agent\nmodel: inherit\ntools:\n  - read_file\n---\n# Prompt\n",
                 encoding="utf-8",
             )
             errors = self.validator.validate_agent(agent_file)
             self.assertTrue(any("Strict Naming Invariant" in err.message for err in errors))
 
-    def test_validate_agent_missing_tools(self):
+    def test_validate_agent_missing_tools(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             agent_dir = Path(tmpdir) / "agents"
             agent_dir.mkdir(parents=True)
@@ -406,7 +398,7 @@ class TestFrontmatterValidator(unittest.TestCase):
                     agent_dir.mkdir(parents=True)
                     agent_file = agent_dir / filename
                     agent_file.write_text(
-                        f"---\nname: {stem}\ndescription: Test agent\n{model_line}tools:\n  - view_file\n---\n# Prompt\n",
+                        f"---\nname: {stem}\ndescription: Test agent\n{model_line}tools:\n  - read_file\n---\n# Prompt\n",
                         encoding="utf-8",
                     )
                     errors = self.validator.validate_agent(agent_file)
@@ -430,7 +422,7 @@ class TestFrontmatterValidator(unittest.TestCase):
             self.assertEqual(proc.returncode, 1)
             self.assertIn("AGENT_MODEL_POLICY_VIOLATION", proc.stdout + proc.stderr)
 
-    def test_skills_harmonized_slicing_content(self):
+    def test_skills_harmonized_slicing_content(self) -> None:
         to_tickets = REPO_ROOT / "skills" / "to-tickets" / "SKILL.md"
 
         if to_tickets.exists():
@@ -441,12 +433,12 @@ class TestFrontmatterValidator(unittest.TestCase):
 
 
 class TestManifestValidator(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         if ManifestValidator is None:
             self.fail("ManifestValidator could not be imported (RED phase)")
         self.validator = ManifestValidator()
 
-    def test_validate_manifest_clean(self):
+    def test_validate_manifest_clean(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             skills_dir = tmppath / "skills"
@@ -472,7 +464,7 @@ class TestManifestValidator(unittest.TestCase):
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
             self.assertEqual(errors, [])
 
-    def test_validate_manifest_unrecognized_key(self):
+    def test_validate_manifest_unrecognized_key(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             skills_dir = tmppath / "skills"
@@ -490,7 +482,7 @@ class TestManifestValidator(unittest.TestCase):
             self.assertTrue(any(err.category == "ILLEGAL_MANIFEST_FIELD" and "unknownCustomKey" in err.message for err in errors))
             self.assertTrue(any(err.category == "ILLEGAL_MANIFEST_FIELD" and "extraProp" in err.message for err in errors))
 
-    def test_validate_manifest_name_mismatch(self):
+    def test_validate_manifest_name_mismatch(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             skills_dir = tmppath / "skills"
@@ -505,7 +497,7 @@ class TestManifestValidator(unittest.TestCase):
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
             self.assertTrue(any(err.category == "MANIFEST_NAME_MISMATCH" for err in errors))
 
-    def test_validate_manifest_orphaned_suggested_prompt(self):
+    def test_validate_manifest_orphaned_suggested_prompt(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             skills_dir = tmppath / "skills"
@@ -521,7 +513,7 @@ class TestManifestValidator(unittest.TestCase):
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
             self.assertTrue(any(err.category == "ORPHANED_SUGGESTED_PROMPT" and "missing-skill" in err.message for err in errors))
 
-    def test_validate_manifest_malformed_json(self):
+    def test_validate_manifest_malformed_json(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             skills_dir = tmppath / "skills"
@@ -530,7 +522,7 @@ class TestManifestValidator(unittest.TestCase):
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
             self.assertTrue(any(err.category == "MANIFEST_MALFORMED" for err in errors))
 
-    def test_validate_manifest_missing_name(self):
+    def test_validate_manifest_missing_name(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             skills_dir = tmppath / "skills"
@@ -539,7 +531,7 @@ class TestManifestValidator(unittest.TestCase):
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
             self.assertTrue(any(err.category == "MISSING_FIELD" and "name" in err.message for err in errors))
 
-    def test_validate_manifest_rejects_retired_skills_and_agents_keys(self):
+    def test_validate_manifest_rejects_retired_skills_and_agents_keys(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             skills_dir = tmppath / "skills"
@@ -597,12 +589,12 @@ class TestDualManifestValidator(unittest.TestCase):
     Comprehensive tests for official v1 plugin.json schema & binary PNG IHDR validation.
     """
 
-    def setUp(self):
+    def setUp(self) -> None:
         if ManifestValidator is None:
             self.fail("ManifestValidator could not be imported (RED phase)")
         self.validator = ManifestValidator()
 
-    def test_dual_manifest_permitted_keys_and_valid_clean(self):
+    def test_dual_manifest_permitted_keys_and_valid_clean(self) -> None:
         """[MANIFEST-03] Valid v1 manifest declaring $schema and logo conforms with zero errors; retired keys are excluded."""
         self.assertIn("logo", PERMITTED_MANIFEST_KEYS)
         self.assertIn("$schema", PERMITTED_MANIFEST_KEYS)
@@ -635,7 +627,7 @@ class TestDualManifestValidator(unittest.TestCase):
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
             self.assertEqual(errors, [])
 
-    def test_dual_manifest_omitted_optional_v1_fields_and_missing_name(self):
+    def test_dual_manifest_omitted_optional_v1_fields_and_missing_name(self) -> None:
         """[STRUCT-GATE-01] Valid v1 metadata fields pass with $schema + logo; omitting name triggers MISSING_FIELD."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -663,7 +655,7 @@ class TestDualManifestValidator(unittest.TestCase):
             missing_errors = self.validator.validate_manifest(manifest_file, skills_dir)
             self.assertTrue(any(err.category == "MISSING_FIELD" and "name" in err.message for err in missing_errors))
 
-    def test_dual_manifest_non_string_types(self):
+    def test_dual_manifest_non_string_types(self) -> None:
         """[ERR-MANIFEST-03] Non-string types for logo or $schema raise MALFORMED_FIELD."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -683,7 +675,7 @@ class TestDualManifestValidator(unittest.TestCase):
             self.assertTrue(any(err.category == "MALFORMED_FIELD" and "logo" in err.message for err in errors))
             self.assertTrue(any(err.category == "MALFORMED_FIELD" and "$schema" in err.message for err in errors))
 
-    def test_dual_manifest_path_traversal_and_absolute(self):
+    def test_dual_manifest_path_traversal_and_absolute(self) -> None:
         """[ERR-MANIFEST-03] Absolute paths or parent traversal '..' in logo raise PATH_CONFINEMENT_VIOLATION."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -703,7 +695,7 @@ class TestDualManifestValidator(unittest.TestCase):
                 errors = self.validator.validate_manifest(manifest_file, skills_dir)
                 self.assertTrue(any(err.category == "PATH_CONFINEMENT_VIOLATION" and "logo" in err.message for err in errors))
 
-    def test_dual_manifest_missing_target_file(self):
+    def test_dual_manifest_missing_target_file(self) -> None:
         """[ERR-MANIFEST-03] Non-existent logo target raises FILE_NOT_FOUND error."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -722,7 +714,7 @@ class TestDualManifestValidator(unittest.TestCase):
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
             self.assertTrue(any(err.category == "FILE_NOT_FOUND" and "missing.png" in err.message for err in errors))
 
-    def test_dual_manifest_truncated_png_header(self):
+    def test_dual_manifest_truncated_png_header(self) -> None:
         """[ERR-MANIFEST-03] PNG payload < 26 bytes raises INVALID_ICON_FORMAT without struct.error or IndexError."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -747,7 +739,7 @@ class TestDualManifestValidator(unittest.TestCase):
                 errors = self.validator.validate_manifest(manifest_file, skills_dir)
                 self.assertTrue(any(err.category == "INVALID_ICON_FORMAT" for err in errors))
 
-    def test_dual_manifest_non_png_signature(self):
+    def test_dual_manifest_non_png_signature(self) -> None:
         """[ERR-MANIFEST-03] Non-PNG signature bytes raise INVALID_ICON_FORMAT."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -770,7 +762,7 @@ class TestDualManifestValidator(unittest.TestCase):
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
             self.assertTrue(any(err.category == "INVALID_ICON_FORMAT" for err in errors))
 
-    def test_dual_manifest_non_ihdr_first_chunk(self):
+    def test_dual_manifest_non_ihdr_first_chunk(self) -> None:
         """[ERR-MANIFEST-03] First chunk other than IHDR raises INVALID_ICON_FORMAT."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -793,7 +785,7 @@ class TestDualManifestValidator(unittest.TestCase):
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
             self.assertTrue(any(err.category == "INVALID_ICON_FORMAT" and "IHDR" in err.message for err in errors))
 
-    def test_dual_manifest_invalid_dimensions(self):
+    def test_dual_manifest_invalid_dimensions(self) -> None:
         """[ERR-MANIFEST-03] Icon dimensions other than 256x256 raise INVALID_ICON_GEOMETRY."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -816,7 +808,7 @@ class TestDualManifestValidator(unittest.TestCase):
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
             self.assertTrue(any(err.category == "INVALID_ICON_GEOMETRY" and "128x256" in err.message for err in errors))
 
-    def test_dual_manifest_invalid_bit_depth_and_color_type(self):
+    def test_dual_manifest_invalid_bit_depth_and_color_type(self) -> None:
         """[ERR-MANIFEST-03] Bit depth other than 8 or color type other than 6 raise dedicated errors."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -840,7 +832,7 @@ class TestDualManifestValidator(unittest.TestCase):
             self.assertTrue(any(err.category == "INVALID_ICON_BIT_DEPTH" for err in errors))
             self.assertTrue(any(err.category == "INVALID_ICON_COLOR_TYPE" for err in errors))
 
-    def test_dual_manifest_file_size_exceeded(self):
+    def test_dual_manifest_file_size_exceeded(self) -> None:
         """[ERR-MANIFEST-03] PNG size >= 15360 bytes (15 KB) raises INVALID_ICON_SIZE."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -863,7 +855,7 @@ class TestDualManifestValidator(unittest.TestCase):
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
             self.assertTrue(any(err.category == "INVALID_ICON_SIZE" for err in errors))
 
-    def test_dual_manifest_hooks_malformed_json_or_non_object(self):
+    def test_dual_manifest_hooks_malformed_json_or_non_object(self) -> None:
         """[ERR-MANIFEST-03] Malformed JSON or non-object root in hooks.json raises HOOKS_MALFORMED."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -892,7 +884,7 @@ class TestDualManifestValidator(unittest.TestCase):
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
             self.assertTrue(any(err.category == "HOOKS_MALFORMED" for err in errors))
 
-    def test_dual_manifest_hooks_invalid_utf8_encoding(self):
+    def test_dual_manifest_hooks_invalid_utf8_encoding(self) -> None:
         """[ERR-MANIFEST-03] Non-UTF8 binary bytes in hooks.json returns HOOKS_MALFORMED without unhandled exception."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -916,7 +908,7 @@ class TestDualManifestValidator(unittest.TestCase):
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
             self.assertTrue(any(err.category == "HOOKS_MALFORMED" for err in errors))
 
-    def test_dual_manifest_symlink_escape_outside_root(self):
+    def test_dual_manifest_symlink_escape_outside_root(self) -> None:
         """[ERR-MANIFEST-03] Symlink targets escaping plugin root raise PATH_CONFINEMENT_VIOLATION."""
         with tempfile.TemporaryDirectory() as outside_dir, tempfile.TemporaryDirectory() as plugin_dir:
             outside_icon = Path(outside_dir) / "outside.png"
@@ -942,7 +934,7 @@ class TestDualManifestValidator(unittest.TestCase):
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
             self.assertTrue(any(err.category == "PATH_CONFINEMENT_VIOLATION" for err in errors))
 
-    def test_dual_manifest_windows_drive_absolute_path(self):
+    def test_dual_manifest_windows_drive_absolute_path(self) -> None:
         """[ERR-MANIFEST-03] Windows drive absolute path patterns raise PATH_CONFINEMENT_VIOLATION."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -962,7 +954,7 @@ class TestDualManifestValidator(unittest.TestCase):
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
             self.assertTrue(any(err.category == "PATH_CONFINEMENT_VIOLATION" and "logo" in err.message for err in errors))
 
-    def test_dual_manifest_logo_target_png_validation(self):
+    def test_dual_manifest_logo_target_png_validation(self) -> None:
         """[ERR-MANIFEST-03] Invalid PNG format in logo target is validated and reported."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -984,7 +976,7 @@ class TestDualManifestValidator(unittest.TestCase):
             errors = self.validator.validate_manifest(manifest_file, skills_dir)
             self.assertTrue(any(err.category == "INVALID_ICON_FORMAT" for err in errors))
 
-    def test_err_manifest_02_manifest_and_assets_io_error_handling(self):
+    def test_err_manifest_02_manifest_and_assets_io_error_handling(self) -> None:
         """[ERR-MANIFEST-02] OSError during plugin.json, icon.png, or hooks.json read safely returns FILE_READ_ERROR."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -1098,12 +1090,12 @@ class TestDualManifestValidator(unittest.TestCase):
 
 
 class TestHooksValidator(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         if ManifestValidator is None:
             self.fail("ManifestValidator could not be imported (RED phase)")
         self.validator = ManifestValidator()
 
-    def test_validate_hooks_clean(self):
+    def test_validate_hooks_clean(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             hooks_file = Path(tmpdir) / "hooks.json"
             hooks_file.write_text(
@@ -1123,7 +1115,7 @@ class TestHooksValidator(unittest.TestCase):
             errors = self.validator.validate_hooks(hooks_file)
             self.assertEqual(errors, [])
 
-    def test_validate_hooks_empty_command(self):
+    def test_validate_hooks_empty_command(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             hooks_file = Path(tmpdir) / "hooks.json"
             hooks_file.write_text(
@@ -1142,7 +1134,7 @@ class TestHooksValidator(unittest.TestCase):
             errors = self.validator.validate_hooks(hooks_file)
             self.assertTrue(any(err.category == "HOOKS_MALFORMED_COMMAND" for err in errors))
 
-    def test_validate_hooks_missing_command(self):
+    def test_validate_hooks_missing_command(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             hooks_file = Path(tmpdir) / "hooks.json"
             hooks_file.write_text(
@@ -1160,14 +1152,14 @@ class TestHooksValidator(unittest.TestCase):
             errors = self.validator.validate_hooks(hooks_file)
             self.assertTrue(any(err.category == "HOOKS_MALFORMED_COMMAND" for err in errors))
 
-    def test_validate_hooks_malformed_json(self):
+    def test_validate_hooks_malformed_json(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             hooks_file = Path(tmpdir) / "hooks.json"
             hooks_file.write_text('{ bad json', encoding="utf-8")
             errors = self.validator.validate_hooks(hooks_file)
             self.assertTrue(any(err.category == "HOOKS_MALFORMED" for err in errors))
 
-    def test_validate_hooks_with_timeout_and_valid_script(self):
+    def test_validate_hooks_with_timeout_and_valid_script(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             scripts_dir = tmppath / "scripts"
@@ -1195,7 +1187,7 @@ class TestHooksValidator(unittest.TestCase):
             errors = self.validator.validate_hooks(hooks_file)
             self.assertEqual(errors, [])
 
-    def test_validate_hooks_missing_local_script(self):
+    def test_validate_hooks_missing_local_script(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             hooks_file = Path(tmpdir) / "hooks.json"
             hooks_file.write_text(
@@ -1215,7 +1207,7 @@ class TestHooksValidator(unittest.TestCase):
             errors = self.validator.validate_hooks(hooks_file)
             self.assertTrue(any(err.category == "HOOKS_MISSING_SCRIPT" for err in errors))
 
-    def test_validate_hooks_invalid_timeout(self):
+    def test_validate_hooks_invalid_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             hooks_file = Path(tmpdir) / "hooks.json"
             hooks_file.write_text(
@@ -1235,7 +1227,7 @@ class TestHooksValidator(unittest.TestCase):
             errors = self.validator.validate_hooks(hooks_file)
             self.assertTrue(any(err.category == "HOOKS_MALFORMED_TIMEOUT" for err in errors))
 
-    def test_validate_hooks_invalid_type(self):
+    def test_validate_hooks_invalid_type(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             hooks_file = Path(tmpdir) / "hooks.json"
             hooks_file.write_text(
@@ -1254,7 +1246,7 @@ class TestHooksValidator(unittest.TestCase):
             errors = self.validator.validate_hooks(hooks_file)
             self.assertTrue(any(err.category == "HOOKS_MALFORMED_TYPE" for err in errors))
 
-    def test_validate_hooks_grouped_post_tool_use(self):
+    def test_validate_hooks_grouped_post_tool_use(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             hooks_file = Path(tmpdir) / "hooks.json"
             hooks_file.write_text(
@@ -1280,7 +1272,7 @@ class TestHooksValidator(unittest.TestCase):
             errors = self.validator.validate_hooks(hooks_file)
             self.assertEqual(errors, [])
 
-    def test_validate_hooks_grouped_invalid_matcher(self):
+    def test_validate_hooks_grouped_invalid_matcher(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             hooks_file = Path(tmpdir) / "hooks.json"
             hooks_file.write_text(
@@ -1303,7 +1295,7 @@ class TestHooksValidator(unittest.TestCase):
             errors = self.validator.validate_hooks(hooks_file)
             self.assertTrue(any(err.category == "HOOKS_MALFORMED_MATCHER" for err in errors))
 
-    def test_validate_hooks_grouped_missing_hooks(self):
+    def test_validate_hooks_grouped_missing_hooks(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             hooks_file = Path(tmpdir) / "hooks.json"
             hooks_file.write_text(
@@ -1321,7 +1313,7 @@ class TestHooksValidator(unittest.TestCase):
             errors = self.validator.validate_hooks(hooks_file)
             self.assertTrue(any(err.category == "HOOKS_MALFORMED_GROUP" for err in errors))
 
-    def test_validate_gate_config_clean(self):
+    def test_validate_gate_config_clean(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             config_file = Path(tmpdir) / "matt-gate.json"
             config_file.write_text(
@@ -1338,7 +1330,7 @@ class TestHooksValidator(unittest.TestCase):
             errors = self.validator.validate_gate_config(config_file)
             self.assertEqual(errors, [])
 
-    def test_validate_gate_config_invalid_types(self):
+    def test_validate_gate_config_invalid_types(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             config_file = Path(tmpdir) / "matt-gate.json"
             config_file.write_text(
@@ -1354,19 +1346,19 @@ class TestHooksValidator(unittest.TestCase):
 
 
 class TestTemplateValidator(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         if ManifestValidator is None:
             self.fail("ManifestValidator could not be imported (RED phase)")
         self.validator = ManifestValidator()
 
-    def test_validate_templates_live_repo(self):
+    def test_validate_templates_live_repo(self) -> None:
         templates_dir = REPO_ROOT / "templates"
         self.assertTrue(templates_dir.exists(), "templates/ directory does not exist")
         count, errors = self.validator.validate_templates(templates_dir)
         self.assertEqual(errors, [], f"Expected 0 errors in templates, got: {errors}")
         self.assertGreaterEqual(count, 3)
 
-    def test_validate_templates_malformed_json(self):
+    def test_validate_templates_malformed_json(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             bad_json = tmppath / "bad.json"
@@ -1375,7 +1367,7 @@ class TestTemplateValidator(unittest.TestCase):
             self.assertEqual(count, 1)
             self.assertTrue(any(err.category == "TEMPLATE_MALFORMED_JSON" for err in errors))
 
-    def test_validate_templates_non_dict_root(self):
+    def test_validate_templates_non_dict_root(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             arr_json = tmppath / "array.json"
@@ -1384,13 +1376,13 @@ class TestTemplateValidator(unittest.TestCase):
             self.assertEqual(count, 1)
             self.assertTrue(any(err.category == "TEMPLATE_MALFORMED_JSON" for err in errors))
 
-    def test_validate_template_assets_live_repo(self):
+    def test_validate_template_assets_live_repo(self) -> None:
         templates_dir = REPO_ROOT / "templates"
         self.assertTrue(templates_dir.exists())
         errors = self.validator.validate_template_assets(templates_dir)
         self.assertEqual(errors, [], f"Expected 0 errors in live template assets, got: {errors}")
 
-    def test_validate_template_assets_missing_file(self):
+    def test_validate_template_assets_missing_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             # Create 2 of 3 required assets, leaving out report-tokens.css
@@ -1399,7 +1391,7 @@ class TestTemplateValidator(unittest.TestCase):
             errors = self.validator.validate_template_assets(tmppath)
             self.assertTrue(any(err.category == "TEMPLATE_NOT_FOUND" and "report-tokens.css" in err.message for err in errors))
 
-    def test_validate_template_assets_empty_file(self):
+    def test_validate_template_assets_empty_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             (tmppath / "report-template.html").write_text("   \n  \n", encoding="utf-8")
@@ -1408,7 +1400,7 @@ class TestTemplateValidator(unittest.TestCase):
             errors = self.validator.validate_template_assets(tmppath)
             self.assertTrue(any(err.category == "TEMPLATE_EMPTY" and "report-template.html" in err.message for err in errors))
 
-    def test_validate_templates_check_core_assets_does_not_duplicate_empty_error(self):
+    def test_validate_templates_check_core_assets_does_not_duplicate_empty_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             (tmppath / "report-template.html").write_text("   \n", encoding="utf-8")
@@ -1418,7 +1410,7 @@ class TestTemplateValidator(unittest.TestCase):
             empty_errors = [err for err in errors if err.category == "TEMPLATE_EMPTY" and "report-template.html" in err.message]
             self.assertEqual(len(empty_errors), 1, "TEMPLATE_EMPTY must be reported exactly once without duplicate diagnostic reporting")
 
-    def test_validate_templates_scans_html_and_css(self):
+    def test_validate_templates_scans_html_and_css(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             (tmppath / "valid.json").write_text('{"key": "val"}', encoding="utf-8")
@@ -1428,7 +1420,7 @@ class TestTemplateValidator(unittest.TestCase):
             self.assertEqual(count, 3)
             self.assertEqual(errors, [])
 
-    def test_validate_templates_scans_clean_typescript(self):
+    def test_validate_templates_scans_clean_typescript(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             (tmppath / "transformer.ts").write_text(
@@ -1439,7 +1431,7 @@ class TestTemplateValidator(unittest.TestCase):
             self.assertEqual(count, 1)
             self.assertEqual(errors, [])
 
-    def test_validate_templates_detects_banned_typescript_patterns(self):
+    def test_validate_templates_detects_banned_typescript_patterns(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             # File with double-casting
@@ -1465,7 +1457,7 @@ class TestTemplateValidator(unittest.TestCase):
             self.assertTrue(any("any" in err.message for err in banned_errors))
             self.assertTrue(any("compiler suppression" in err.message for err in banned_errors))
 
-    def test_template_duplicate_asset_detection(self):
+    def test_template_duplicate_asset_detection(self) -> None:
         """[ERR-SELF-CONT-02] Detects duplicate template assets in deprecated root and local skill resources."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -1484,7 +1476,7 @@ class TestTemplateValidator(unittest.TestCase):
             self.assertTrue(len(dup_errors) >= 1, "Must detect DUPLICATE_TEMPLATE_ASSET when template exists in both root and local resources")
             self.assertIn("native-ts-transformer.ts", dup_errors[0].message)
 
-    def test_template_deprecated_root_path_detection(self):
+    def test_template_deprecated_root_path_detection(self) -> None:
         """[ERR-SELF-CONT-02] Emits DEPRECATED_TEMPLATE_PATH for residual deprecated root template directories."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -1498,7 +1490,7 @@ class TestTemplateValidator(unittest.TestCase):
             self.assertTrue(len(dep_errors) >= 1, "Must emit DEPRECATED_TEMPLATE_PATH when residual root templates exist")
             self.assertIn("scenario", dep_errors[0].message)
 
-    def test_template_relocation_idempotent(self):
+    def test_template_relocation_idempotent(self) -> None:
         """[SELF-CONT-01][ERR-SELF-CONT-02] Relocates domain templates to skill resources and prunes root idempotently."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -1527,7 +1519,7 @@ class TestTemplateValidator(unittest.TestCase):
             self.assertEqual(len(relocated_again), 0)
             self.assertEqual((skills_dir / "codemod" / "resources" / "native-ts-transformer.ts").read_text(encoding="utf-8"), "export const a = 1;\n")
 
-    def test_template_skill_self_containment_live_repo(self):
+    def test_template_skill_self_containment_live_repo(self) -> None:
         """[SELF-CONT-01] Asserts live repository has relocated templates, pruned root, and updated runbooks."""
         codemod_res = REPO_ROOT / "skills" / "codemod" / "resources"
         scenario_res = REPO_ROOT / "skills" / "scenario" / "resources"
@@ -1548,7 +1540,7 @@ class TestTemplateValidator(unittest.TestCase):
         scenario_skill_md = (REPO_ROOT / "skills" / "scenario" / "SKILL.md").read_text(encoding="utf-8")
         self.assertNotIn("templates/scenario/", scenario_skill_md, "skills/scenario/SKILL.md must not reference templates/scenario/")
 
-    def test_templates_parity_discovery_edge_self_cont_01(self):
+    def test_templates_parity_discovery_edge_self_cont_01(self) -> None:
         """[EDGE-SELF-CONT-01] Validates template discovery parity across root templates/ and skills/*/resources/."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -1601,7 +1593,7 @@ class TestTemplateValidator(unittest.TestCase):
         self.assertEqual(live_errors, [], f"Expected zero false-positive errors on live repository, got: {live_errors}")
         self.assertGreaterEqual(live_count, 34, f"Expected discovery of at least 34 templates across root and skills, got: {live_count}")
 
-    def test_templates_stale_path_and_syntax_rejection_err_self_cont_01(self):
+    def test_templates_stale_path_and_syntax_rejection_err_self_cont_01(self) -> None:
         """[ERR-SELF-CONT-01] Rejects stale relative template references and malformed template syntax."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -1648,7 +1640,7 @@ class TestTemplateValidator(unittest.TestCase):
             self.assertIn("TEMPLATE_MALFORMED_JSON", categories)
             self.assertIn("TEMPLATE_BANNED_TYPESCRIPT_PATTERN", categories)
 
-    def test_ts_templates_type_safety_and_execution_edge_self_cont_02(self):
+    def test_ts_templates_type_safety_and_execution_edge_self_cont_02(self) -> None:
         """[EDGE-SELF-CONT-02] Verifies Total TypeScript type safety, zero any, zero double-casting, and execution contracts on live relocated templates."""
         codemod_res = REPO_ROOT / "skills" / "codemod" / "resources"
         scenario_res = REPO_ROOT / "skills" / "scenario" / "resources"
@@ -1703,7 +1695,7 @@ class TestTemplateValidator(unittest.TestCase):
         scenario_skill_md = (REPO_ROOT / "skills" / "scenario" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("resources/factory-template.ts", scenario_skill_md)
 
-    def test_ts_templates_syntax_validation_and_malformed_rejection(self):
+    def test_ts_templates_syntax_validation_and_malformed_rejection(self) -> None:
         """[EDGE-SELF-CONT-02] Verifies validate_typescript_template catches unbalanced delimiters, unclosed comments, and missing contracts."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -1732,7 +1724,7 @@ class TestTemplateValidator(unittest.TestCase):
             errors_m = self.validator.validate_typescript_template(fake_morph)
             self.assertTrue(any(e.category == "TEMPLATE_MISSING_CONTRACT" for e in errors_m), f"Expected TEMPLATE_MISSING_CONTRACT, got: {errors_m}")
 
-    def test_ts_templates_execution_contract_parity(self):
+    def test_ts_templates_execution_contract_parity(self) -> None:
         """[EDGE-SELF-CONT-02] Verifies execution contracts work in Node.js and codemod runner CLI."""
         codemod_sh = REPO_ROOT / "scripts" / "codemod.sh"
         self.assertTrue(codemod_sh.exists())
@@ -1845,19 +1837,19 @@ class TestTemplateValidator(unittest.TestCase):
 
 
 class TestScriptValidator(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         if ManifestValidator is None:
             self.fail("ManifestValidator could not be imported (RED phase)")
         self.validator = ManifestValidator()
 
-    def test_validate_scripts_live_repo(self):
+    def test_validate_scripts_live_repo(self) -> None:
         scripts_dir = REPO_ROOT / "scripts"
         self.assertTrue(scripts_dir.exists())
         scanned, errors = self.validator.validate_scripts(scripts_dir)
         self.assertGreaterEqual(scanned, 5)
         self.assertEqual(errors, [], f"Expected 0 errors in scripts, got: {errors}")
 
-    def test_validate_scripts_non_executable_sh(self):
+    def test_validate_scripts_non_executable_sh(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             bad_sh = tmppath / "test.sh"
@@ -1867,7 +1859,7 @@ class TestScriptValidator(unittest.TestCase):
             self.assertEqual(scanned, 1)
             self.assertTrue(any(err.category == "SCRIPT_NOT_EXECUTABLE" for err in errors))
 
-    def test_validate_scripts_missing_shebang(self):
+    def test_validate_scripts_missing_shebang(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             bad_sh = tmppath / "test.sh"
@@ -1877,7 +1869,7 @@ class TestScriptValidator(unittest.TestCase):
             self.assertEqual(scanned, 1)
             self.assertTrue(any(err.category == "SCRIPT_MISSING_SHEBANG" for err in errors))
 
-    def test_validate_serve_report_invalid_permissions(self):
+    def test_validate_serve_report_invalid_permissions(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             strict_sh = tmppath / "setup-worktree-env.sh"
@@ -1886,7 +1878,7 @@ class TestScriptValidator(unittest.TestCase):
             scanned, errors = self.validator.validate_scripts(tmppath)
             self.assertTrue(any(err.category == "SCRIPT_INVALID_PERMISSIONS" for err in errors))
 
-    def test_validate_serve_report_invalid_shebang(self):
+    def test_validate_serve_report_invalid_shebang(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             strict_sh = tmppath / "setup-worktree-env.sh"
@@ -1895,7 +1887,7 @@ class TestScriptValidator(unittest.TestCase):
             scanned, errors = self.validator.validate_scripts(tmppath)
             self.assertTrue(any(err.category == "SCRIPT_INVALID_SHEBANG" for err in errors))
 
-    def test_validate_hook_scripts_absent_when_pruned(self):
+    def test_validate_hook_scripts_absent_when_pruned(self) -> None:
         """[EDGE-HOOK-BOUND-02] validate_hook_scripts returns 0 cleanly when hooks/ is pruned."""
         hooks_dir = REPO_ROOT / "hooks"
         self.assertFalse(hooks_dir.exists(), "hooks/ directory must be removed after research-cache.sh excision")
@@ -1903,7 +1895,7 @@ class TestScriptValidator(unittest.TestCase):
         self.assertEqual(scanned, 0)
         self.assertEqual(errors, [])
 
-    def test_validate_hook_scripts_invalid_permissions(self):
+    def test_validate_hook_scripts_invalid_permissions(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             hook_sh = tmppath / "test-hook.sh"
@@ -1912,7 +1904,7 @@ class TestScriptValidator(unittest.TestCase):
             scanned, errors = self.validator.validate_hook_scripts(tmppath)
             self.assertTrue(any(err.category == "SCRIPT_INVALID_PERMISSIONS" for err in errors))
 
-    def test_validate_hook_scripts_invalid_shebang(self):
+    def test_validate_hook_scripts_invalid_shebang(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             hook_sh = tmppath / "test-hook.sh"
@@ -1921,7 +1913,7 @@ class TestScriptValidator(unittest.TestCase):
             scanned, errors = self.validator.validate_hook_scripts(tmppath)
             self.assertTrue(any(err.category == "SCRIPT_INVALID_SHEBANG" for err in errors))
 
-    def test_validate_hook_scripts_syntax_error(self):
+    def test_validate_hook_scripts_syntax_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             hook_sh = tmppath / "test-hook.sh"
@@ -1930,7 +1922,7 @@ class TestScriptValidator(unittest.TestCase):
             scanned, errors = self.validator.validate_hook_scripts(tmppath)
             self.assertTrue(any(err.category == "SCRIPT_SYNTAX_ERROR" for err in errors))
 
-    def test_validate_hook_scripts_unbounded_curl(self):
+    def test_validate_hook_scripts_unbounded_curl(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             hook_sh = tmppath / "unbounded.sh"
@@ -1942,7 +1934,7 @@ class TestScriptValidator(unittest.TestCase):
             self.assertEqual(len(network_errors), 1)
             self.assertIn("--connect-timeout", network_errors[0].message)
 
-    def test_validate_hook_scripts_bounded_curl(self):
+    def test_validate_hook_scripts_bounded_curl(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             hook_sh = tmppath / "bounded.sh"
@@ -1953,7 +1945,7 @@ class TestScriptValidator(unittest.TestCase):
             network_errors = [e for e in errors if e.category == "SCRIPT_UNBOUNDED_NETWORK_CALL"]
             self.assertEqual(len(network_errors), 0)
 
-    def test_validate_shell_network_safety_false_positive_guard(self):
+    def test_validate_shell_network_safety_false_positive_guard(self) -> None:
         test_script = """#!/usr/bin/env bash
 # Comment mentioning curl and wget without timeouts
 echo "Error: Neither curl nor wget is installed." >&2
@@ -1976,12 +1968,12 @@ wget -q --timeout 120 "$FALLBACK_URL" -O "$DEST"
 
 
 class TestCLIExecution(unittest.TestCase):
-    def test_script_exists_and_is_executable(self):
+    def test_script_exists_and_is_executable(self) -> None:
         cli_path = REPO_ROOT / "scripts" / "verify-plugin-integrity.sh"
         self.assertTrue(cli_path.exists(), "verify-plugin-integrity.sh does not exist")
         self.assertTrue(os.access(cli_path, os.X_OK), "verify-plugin-integrity.sh is not executable")
 
-    def test_cli_runs_on_clean_fixture_workspace(self):
+    def test_cli_runs_on_clean_fixture_workspace(self) -> None:
         verify_py = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -2007,7 +1999,7 @@ class TestCLIExecution(unittest.TestCase):
             self.assertIn("1 agents", proc.stdout)
             self.assertIn("CLEAN", proc.stdout)
 
-    def test_cli_fails_on_broken_workspace(self):
+    def test_cli_fails_on_broken_workspace(self) -> None:
         verify_py = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
         with tempfile.TemporaryDirectory() as tmpdir:
             bad_skills_dir = Path(tmpdir) / "skills" / "broken-slug"
@@ -2027,7 +2019,7 @@ class TestCLIExecution(unittest.TestCase):
             self.assertIn("FAILED", proc.stdout)
             self.assertIn("Strict Naming Invariant violation", proc.stdout)
 
-    def test_cli_fails_on_malformed_yaml(self):
+    def test_cli_fails_on_malformed_yaml(self) -> None:
         verify_py = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
         with tempfile.TemporaryDirectory() as tmpdir:
             bad_skills_dir = Path(tmpdir) / "skills" / "bad-yaml"
@@ -2047,7 +2039,7 @@ class TestCLIExecution(unittest.TestCase):
             self.assertIn("FAILED", proc.stdout)
             self.assertIn("FRONTMATTER_MALFORMED", proc.stdout)
 
-    def test_cli_fails_on_illegal_manifest_key(self):
+    def test_cli_fails_on_illegal_manifest_key(self) -> None:
         verify_py = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -2063,7 +2055,7 @@ class TestCLIExecution(unittest.TestCase):
             self.assertIn("FAILED", proc.stdout)
             self.assertIn("ILLEGAL_MANIFEST_FIELD", proc.stdout)
 
-    def test_cli_fails_on_primary_skill_line_ceiling_overflow(self):
+    def test_cli_fails_on_primary_skill_line_ceiling_overflow(self) -> None:
         """[ERR-PROG-DISC-02] verify_integrity.py exits 1 when a primary skill exceeds 250 lines."""
         verify_py = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -2086,7 +2078,7 @@ class TestCLIExecution(unittest.TestCase):
             self.assertIn("FAILED", proc.stdout)
             self.assertIn("SKILL_LINE_COUNT_EXCEEDED", proc.stdout)
 
-    def test_cli_fails_on_skill_missing_name_or_description(self):
+    def test_cli_fails_on_skill_missing_name_or_description(self) -> None:
         """[ERR-PROG-DISC-02] verify_integrity.py exits 1 when skill frontmatter is missing required attributes."""
         verify_py = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -2109,7 +2101,7 @@ class TestCLIExecution(unittest.TestCase):
             self.assertIn("FAILED", proc.stdout)
             self.assertIn("SKILL_FRONTMATTER_INVALID", proc.stdout)
 
-    def test_cli_fails_on_orphaned_suggested_prompt(self):
+    def test_cli_fails_on_orphaned_suggested_prompt(self) -> None:
         verify_py = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -2125,7 +2117,7 @@ class TestCLIExecution(unittest.TestCase):
             self.assertIn("FAILED", proc.stdout)
             self.assertIn("ORPHANED_SUGGESTED_PROMPT", proc.stdout)
 
-    def test_cli_fails_on_malformed_hooks(self):
+    def test_cli_fails_on_malformed_hooks(self) -> None:
         verify_py = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -2143,7 +2135,7 @@ class TestCLIExecution(unittest.TestCase):
             self.assertIn("FAILED", proc.stdout)
             self.assertIn("HOOKS_MALFORMED_COMMAND", proc.stdout)
 
-    def test_cli_fails_on_broken_internal_link(self):
+    def test_cli_fails_on_broken_internal_link(self) -> None:
         verify_py = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -2163,12 +2155,12 @@ class TestCLIExecution(unittest.TestCase):
 
 
 class TestLinkIntegrityValidator(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         if LinkIntegrityValidator is None:
             self.fail("LinkIntegrityValidator could not be imported (RED phase)")
         self.validator = LinkIntegrityValidator()
 
-    def test_validate_links_clean(self):
+    def test_validate_links_clean(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             skills_dir = tmppath / "skills"
@@ -2195,7 +2187,7 @@ class TestLinkIntegrityValidator(unittest.TestCase):
             self.assertEqual(scanned_files, 2)
             self.assertGreaterEqual(link_count, 3)
 
-    def test_validate_links_broken_relative_file(self):
+    def test_validate_links_broken_relative_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             doc = tmppath / "README.md"
@@ -2206,7 +2198,7 @@ class TestLinkIntegrityValidator(unittest.TestCase):
             self.assertEqual(errors[0].line, 3)
             self.assertIn("nonexistent.md", errors[0].message)
 
-    def test_validate_links_broken_heading_anchor(self):
+    def test_validate_links_broken_heading_anchor(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             target = tmppath / "target.md"
@@ -2219,7 +2211,7 @@ class TestLinkIntegrityValidator(unittest.TestCase):
             self.assertEqual(errors[0].line, 3)
             self.assertIn("nonexistent-section", errors[0].message)
 
-    def test_validate_links_broken_line_anchor(self):
+    def test_validate_links_broken_line_anchor(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             target = tmppath / "target.md"
@@ -2231,7 +2223,7 @@ class TestLinkIntegrityValidator(unittest.TestCase):
             self.assertEqual(errors[0].category, "BROKEN_LINE_ANCHOR")
             self.assertEqual(errors[0].line, 3)
 
-    def test_validate_links_workspace_uri(self):
+    def test_validate_links_workspace_uri(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
             rules_dir = tmppath / "rules"
@@ -2249,7 +2241,7 @@ class TestLinkIntegrityValidator(unittest.TestCase):
             self.assertEqual(errors[0].line, 4)
             self.assertIn("NONEXISTENT.md", errors[0].message)
 
-    def test_links_prog_disc_01_skill_line_ceiling_and_references(self):
+    def test_links_prog_disc_01_skill_line_ceiling_and_references(self) -> None:
         """[PROG-DISC-01] Soft ceiling <= 250 lines for primary skills with extraction to references."""
         implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
         diag_path = REPO_ROOT / "skills" / "diagnosing-bugs" / "SKILL.md"
@@ -2297,7 +2289,7 @@ class TestLinkIntegrityValidator(unittest.TestCase):
             _, errs = self.validator.validate_file(path, REPO_ROOT)
             self.assertEqual(len(errs), 0, f"Link errors in {path.name}: {errs}")
 
-    def test_links_err_prog_disc_01_broken_reference_link_rejection(self):
+    def test_links_err_prog_disc_01_broken_reference_link_rejection(self) -> None:
         """[ERR-PROG-DISC-01] Broken relative reference link or missing extracted reference file rejection."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -2334,7 +2326,7 @@ class TestLinkIntegrityValidator(unittest.TestCase):
             self.assertIn("FAILED", proc.stdout)
             self.assertIn("BROKEN_INTERNAL_LINK", proc.stdout)
 
-    def test_link_anchors_edge_prog_disc_02_bidirectional_navigation_and_collision_avoidance(self):
+    def test_link_anchors_edge_prog_disc_02_bidirectional_navigation_and_collision_avoidance(self) -> None:
         """[EDGE-PROG-DISC-02] Assert bidirectional reference navigation and collision-free anchor integrity."""
         manifest_validator = ManifestValidator()
         implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
@@ -2353,7 +2345,7 @@ class TestLinkIntegrityValidator(unittest.TestCase):
         self.assertIn("navigation_anchors", self.validator.extract_file_anchors(err_recovery))
         self.assertIn("navigation_anchors", self.validator.extract_file_anchors(probe_cat))
 
-    def test_link_anchors_missing_backlink_rejection(self):
+    def test_link_anchors_missing_backlink_rejection(self) -> None:
         """[EDGE-PROG-DISC-02] Reference document lacking a verified backlink triggers MISSING_BACKLINK."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -2377,7 +2369,7 @@ class TestLinkIntegrityValidator(unittest.TestCase):
             self.assertEqual(len(missing), 1, f"Expected MISSING_BACKLINK, got: {errs}")
             self.assertIn("ref-without-backlink.md", missing[0].message)
 
-    def test_link_anchors_heading_collision_rejection(self):
+    def test_link_anchors_heading_collision_rejection(self) -> None:
         """[EDGE-PROG-DISC-02] Shared heading anchors between SKILL.md and reference trigger ANCHOR_COLLISION."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -2401,7 +2393,7 @@ class TestLinkIntegrityValidator(unittest.TestCase):
             self.assertEqual(len(collisions), 1, f"Expected ANCHOR_COLLISION, got: {errs}")
             self.assertIn("common-rationalizations", collisions[0].message.lower())
 
-    def test_link_anchors_intra_reference_collision_rejection(self):
+    def test_link_anchors_intra_reference_collision_rejection(self) -> None:
         """[EDGE-PROG-DISC-02] Shared heading anchors between two reference documents trigger ANCHOR_COLLISION."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -2437,12 +2429,12 @@ class TestInstallerAssetParityGate(unittest.TestCase):
     and executable permission enforcement across all four distribution channels + updater.py.
     """
 
-    def setUp(self):
+    def setUp(self) -> None:
         if ManifestValidator is None:
             self.fail("ManifestValidator could not be imported (RED phase)")
         self.validator = ManifestValidator()
 
-    def _create_mock_distribution_env(self, base_path: Path):
+    def _create_mock_distribution_env(self, base_path: Path) -> tuple[Path, Path, Path, Path]:
         """Helper to create minimal valid 9-asset distribution scripts in a temp directory."""
         install_sh = base_path / "install.sh"
         scripts_dir = base_path / "scripts"
@@ -2493,13 +2485,13 @@ class TestInstallerAssetParityGate(unittest.TestCase):
 
         return install_sh, scripts_install, scripts_enable, scripts_package
 
-    def test_installer_parity_live_repo(self):
+    def test_installer_parity_live_repo(self) -> None:
         """[PARITY-02] [PARITY-05] Live repo distribution scripts conform to 9-asset bundle with zero errors."""
         scanned, errors = self.validator.validate_installer_asset_parity(REPO_ROOT)
         self.assertEqual(scanned, 4)
         self.assertEqual(errors, [], f"Expected 0 errors on live repo, got: {[e.format() for e in errors]}")
 
-    def test_installer_parity_mock_clean(self):
+    def test_installer_parity_mock_clean(self) -> None:
         """[PARITY-02] Mocked clean distribution environment passes with 4 channels scanned."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -2508,7 +2500,7 @@ class TestInstallerAssetParityGate(unittest.TestCase):
             self.assertEqual(scanned, 4)
             self.assertEqual(errors, [])
 
-    def test_installer_parity_missing_required_asset(self):
+    def test_installer_parity_missing_required_asset(self) -> None:
         """[ERR-PARITY-01] Omission of required asset (e.g. templates) emits actionable ValidationError."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -2541,7 +2533,7 @@ class TestInstallerAssetParityGate(unittest.TestCase):
             self.assertIn("templates", err.message)
             self.assertIn("scripts/install.sh", err.message)
 
-    def test_installer_parity_extraneous_authoring_asset(self):
+    def test_installer_parity_extraneous_authoring_asset(self) -> None:
         """[ERR-PARITY-01] Inclusion of unapproved authoring dir (e.g. tests or docs) emits ValidationError."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -2577,7 +2569,7 @@ class TestInstallerAssetParityGate(unittest.TestCase):
             self.assertIn("tests", err.message)
             self.assertIn("docs", err.message)
 
-    def test_installer_parity_missing_bytecode_purging(self):
+    def test_installer_parity_missing_bytecode_purging(self) -> None:
         """[PARITY-02] Missing bytecode cache purging (__pycache__ or *.pyc) emits ValidationError."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -2604,7 +2596,7 @@ class TestInstallerAssetParityGate(unittest.TestCase):
             self.assertEqual(scanned, 4)
             self.assertTrue(any(e.file_path == drifted_script and "__pycache__" in e.message for e in errors))
 
-    def test_installer_parity_missing_executable_permissions(self):
+    def test_installer_parity_missing_executable_permissions(self) -> None:
         """[PARITY-02] Missing +x permission enforcement on scripts emits ValidationError."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -2632,7 +2624,7 @@ class TestInstallerAssetParityGate(unittest.TestCase):
             self.assertEqual(scanned, 4)
             self.assertTrue(any(e.file_path == drifted_script and "scripts" in e.message for e in errors))
 
-    def test_err_parity_05_rejects_legacy_hooks_schemas_and_hardcoded_counts(self):
+    def test_err_parity_05_rejects_legacy_hooks_schemas_and_hardcoded_counts(self) -> None:
         """[ERR-PARITY-05] Rejects legacy hooks/schemas drift in installers or updater.py and hardcoded 25 skills / 7 rules banners."""
         verify_py = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
 
@@ -2728,7 +2720,7 @@ class TestInstallerAssetParityGate(unittest.TestCase):
             _, errors = self.validator.validate_installer_asset_parity(tmppath)
             self.assertEqual(errors, [], f"Inline comment inside RUNTIME_ASSETS should be ignored, got: {errors}")
 
-    def test_installer_parity_missing_channel_script(self):
+    def test_installer_parity_missing_channel_script(self) -> None:
         """[ERR-PARITY-01] Missing installer script emits INSTALLER_NOT_FOUND error."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmppath = Path(tmpdir)
@@ -4303,6 +4295,86 @@ class TestRootDocHygieneAndScratchRetention(unittest.TestCase):
                     shutil.rmtree(target)
                 self.assertFalse(target.exists())
             self.assertTrue((tmp_root / ".scratch" / "repo-audit-remediation").is_dir())
+
+    def test_err_poly_02_rejects_personal_host_role_model_state_and_legacy_tool_drift(self) -> None:
+        """[ERR-POLY-02] Validator rejects Bang Ben, /srv/agy-workspaces/, role:, Model: 'pro', session.json, and view_file."""
+        fm_validator = FrontmatterValidator()
+        verify_py = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
+        skill_cases: list[tuple[str, str]] = [
+            ("Bang Ben", "participant User as Bang Ben"),
+            ("/srv/agy-workspaces/", "See /srv/agy-workspaces/project/file.md"),
+            ('Model: "pro"', 'Invoke subagent with Model: "pro"'),
+            ("session.json", "Update legacy session.json state"),
+            ("agentapi_client.py", "Call agentapi_client.py directly"),
+            ("view_file", "Use view_file to read the target"),
+        ]
+        for label, snippet in skill_cases:
+            with self.subTest(scope="skill", pattern=label):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    root = Path(tmpdir)
+                    (root / "plugin.json").write_text(
+                        json.dumps({"$schema": "https://antigravity.google/schemas/v1/plugin.json", "name": "agy-matt", "logo": "icon.png"}),
+                        encoding="utf-8",
+                    )
+                    (root / "icon.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + struct.pack(">IIBB", 256, 256, 8, 6) + b"\x00" * 10)
+                    sdir = root / "skills" / "demo-skill"
+                    sdir.mkdir(parents=True)
+                    skill_file = sdir / "SKILL.md"
+                    skill_file.write_text(
+                        f"---\nname: demo-skill\ndescription: Use when testing hygiene.\n---\n# Demo\n\n{snippet}\n",
+                        encoding="utf-8",
+                    )
+                    errs = fm_validator.validate_skill(skill_file)
+                    self.assertTrue(
+                        any(e.category == "POLYGLOT_HYGIENE_VIOLATION" and "SKILL.md" in e.format(root) for e in errs),
+                        f"Expected POLYGLOT_HYGIENE_VIOLATION for {label}, got: {errs}",
+                    )
+                    proc = subprocess.run(
+                        [sys.executable, str(verify_py), "--root", str(root), "--no-color"],
+                        capture_output=True,
+                        text=True,
+                        timeout=15.0,
+                    )
+                    self.assertNotEqual(proc.returncode, 0, f"Expected non-zero CLI exit for skill drift '{label}'")
+                    self.assertIn("SKILL.md", proc.stdout + proc.stderr)
+
+        agent_cases: list[tuple[str, str, str]] = [
+            ("role:", "role: reviewer\n", "Normal prompt body"),
+            ("Bang Ben", "", "Author: Bang Ben"),
+            ("/srv/agy-workspaces/", "", "Path: /srv/agy-workspaces/demo"),
+            ('Model: "pro"', "", 'Model: "pro"'),
+            ("session.json", "", "Read session.json"),
+            ("view_file", "", "Call view_file on disk"),
+        ]
+        for label, extra_fm, body_line in agent_cases:
+            with self.subTest(scope="agent", pattern=label):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    root = Path(tmpdir)
+                    (root / "plugin.json").write_text(
+                        json.dumps({"$schema": "https://antigravity.google/schemas/v1/plugin.json", "name": "agy-matt", "logo": "icon.png"}),
+                        encoding="utf-8",
+                    )
+                    (root / "icon.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + struct.pack(">IIBB", 256, 256, 8, 6) + b"\x00" * 10)
+                    adir = root / "agents"
+                    adir.mkdir(parents=True)
+                    agent_file = adir / "demo-agent.md"
+                    agent_file.write_text(
+                        f"---\nname: demo-agent\ndescription: Demo agent\nmodel: inherit\n{extra_fm}tools:\n  - read_file\n---\n{body_line}\n",
+                        encoding="utf-8",
+                    )
+                    errs = fm_validator.validate_agent(agent_file)
+                    self.assertTrue(
+                        any(e.category in ("POLYGLOT_HYGIENE_VIOLATION", "AGENT_ILLEGAL_FRONTMATTER_KEY") for e in errs),
+                        f"Expected [ERR-POLY-02] error for agent '{label}', got: {errs}",
+                    )
+                    proc = subprocess.run(
+                        [sys.executable, str(verify_py), "--root", str(root), "--no-color"],
+                        capture_output=True,
+                        text=True,
+                        timeout=15.0,
+                    )
+                    self.assertNotEqual(proc.returncode, 0, f"Expected non-zero CLI exit for agent drift '{label}'")
+                    self.assertIn("demo-agent.md", proc.stdout + proc.stderr)
 
 
 if __name__ == "__main__":
