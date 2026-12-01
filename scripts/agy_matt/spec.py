@@ -46,11 +46,45 @@ _CUSTOM_DOMAIN_PATH_RE = re.compile(
 )
 
 
+def _confine_workspace_target(raw_target: str, workspace_root: Path | str | None) -> Path:
+    cleaned = raw_target.strip()
+    if not cleaned or "\x00" in cleaned:
+        raise ValueError(f"Invalid target specification path: {raw_target!r}")
+    norm = cleaned.replace("\\", "/")
+    rel = Path(norm)
+    if (
+        rel.is_absolute()
+        or cleaned.startswith(("/", "\\"))
+        or (len(cleaned) >= 2 and cleaned[1] == ":" and cleaned[0].isalpha())
+        or ".." in rel.parts
+        or ".." in norm.split("/")
+    ):
+        raise ValueError(f"Path traversal or absolute path rejected in target spec header: {raw_target!r}")
+    root = (Path(workspace_root) if workspace_root is not None else Path.cwd()).resolve()
+    resolved = (root / rel).resolve()
+    if resolved == root or not resolved.is_relative_to(root):
+        raise ValueError(f"Target specification path escapes workspace root '{root}': {raw_target!r}")
+    return resolved
+
+
+def _resolve_workspace_domain_target(domain: str, workspace_root: Path | str | None) -> Path:
+    cleaned = domain.strip()
+    norm = cleaned.replace("\\", "/")
+    parts = norm.split("/")
+    if (
+        not cleaned
+        or "\x00" in cleaned
+        or cleaned.startswith(("/", "\\"))
+        or (len(cleaned) >= 2 and cleaned[1] == ":" and cleaned[0].isalpha())
+        or ".." in parts
+        or "." in parts
+    ):
+        raise ValueError(f"Invalid target domain in specification header: {domain!r}")
+    return _confine_workspace_target(f"docs/specs/{cleaned}/spec.md", workspace_root)
+
+
 def _resolve_workspace_target(raw_target: str, workspace_root: Path | str | None) -> Path:
-    path = Path(raw_target)
-    if path.is_absolute() or workspace_root is None:
-        return path
-    return Path(workspace_root) / path
+    return _confine_workspace_target(raw_target, workspace_root)
 
 
 class SpecValidationStats(TypedDict, total=False):
@@ -379,26 +413,30 @@ class SpecValidator:
         content = path.read_text(encoding="utf-8")
         res = self.validate_string(content, strict=strict)
 
-        if res["valid"] and strict:
+        ast_obj = self.parser.parse_string(content)
+        spec_target_header = ast_obj.headers.get("Target Spec")
+        if spec_target_header:
+            _resolve_workspace_target(spec_target_header, workspace_root)
+        domain = ast_obj.headers.get("Target Domain") or ast_obj.headers.get("Domain")
+        living_spec: Path | None = None
+        if domain:
+            living_spec = _resolve_workspace_domain_target(domain, workspace_root)
+
+        if res["valid"] and strict and ast_obj.spec_type != "delta" and domain and living_spec is not None:
             try:
-                ast_obj = self.parser.parse_string(content)
-                domain = ast_obj.headers.get("Target Domain") or ast_obj.headers.get("Domain")
-                if ast_obj.spec_type != "delta" and domain:
-                    root = Path(workspace_root) if workspace_root else Path.cwd()
-                    living_spec = root / "docs" / "specs" / domain / "spec.md"
-                    if living_spec.is_file():
-                        try:
-                            is_same_file = path.resolve() == living_spec.resolve()
-                        except OSError:
-                            is_same_file = False
-                        if not is_same_file:
-                            res["valid"] = False
-                            res["errors"].append(
-                                f"Living specification for domain '{domain}' already exists at "
-                                f"docs/specs/{domain}/spec.md. Brownfield modifications must use Delta Specification format "
-                                f"('# Spec Delta: <title>', 'Target Domain: {domain}', and 'Target Spec: docs/specs/{domain}/spec.md') "
-                                f"via '/to-spec --delta {domain}' to preserve baseline scenarios ([ROUT-01])."
-                            )
+                if living_spec.is_file():
+                    try:
+                        is_same_file = path.resolve() == living_spec.resolve()
+                    except OSError:
+                        is_same_file = False
+                    if not is_same_file:
+                        res["valid"] = False
+                        res["errors"].append(
+                            f"Living specification for domain '{domain}' already exists at "
+                            f"docs/specs/{domain}/spec.md. Brownfield modifications must use Delta Specification format "
+                            f"('# Spec Delta: <title>', 'Target Domain: {domain}', and 'Target Spec: docs/specs/{domain}/spec.md') "
+                            f"via '/to-spec --delta {domain}' to preserve baseline scenarios ([ROUT-01])."
+                        )
             except OSError:
                 pass
 
@@ -572,7 +610,7 @@ class SpecReconciler:
                 t_path = _resolve_workspace_target(spec_target_header, workspace_root)
             else:
                 domain = delta_ast.headers.get("Target Domain") or delta_ast.headers.get("Domain") or "general"
-                t_path = _resolve_workspace_target(f"docs/specs/{domain}/spec.md", workspace_root)
+                t_path = _resolve_workspace_domain_target(domain, workspace_root)
 
         living_content = t_path.read_text(encoding="utf-8") if t_path and t_path.exists() else ""
         reconciled_md = self.reconcile_strings(delta_content, living_content)
@@ -932,7 +970,7 @@ class SpecBaselineDiffChecker:
             else:
                 domain = delta_ast.headers.get("Target Domain") or delta_ast.headers.get("Domain")
                 if domain:
-                    t_path = _resolve_workspace_target(f"docs/specs/{domain}/spec.md", workspace_root)
+                    t_path = _resolve_workspace_domain_target(domain, workspace_root)
 
         if not t_path or not t_path.exists():
             raise FileNotFoundError(
@@ -1035,7 +1073,7 @@ class SpecCoverageChecker:
                 else:
                     domain = ast_obj.headers.get("Target Domain") or ast_obj.headers.get("Domain")
                     if domain:
-                        t_path = _resolve_workspace_target(f"docs/specs/{domain}/spec.md", workspace_root)
+                        t_path = _resolve_workspace_domain_target(domain, workspace_root)
 
             if t_path and t_path.is_file():
                 try:
@@ -1731,11 +1769,19 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if cmd == "validate":
         validator = SpecValidator()
-        val_report = validator.validate_file(
-            args.spec_file,
-            strict=bool(args.strict),
-            workspace_root=getattr(args, "root", None),
-        )
+        try:
+            val_report = validator.validate_file(
+                args.spec_file,
+                strict=bool(args.strict),
+                workspace_root=getattr(args, "root", None),
+            )
+        except (OSError, ValueError) as exc:
+            val_report = {
+                "valid": False,
+                "errors": [str(exc)],
+                "warnings": [],
+                "stats": {},
+            }
         if args.json:
             sys.stdout.write(json.dumps(val_report, indent=2) + "\n")
         elif val_report["valid"]:
@@ -1806,12 +1852,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         except ValueError:
             rel_issues = issues_path
 
-        cov_report = checker.check_coverage_file(
-            delta_path,
-            issues_path,
-            target_spec=args.target,
-            workspace_root=args.root,
-        )
+        try:
+            cov_report = checker.check_coverage_file(
+                delta_path,
+                issues_path,
+                target_spec=args.target,
+                workspace_root=args.root,
+            )
+        except (OSError, ValueError) as exc:
+            if args.json:
+                sys.stdout.write(
+                    json.dumps({"covered": False, "coverage_percent": 0.0, "errors": [str(exc)]}) + "\n"
+                )
+            else:
+                sys.stderr.write(f"✗ {exc}\n")
+            return 1
         if not delta_arg or not issues_arg:
             cov_report["auto_discovered"] = {
                 "delta_file": str(rel_delta),

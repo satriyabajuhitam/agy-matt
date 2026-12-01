@@ -22,6 +22,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.agy_matt.spec import (
     SpecASTParser,
+    SpecBaselineDiffChecker,
     SpecValidator,
     SpecReconciler,
     SpecCoverageChecker,
@@ -909,6 +910,211 @@ Requirement: Legacy Session Auth
             self.assertEqual(p_rec.returncode, 0, msg=f"STDOUT: {p_rec.stdout}\nSTDERR: {p_rec.stderr}")
             reconciled_living = (ws / "docs" / "specs" / "auth" / "spec.md").read_text(encoding="utf-8")
             self.assertIn("[AUTH-03]", reconciled_living)
+
+
+class TestSpecTargetPathConfinementSecurity(unittest.TestCase):
+    """[SEC-02] Regression tests enforcing workspace confinement for Target Spec/Domain headers."""
+
+    def _make_delta(self, target_spec: str | None = None, target_domain: str = "auth") -> str:
+        header_lines = [f"Target Domain: {target_domain}"]
+        if target_spec is not None:
+            header_lines.append(f"Target Spec: {target_spec}")
+        header_lines.append("Status: ready-for-agent")
+        headers = "\n".join(header_lines)
+        return (
+            "# Spec Delta: Security Test\n\n"
+            f"{headers}\n\n"
+            "## Context & Motivation\nTest confinement.\n\n"
+            "## ADDED Requirements\n\n"
+            "### Requirement: Guarded Path\nThe module MUST reject traversal.\n\n"
+            "#### Scenario: [SEC-02-T1] Path Check\n"
+            "- GIVEN an untrusted header\n"
+            "- WHEN processed\n"
+            "- THEN it is rejected\n"
+        )
+
+    def _make_living(self, domain: str) -> str:
+        return (
+            "# Spec: Living Security Test\n\n"
+            f"Domain: {domain}\n"
+            "Status: ready-for-agent\n\n"
+            "## Requirements\n\n"
+            "### Requirement: Guarded Path\nThe module MUST reject traversal.\n\n"
+            "#### Scenario: [SEC-02-L1] Path Check\n"
+            "- GIVEN an untrusted header\n"
+            "- WHEN processed\n"
+            "- THEN it is rejected\n"
+        )
+
+    def test_sec02_reconcile_rejects_traversal_absolute_nul_and_symlink_escape(self) -> None:
+        reconciler = SpecReconciler()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            ws = base / "ws"
+            ws.mkdir()
+            outside_dir = base / "outside"
+            outside_dir.mkdir()
+            outside_file = outside_dir / "pwned.md"
+
+            (ws / "docs" / "specs").mkdir(parents=True)
+            (ws / "docs" / "specs" / "linked").symlink_to(outside_dir)
+
+            bad_deltas = [
+                ("traversal_spec", self._make_delta(target_spec="../../outside/pwned.md")),
+                ("abs_spec", self._make_delta(target_spec=str(outside_file))),
+                ("nul_spec", self._make_delta(target_spec="docs/specs/auth\x00/spec.md")),
+                ("symlink_spec", self._make_delta(target_spec="docs/specs/linked/pwned.md")),
+                ("traversal_domain", self._make_delta(target_spec=None, target_domain="../../../outside")),
+                ("abs_domain", self._make_delta(target_spec=None, target_domain="/tmp/outside")),
+                ("symlink_domain", self._make_delta(target_spec=None, target_domain="linked")),
+            ]
+
+            for label, content in bad_deltas:
+                delta_file = ws / f"delta_{label}.md"
+                delta_file.write_text(content, encoding="utf-8")
+                with self.subTest(label=label):
+                    with self.assertRaises(ValueError):
+                        reconciler.reconcile_files(delta_file, workspace_root=ws)
+                    self.assertFalse(outside_file.exists(), f"Outside file created for {label}")
+                    self.assertFalse((outside_dir / "spec.md").exists(), f"Outside spec.md created for {label}")
+
+    def test_sec02_diff_check_rejects_untrusted_headers(self) -> None:
+        checker = SpecBaselineDiffChecker()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            ws = base / "ws"
+            ws.mkdir()
+            outside_dir = base / "outside"
+            outside_dir.mkdir()
+            outside_file = outside_dir / "spec.md"
+            outside_file.write_text(self._make_living("auth"), encoding="utf-8")
+
+            (ws / "docs" / "specs").mkdir(parents=True)
+            (ws / "docs" / "specs" / "linked").symlink_to(outside_dir)
+
+            bad_deltas = [
+                ("traversal_spec", self._make_delta(target_spec="../../outside/spec.md")),
+                ("abs_spec", self._make_delta(target_spec=str(outside_file))),
+                ("nul_spec", self._make_delta(target_spec="docs/specs/auth\x00/spec.md")),
+                ("symlink_spec", self._make_delta(target_spec="docs/specs/linked/spec.md")),
+                ("traversal_domain", self._make_delta(target_spec=None, target_domain="../../../outside")),
+                ("symlink_domain", self._make_delta(target_spec=None, target_domain="linked")),
+            ]
+
+            for label, content in bad_deltas:
+                delta_file = ws / f"delta_{label}.md"
+                delta_file.write_text(content, encoding="utf-8")
+                with self.subTest(label=label):
+                    with self.assertRaises(ValueError):
+                        checker.diff_check_files(delta_file, workspace_root=ws)
+
+    def test_sec02_coverage_checker_rejects_untrusted_headers(self) -> None:
+        checker = SpecCoverageChecker()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            ws = base / "ws"
+            ws.mkdir()
+            issues_dir = ws / "issues"
+            issues_dir.mkdir()
+            (issues_dir / "01.md").write_text("# 01\nRequirement: Guarded Path\nScenario: [SEC-02-T1]\n", encoding="utf-8")
+
+            outside_dir = base / "outside"
+            outside_dir.mkdir()
+            outside_file = outside_dir / "spec.md"
+            outside_file.write_text(self._make_living("auth"), encoding="utf-8")
+
+            (ws / "docs" / "specs").mkdir(parents=True)
+            (ws / "docs" / "specs" / "linked").symlink_to(outside_dir)
+
+            bad_contents = [
+                ("traversal_spec", self._make_delta(target_spec="../../outside/spec.md")),
+                ("abs_spec", self._make_delta(target_spec=str(outside_file))),
+                ("nul_spec", self._make_delta(target_spec="docs/specs/auth\x00/spec.md")),
+                ("symlink_spec", self._make_delta(target_spec="docs/specs/linked/spec.md")),
+                ("traversal_domain", self._make_delta(target_spec=None, target_domain="../../../outside")),
+                ("symlink_domain", self._make_delta(target_spec=None, target_domain="linked")),
+            ]
+
+            for label, content in bad_contents:
+                with self.subTest(label=label):
+                    with self.assertRaises(ValueError):
+                        checker.check_coverage_string(content, issues_dir, workspace_root=ws)
+
+    def test_sec02_validator_rejects_untrusted_headers(self) -> None:
+        validator = SpecValidator()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            ws = base / "ws"
+            ws.mkdir()
+            outside_dir = base / "outside"
+            outside_dir.mkdir()
+            (outside_dir / "spec.md").write_text(self._make_living("auth"), encoding="utf-8")
+
+            (ws / "docs" / "specs").mkdir(parents=True)
+            (ws / "docs" / "specs" / "linked").symlink_to(outside_dir)
+
+            bad_specs = [
+                ("living_traversal_domain", self._make_living("../../../outside")),
+                ("living_abs_domain", self._make_living("/tmp/outside")),
+                ("living_nul_domain", self._make_living("auth\x00evil")),
+                ("living_symlink_domain", self._make_living("linked")),
+                ("delta_traversal_spec", self._make_delta(target_spec="../../outside/spec.md")),
+                ("delta_abs_spec", self._make_delta(target_spec=str(outside_dir / "spec.md"))),
+                ("delta_symlink_spec", self._make_delta(target_spec="docs/specs/linked/spec.md")),
+            ]
+
+            for label, content in bad_specs:
+                spec_file = ws / f"{label}.md"
+                spec_file.write_text(content, encoding="utf-8")
+                for strict_mode in (False, True):
+                    with self.subTest(label=label, strict=strict_mode):
+                        with self.assertRaises(ValueError):
+                            validator.validate_file(spec_file, strict=strict_mode, workspace_root=ws)
+
+    def test_sec02_allows_valid_relative_headers_and_explicit_target_overrides(self) -> None:
+        reconciler = SpecReconciler()
+        diff_checker = SpecBaselineDiffChecker()
+        cov_checker = SpecCoverageChecker()
+        validator = SpecValidator()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            ws = base / "ws"
+            ws.mkdir()
+            outside_target = base / "explicit_outside_living.md"
+            outside_target.write_text(self._make_living("auth"), encoding="utf-8")
+
+            delta_file = ws / "delta.md"
+            delta_file.write_text(self._make_delta(target_spec="docs/specs/auth/spec.md"), encoding="utf-8")
+            issues_dir = ws / "issues"
+            issues_dir.mkdir()
+            (issues_dir / "01.md").write_text("# 01\nRequirement: Guarded Path\nScenario: [SEC-02-T1]\n", encoding="utf-8")
+
+            # Valid workspace-relative header works cleanly
+            val_rep = validator.validate_file(delta_file, strict=True, workspace_root=ws)
+            self.assertTrue(val_rep["valid"], val_rep["errors"])
+
+            reconciler.reconcile_files(delta_file, workspace_root=ws)
+            ws_living = ws / "docs" / "specs" / "auth" / "spec.md"
+            self.assertTrue(ws_living.is_file())
+
+            cov_rep = cov_checker.check_coverage_string(
+                delta_file.read_text(encoding="utf-8"), issues_dir, workspace_root=ws
+            )
+            self.assertTrue(cov_rep["covered"])
+
+            # Explicit caller-supplied target_path / target_spec outside ws continues working
+            reconciler.reconcile_files(delta_file, target_path=outside_target, workspace_root=ws)
+            self.assertIn("[SEC-02-T1]", outside_target.read_text(encoding="utf-8"))
+            diff_rep = diff_checker.diff_check_files(delta_file, target_path=outside_target, workspace_root=ws)
+            self.assertIn("omitted_scenarios", diff_rep)
+            cov_override = cov_checker.check_coverage_string(
+                delta_file.read_text(encoding="utf-8"),
+                issues_dir,
+                target_spec=outside_target,
+                workspace_root=ws,
+            )
+            self.assertTrue(cov_override["covered"])
 
 
 if __name__ == "__main__":
