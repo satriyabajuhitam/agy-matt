@@ -1605,10 +1605,12 @@ class SpecDriftChecker:
         r"(?:function\*?|class|const|let|var|type|interface|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)"
     )
     _TS_EXPORT_BRACE_RE = re.compile(r"\bexport\s+(?:type\s+)?\{([^}]+)\}")
+    _TS_EXPORT_ALIAS_RE = re.compile(
+        r"^([A-Za-z_$][A-Za-z0-9_$]*)\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)$"
+    )
+    _TS_IDENT_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*$")
+    _WHITESPACE_RE = re.compile(r"\s+")
     _TARGET_PATH_TRIGGER_CHARS = ("/", "\\", ":", "\x00", "..")
-
-    def __init__(self) -> None:
-        self._ast_parser = SpecASTParser()
 
     @staticmethod
     def _build_report(
@@ -1790,18 +1792,15 @@ class SpecDriftChecker:
 
         for match in cls._TS_EXPORT_BRACE_RE.finditer(source):
             for part in match.group(1).split(","):
-                cleaned = re.sub(r"\s+", " ", part).strip()
+                cleaned = cls._WHITESPACE_RE.sub(" ", part).strip()
                 if not cleaned:
                     continue
                 if cleaned.startswith("type "):
                     cleaned = cleaned[5:].strip()
-                as_match = re.match(
-                    r"^([A-Za-z_$][A-Za-z0-9_$]*)\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)$",
-                    cleaned,
-                )
+                as_match = cls._TS_EXPORT_ALIAS_RE.match(cleaned)
                 if as_match:
                     symbols.add(as_match.group(2))
-                elif re.match(r"^[A-Za-z_$][A-Za-z0-9_$]*$", cleaned):
+                elif cls._TS_IDENT_RE.match(cleaned):
                     symbols.add(cleaned)
 
         return symbols
@@ -1845,9 +1844,6 @@ class SpecDriftChecker:
         findings: list[DriftFinding],
         errors: list[str],
     ) -> None:
-        # Parse via shared SpecASTParser to validate spec AST extraction cleanly.
-        self._ast_parser.parse_string(content)
-
         fences_masked = _mask_markdown_exemptions(content, mask_inline_code=False)
         fully_masked = _mask_markdown_exemptions(content, mask_inline_code=True)
         fence_lines = fences_masked.splitlines()

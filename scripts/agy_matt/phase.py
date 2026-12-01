@@ -46,6 +46,7 @@ from .state import (
 __all__ = [
     "PhaseTransitionResult",
     "ReconciliationSummary",
+    "StateValidationError",
     "format_phase_signal",
     "format_stop_turn_banner",
     "matches_ticket_commit",

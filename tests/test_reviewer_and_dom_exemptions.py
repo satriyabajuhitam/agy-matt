@@ -20,7 +20,7 @@ from scripts.agy_matt.state import FeatureState, PhaseState, TicketState, save_s
 
 
 class TestCodeReviewerAndDomExemptions(unittest.TestCase):
-    def test_code_reviewer_prompt_exemptions(self):
+    def test_code_reviewer_prompt_exemptions(self) -> None:
         reviewer_file = REPO_ROOT / "agents" / "code-reviewer.md"
         self.assertTrue(reviewer_file.is_file(), "agents/code-reviewer.md must exist")
         content = reviewer_file.read_text(encoding="utf-8")
@@ -56,7 +56,7 @@ class TestCodeReviewerAndDomExemptions(unittest.TestCase):
             "agents/code-reviewer.md must exempt cross-layer database column/schema modifications from Shotgun Surgery",
         )
 
-    def test_fowler_smells_fullstack_exemptions(self):
+    def test_fowler_smells_fullstack_exemptions(self) -> None:
         fowler_file = (
             REPO_ROOT / "skills" / "code-review" / "resources" / "fowler-smells.md"
         )
@@ -82,7 +82,7 @@ class TestCodeReviewerAndDomExemptions(unittest.TestCase):
             "Smell #11 must note controller/route handler/server action exemptions for full-stack apps",
         )
 
-    def test_typescript_standards_dom_exception(self):
+    def test_typescript_standards_dom_exception(self) -> None:
         ts_standards_file = REPO_ROOT / "rules" / "typescript-standards.md"
         self.assertTrue(
             ts_standards_file.is_file(), "rules/typescript-standards.md must exist"
@@ -96,7 +96,7 @@ class TestCodeReviewerAndDomExemptions(unittest.TestCase):
             "rules/typescript-standards.md must explicitly permit scoped browser DOM event assertions",
         )
 
-    def test_agents_rule_dom_exception(self):
+    def test_agents_rule_dom_exception(self) -> None:
         agents_rule_file = REPO_ROOT / "rules" / "AGENTS.md"
         self.assertTrue(agents_rule_file.is_file(), "rules/AGENTS.md must exist")
         content = agents_rule_file.read_text(encoding="utf-8")
