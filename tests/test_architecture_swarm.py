@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -596,6 +597,155 @@ class TestArchitectureGateAndRouting(unittest.TestCase):
         skill_text = (REPO_ROOT / "skills" / "improve-codebase-architecture" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("generative_ui", skill_text)
         self.assertNotIn("serve-report.sh", skill_text)
+
+
+class TestOptInTrizArchitectureCatalyst(unittest.TestCase):
+    """[TRIZ-01] & [EDGE-TRIZ-01] contract and structural tests for opt-in TRIZ False-Compromise Lens."""
+
+    CANONICAL_PATTERNS = (
+        "Separation in Time",
+        "Separation in Space",
+        "Separation on Condition",
+        "Prior Action / Precomputation",
+        "Local Quality",
+        "Asymmetry",
+        "Dynamicity",
+        "Intermediary / Indirection",
+        "Self-Service / Push-Down",
+        "Copying / Immutable Projection",
+    )
+
+    REQUIRED_PATTERN_FIELDS = (
+        "Pattern Name",
+        "Contradiction Dissolved",
+        "Software Example",
+        "Typical Secondary Operational Liabilities",
+        "Anti-Inflation Gate",
+    )
+
+    def setUp(self) -> None:
+        self.skill_dir = REPO_ROOT / "skills" / "improve-codebase-architecture"
+        self.skill_file = self.skill_dir / "SKILL.md"
+        self.swarm_ref = self.skill_dir / "references" / "SWARM-PIPELINE.md"
+        self.triz_catalog = self.skill_dir / "references" / "triz-patterns.md"
+        self.agent_file = REPO_ROOT / "agents" / "design-explorer.md"
+
+    def test_triz_01_catalog_backlink_and_ten_canonical_patterns(self) -> None:
+        self.assertTrue(
+            self.triz_catalog.is_file(),
+            f"Missing greenfield TRIZ catalog: {self.triz_catalog} [TRIZ-01]",
+        )
+        catalog_text = self.triz_catalog.read_text(encoding="utf-8")
+        self.assertIn(
+            "[← Back to improve-codebase-architecture SKILL.md](../SKILL.md)",
+            catalog_text,
+            "triz-patterns.md must contain canonical backlink to ../SKILL.md [TRIZ-01]",
+        )
+
+        # Split into numbered pattern sections and verify all 10 patterns + required fields
+        for idx, pattern_name in enumerate(self.CANONICAL_PATTERNS, start=1):
+            self.assertIn(
+                pattern_name,
+                catalog_text,
+                f"triz-patterns.md missing canonical pattern {idx}: {pattern_name} [TRIZ-01]",
+            )
+
+        sections = re.split(r"(?m)^##+\s+(?:Pattern\s+)?\d+[\.\:\s]", catalog_text)
+        pattern_blocks = sections[1:]
+        self.assertEqual(
+            len(pattern_blocks),
+            10,
+            f"Expected 10 numbered pattern sections in triz-patterns.md, found {len(pattern_blocks)} [TRIZ-01]",
+        )
+        for idx, (pattern_name, block) in enumerate(zip(self.CANONICAL_PATTERNS, pattern_blocks), start=1):
+            self.assertIn(pattern_name, block, f"Pattern section {idx} must cover '{pattern_name}'")
+            for field in self.REQUIRED_PATTERN_FIELDS:
+                self.assertIn(
+                    field,
+                    block,
+                    f"Pattern {idx} ({pattern_name}) missing required section/field '{field}' [TRIZ-01]",
+                )
+
+        # SKILL.md link + byte caps + reference navigation integrity
+        skill_bytes = self.skill_file.read_bytes()
+        self.assertLess(
+            len(skill_bytes),
+            24000,
+            f"skills/improve-codebase-architecture/SKILL.md must be strictly < 24,000 bytes (got {len(skill_bytes)}) [TRIZ-01]",
+        )
+        self.assertLessEqual(
+            len(self.agent_file.read_bytes()),
+            24000,
+            "agents/design-explorer.md must be <= 24,000 bytes",
+        )
+        skill_text = skill_bytes.decode("utf-8")
+        self.assertIn("references/triz-patterns.md", skill_text)
+
+        from scripts.internal.verify_integrity import FrontmatterValidator, LinkIntegrityValidator
+
+        nav_errors = [
+            e for e in FrontmatterValidator().validate_skill_reference_navigation(self.skill_file)
+            if e.file_path == self.triz_catalog
+        ]
+        self.assertEqual(nav_errors, [], f"Reference navigation errors for triz-patterns.md: {[e.format() for e in nav_errors]}")
+        _, link_errors = LinkIntegrityValidator().validate_file(self.triz_catalog, REPO_ROOT)
+        self.assertEqual(link_errors, [], f"Link integrity errors in triz-patterns.md: {[e.format() for e in link_errors]}")
+
+    def test_triz_01_stage2_opt_in_and_secondary_operational_liabilities(self) -> None:
+        skill_text = self.skill_file.read_text(encoding="utf-8")
+        swarm_text = self.swarm_ref.read_text(encoding="utf-8")
+        agent_text = self.agent_file.read_text(encoding="utf-8")
+
+        for name, text in (
+            ("improve-codebase-architecture/SKILL.md", skill_text),
+            ("SWARM-PIPELINE.md", swarm_text),
+            ("agents/design-explorer.md", agent_text),
+        ):
+            self.assertIn("--triz", text, f"{name} must document opt-in --triz flag [TRIZ-01]")
+            self.assertIn(
+                "Secondary Operational Liabilities",
+                text,
+                f"{name} must require mandatory Secondary Operational Liabilities section [TRIZ-01]",
+            )
+            self.assertIn(
+                "triz-patterns.md",
+                text,
+                f"{name} must reference triz-patterns.md [TRIZ-01]",
+            )
+
+    def test_edge_triz_01_balanced_exit_and_zero_default_overhead(self) -> None:
+        skill_text = self.skill_file.read_text(encoding="utf-8")
+        swarm_text = self.swarm_ref.read_text(encoding="utf-8")
+        agent_text = self.agent_file.read_text(encoding="utf-8")
+        triz_text = self.triz_catalog.read_text(encoding="utf-8")
+
+        for name, text in (
+            ("improve-codebase-architecture/SKILL.md", skill_text),
+            ("SWARM-PIPELINE.md", swarm_text),
+            ("agents/design-explorer.md", agent_text),
+            ("triz-patterns.md", triz_text),
+        ):
+            self.assertIn(
+                "No false compromise detected",
+                text,
+                f"{name} must enforce verbatim 'No false compromise detected' exit for balanced designs [EDGE-TRIZ-01]",
+            )
+
+        for name, text in (
+            ("improve-codebase-architecture/SKILL.md", skill_text),
+            ("SWARM-PIPELINE.md", swarm_text),
+            ("agents/design-explorer.md", agent_text),
+        ):
+            self.assertRegex(
+                text,
+                r"(?is)without\s+`?--triz`?.*(?:skip|omit|zero)|opt-in\s+only|skipped\s+by\s+default",
+                f"{name} must skip TRIZ completely on default runs without --triz [EDGE-TRIZ-01]",
+            )
+        self.assertRegex(
+            agent_text,
+            r"(?is)critique-\[rival-pair\]\.md.*--triz.*Secondary Operational Liabilities",
+            "design-explorer.md Step 7 must persist TRIZ seam + Secondary Operational Liabilities or balanced exit to critique-[rival-pair].md when --triz is enabled [TRIZ-01]",
+        )
 
 
 if __name__ == "__main__":

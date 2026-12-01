@@ -26,13 +26,16 @@ Dispatch 2–3 `design-explorer` subagents concurrently via `invoke_subagent` (`
 
 Each worker writes its 5-section proposal independently to `.scratch/architecture/<module-slug>/proposals/variant-[a|b|c].md`.
 
-### Stage 2: Adversarial Cross-Examination ([SWARM-01]–[SWARM-03], [EPHM-02])
+### Stage 2: Adversarial Cross-Examination ([SWARM-01]–[SWARM-03], [EPHM-02], [TRIZ-01], [EDGE-TRIZ-01])
 - Dispatch **fresh** `design-explorer` subagent instances (`Workspace: "inherit"`) with 0 prior tokens.
 - **Cross-Stage Reuse Ban ([ERR-SWARM-03], [EPHM-02])**: Reusing Stage 1 conversation IDs via `send_message` is strictly prohibited.
 - Audit rival proposals against the Deletion Test, Two-Adapter Law, and three vulnerability axes:
   1. *Edge-Case Failure Modes*: Boundary conditions, concurrency, or state conflicts.
   2. *Call-Site Cognitive Friction*: Boilerplate, awkward parameter shapes, or weak IDE ergonomics.
   3. *Leaky Abstractions & Seam Fragility*: Internal state machines leaking across the seam.
+- **Opt-In TRIZ False-Compromise Lens (`--triz`, `[TRIZ-01]`, `[EDGE-TRIZ-01]`)**:
+  - **Default Skip**: Runs without `--triz` (and without explicit operator selection during grilling/Stage 2) skip the TRIZ lens completely with zero added ceremony.
+  - **Opt-In Execution**: When `--triz` is selected, inspect rival trade-offs against [triz-patterns.md](./triz-patterns.md). Either propose a contradiction-resolving seam with a mandatory **Secondary Operational Liabilities** section, or—when the trade-off is genuinely irreducible and balanced—emit `"No false compromise detected"` verbatim and stop without forcing a speculative pattern.
 - Persist critiques to `.scratch/architecture/<module-slug>/critiques/`.
 
 ### Stage 3: Synthesis & Polyglot Codemod Assessment ([SWARM-04], [MOD-01], [MOD-02])

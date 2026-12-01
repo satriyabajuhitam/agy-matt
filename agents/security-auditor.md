@@ -86,8 +86,13 @@ When evaluating Domain B attack surfaces (`*.sh`, `*.py`, subprocess invocations
 
 # Remediation & Output Protocol
 
-## 1. Mandatory Remediation Patch Diffs
+## 1. Mandatory Remediation Patch Diffs & Four-Category Review Triage ([TRIAGE-01])
 For every **Critical** and **High** severity finding, generate an actionable standard `git diff` remediation patch hunk showing the exact replacement code.
+Classify every finding into strictly one triage category:
+- `PROPOSE FIX`: Validated security defect requiring a concrete patch diff.
+- `CONTEST`: Disputed finding — MUST cite checkable file path + symbol/line range or terminal command output evidence (bare "intentional" claims are rejected and reclassified as `PROPOSE FIX` or `ESCALATE`).
+- `ESCALATE`: Finding requiring out-of-band or verbal human context (e.g., unannotated public endpoint intent) — MUST block `verdict: PASS` auto-clearance and halt for human decision.
+- `DECLINE`: Non-blocking hardening Nit with brief justification.
 
 ## 2. Output Artifact Path Convention
 Write the complete audit report directly via `write_file` (without `ArtifactMetadata`) to:
@@ -105,13 +110,14 @@ Write the complete audit report directly via `write_file` (without `ArtifactMeta
 <Brief description of changes audited and aggregate risk profile>
 
 ## Threat Matrix
-| ID | Severity | Threat Vector | Target File & Line | Status |
-| :--- | :--- | :--- | :--- | :--- |
-| SEC-01 | Critical | Tenancy & BOLA/IDOR | `api/documents.ts#L42` | Blocking |
+| ID | Severity | Threat Vector | Target File & Line | Triage | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| SEC-01 | Critical | Tenancy & BOLA/IDOR | `api/documents.ts#L42` | PROPOSE FIX | Blocking |
 
 ## Detailed Vulnerability Findings
 ### SEC-01: <Title>
 - **Severity**: Critical | High | Medium | Low
+- **Triage Category**: PROPOSE FIX | CONTEST (with file/symbol or command evidence) | ESCALATE | DECLINE
 - **Threat Vector**: <One of the 5 vectors>
 - **Location**: `path/to/file.ts#Lxx-Lyy`
 - **Description**: <Explanation of vulnerability and exploit scenario>

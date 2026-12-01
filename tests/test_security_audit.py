@@ -6,11 +6,18 @@ remediation diff requirements, and output artifact path conventions.
 
 import json
 import re
+import sys
+import tempfile
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from scripts.agy_matt.phase import StateValidationError, report_phase, validate_report_inputs
+from scripts.agy_matt.state import FeatureState, PhaseState, TicketState, save_state
 
 
 class TestSecurityAuditorAgent(unittest.TestCase):
@@ -1060,6 +1067,145 @@ class TestPluginManifestRegistration(unittest.TestCase):
         data = json.loads(self.manifest_file.read_text(encoding="utf-8"))
         suggested_prompts = data.get("suggestedPrompts", [])
         self.assertLessEqual(len(suggested_prompts), 3)
+
+
+class TestSecurityAuditTriageAndFailedReviewerGuard(unittest.TestCase):
+    """[TRIAGE-01], [ERR-TRIAGE-01], [EDGE-TRIAGE-01] contracts for /security-audit and agents/security-auditor.md."""
+
+    def setUp(self) -> None:
+        self.skill_file = REPO_ROOT / "skills" / "security-audit" / "SKILL.md"
+        self.ref_file = (
+            REPO_ROOT / "skills" / "security-audit" / "references" / "audit-runbook-details.md"
+        )
+        self.agent_file = REPO_ROOT / "agents" / "security-auditor.md"
+
+    def test_triage_01_security_audit_four_category_triage(self) -> None:
+        files = {
+            "skills/security-audit/SKILL.md": self.skill_file.read_text(encoding="utf-8"),
+            "audit-runbook-details.md": self.ref_file.read_text(encoding="utf-8"),
+            "agents/security-auditor.md": self.agent_file.read_text(encoding="utf-8"),
+        }
+        for name, text in files.items():
+            for category in ("PROPOSE FIX", "CONTEST", "ESCALATE", "DECLINE"):
+                self.assertIn(
+                    category,
+                    text,
+                    f"{name} must codify triage category '{category}' [TRIAGE-01]",
+                )
+            self.assertRegex(
+                text,
+                r"(?is)CONTEST.*(?:file|symbol|line|terminal|evidence)",
+                f"{name} must require checkable file/symbol/terminal evidence for CONTEST [TRIAGE-01]",
+            )
+            self.assertRegex(
+                text,
+                r"(?is)ESCALATE.*(?:PASS|auto-clearance|human)",
+                f"{name} must specify ESCALATE blocks PASS auto-clearance for human decision [TRIAGE-01]",
+            )
+
+    def test_err_triage_01_security_audit_failed_reviewer_guard_not_run(self) -> None:
+        skill_text = self.skill_file.read_text(encoding="utf-8")
+        ref_text = self.ref_file.read_text(encoding="utf-8")
+        combined = skill_text + "\n" + ref_text
+
+        self.assertIn("NOT_RUN", skill_text, "skills/security-audit/SKILL.md must record NOT_RUN [ERR-TRIAGE-01]")
+        self.assertIn("NOT_RUN", ref_text, "audit-runbook-details.md must document NOT_RUN [ERR-TRIAGE-01]")
+        self.assertRegex(
+            combined,
+            r"(?is)max_retries\s*=\s*1|retry\s+at\s+most\s+once",
+            "Security audit must cap failed auditor retries at max_retries = 1 [ERR-TRIAGE-01]",
+        )
+        self.assertIn(
+            "--reviewer-status NOT_RUN",
+            combined,
+            "Security audit must pass '--reviewer-status NOT_RUN' to agy-matt report [ERR-TRIAGE-01]",
+        )
+
+        with self.assertRaises(StateValidationError) as ctx:
+            validate_report_inputs("PASS", reviewer_status="NOT_RUN")
+        self.assertIn("[ERR-REV-NOTRUN]", str(ctx.exception))
+
+    def test_edge_triage_01_security_audit_settled_vs_fixed_churn_and_byte_caps(self) -> None:
+        skill_text = self.skill_file.read_text(encoding="utf-8")
+        ref_text = self.ref_file.read_text(encoding="utf-8")
+        combined = skill_text + "\n" + ref_text
+
+        self.assertRegex(
+            combined,
+            r"(?is)settled.{0,20}fixed|previously\s+(?:settled|fixed)",
+            "Security audit must track settled-vs-fixed findings across --fix loops [EDGE-TRIAGE-01]",
+        )
+        self.assertRegex(
+            combined,
+            r"(?is)oscillat|churn",
+            "Security audit must detect churn / oscillating edits across --fix loops [EDGE-TRIAGE-01]",
+        )
+        self.assertIn("fixLoopCount >= 2", skill_text)
+        self.assertIn("ESCALATION_CIRCUIT_BREAKER_TRIGGERED", skill_text)
+        self.assertIn("⚠️ escalated-to-human", skill_text)
+        self.assertIn("Command Center", skill_text)
+
+        self.assertLessEqual(len(self.skill_file.read_bytes()), 24000)
+        self.assertLessEqual(len(self.agent_file.read_bytes()), 24000)
+        self.assertIn("Triage Category", self.agent_file.read_text(encoding="utf-8"))
+        self.assertIn("Four-Category Review Triage", self.ref_file.read_text(encoding="utf-8"))
+
+    def test_behavioral_security_not_run_and_circuit_breaker_escalation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            feat_dir = Path(tmp) / ".scratch" / "sec-triage-demo"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True, exist_ok=True)
+            (issues_dir / "01-ticket.md").write_text(
+                "---\ntitle: Ticket 01\nstatus: resolved\n---\n# 01: Ticket 01\n",
+                encoding="utf-8",
+            )
+            state = FeatureState(
+                schemaVersion=2,
+                feature="sec-triage-demo",
+                title="Sec Triage Demo",
+                mission="Verify security NOT_RUN and churn circuit breaker.",
+                branch="feat/sec-triage-demo",
+                createdAt="2026-12-01T00:00:00Z",
+                updatedAt="2026-12-01T00:00:00Z",
+                activePhase="security-audit",
+                phases={
+                    "1": PhaseState(status="✅ completed", deliverable="`GLOSSARY.md`"),
+                    "2": PhaseState(status="✅ completed", deliverable="`.scratch/sec-triage-demo/spec.md`"),
+                    "3": PhaseState(status="✅ completed", deliverable="`.scratch/sec-triage-demo/issues/*.md`"),
+                    "4": PhaseState(status="✅ completed (1/1 resolved)", deliverable="Commits"),
+                    "5": PhaseState(status="✅ completed", deliverable="`.scratch/sec-triage-demo/code-review.md`", verdict="PASS"),
+                    "6": PhaseState(status="🟡 in-progress", deliverable="`.scratch/sec-triage-demo/security-audit.md`"),
+                    "7": PhaseState(status="⬜ pending", deliverable="Draft PR"),
+                },
+                tickets={"01": TicketState(file="01-ticket.md", title="Ticket 01", status="resolved")},
+            )
+            save_state(feat_dir, state)
+
+            res1 = report_phase(
+                feat_dir,
+                "security-audit",
+                "FAIL",
+                reviewer_status="NOT_RUN",
+                summary="Security auditor failed after retry",
+                render=True,
+            )
+            self.assertEqual(res1.fix_loop_count, 1)
+            self.assertIn("reviewer_status: NOT_RUN", res1.payload)
+            self.assertNotIn("✅ completed", res1.status)
+
+            res2 = report_phase(
+                feat_dir,
+                "security-audit",
+                "FAIL",
+                summary="ESCALATION_CIRCUIT_BREAKER_TRIGGERED",
+                render=True,
+            )
+            self.assertEqual(res2.fix_loop_count, 2)
+            self.assertEqual(res2.active_phase, "escalation")
+            self.assertEqual(res2.status, "⚠️ escalated-to-human")
+            self.assertIsNotNone(res2.task_graph_path)
+            assert res2.task_graph_path is not None
+            self.assertIn("⚠️ escalated-to-human", res2.task_graph_path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

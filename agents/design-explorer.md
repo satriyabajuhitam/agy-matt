@@ -108,9 +108,16 @@ Formulate focused, high-signal technical criticisms across three vulnerability a
 ### Step 6: Propose Counter-Defense & Hybrid Synthesis
 Suggest how the original proposal defends against these weaknesses, or outline how rival strengths could be synthesized into an optimal hybrid architecture.
 
+### Step 6b: Opt-In TRIZ False-Compromise Lens (`--triz` Only, `[TRIZ-01]`, `[EDGE-TRIZ-01]`)
+- **Default Zero Overhead**: When the coordinator brief does NOT enable `--triz` (default runs without `--triz`), skip this step completely with zero added ceremony.
+- **When `--triz` is Explicitly Enabled**: Consult the 10 canonical patterns in `skills/improve-codebase-architecture/references/triz-patterns.md` to test whether rival proposals are locked in a false compromise:
+  - If a pattern dissolves the contradiction, propose the concrete contradiction-resolving seam and include a mandatory **Secondary Operational Liabilities** section detailing added operational failure modes.
+  - If competing designs already represent an irreducible, genuinely balanced trade-off, emit `"No false compromise detected"` verbatim and stop without forcing a speculative pattern.
+
 ### Step 7: Persist Structured Critique to Disk & Report
 Persist the structured critique markdown file directly to disk at:
 `.scratch/architecture/<module-slug>/critiques/critique-[rival-pair].md`
+*(When `--triz` was enabled in Step 6b, append either the contradiction-resolving seam with its mandatory `## Secondary Operational Liabilities` section, or `"No false compromise detected"` verbatim; omit TRIZ sections completely on default runs without `--triz`.)*
 
 Then send the structured critique completion payload back to the orchestrator via `send_message`:
 ```json
