@@ -53,5 +53,5 @@ The {module} MUST {state the secondary behavioral guarantee}.
 4. **Validation Gate**:
    - Validate syntax and completeness before publishing or task slicing:
      ```bash
-     ./scripts/verify-spec.sh --validate <path_to_spec> --strict
+     .agents/plugins/agy-matt/scripts/agy-matt spec validate <path_to_spec> --strict
      ```

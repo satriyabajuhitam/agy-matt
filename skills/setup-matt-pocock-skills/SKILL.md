@@ -5,6 +5,7 @@ description: >-
   triage label vocabulary, and domain doc layout. Run once before first use of the other
   skill categories (such as main-flow, shaping, or engineering).
   Use before first use of engineering skills to configure issue trackers, triage labels, and domain docs.
+disable-model-invocation: true
 ---
 
 # Setup Matt Pocock's Skills (Antigravity Edition)
@@ -116,6 +117,6 @@ If GitHub is chosen and `gh` is authenticated, run `./scripts/setup-gh-labels.sh
 1. Verify that `docs/agents/issue-tracker.md` and `docs/agents/domain.md` exist and are readable.
 2. Verify that `AGENTS.md` (or equivalent) contains the `## Agent skills` section with accurate relative links.
 3. If local tracker is chosen, verify that `.scratch/` exists with proper `.gitignore` considerations.
-4. If `agy-matt` is mounted as a workspace plugin, run `./scripts/enable-in-project.sh --verify` to validate canonical discovery and submodule initialization status (ADR 0011).
+4. If `agy-matt` is mounted as a workspace plugin, run `.agents/plugins/agy-matt/scripts/enable-in-project.sh --verify` to validate canonical discovery and submodule initialization status (ADR 0011).
 5. Report completion to the user.
 

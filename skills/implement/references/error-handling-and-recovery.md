@@ -33,9 +33,9 @@ The Pipeline Coordinator autonomously routes intermediate builder results based 
 | Risk Signal | Fast Path (~80% Leaf Tickets) | Escalation Path (Stage 2 Improvement) |
 | :--- | :--- | :--- |
 | **Deep Verification** | 100% Deep Verification reported | Any Unverified warnings or mock boundaries |
-| **Retry Count** | <= 2 test iterations | >= 3 retry cycles / test iterations |
+| **Retry Count** | `<= 1` retry cycle | `>= 2` retry cycles |
 | **Attack Surface** | Zero public attack surface touched | Touches `**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`, schema |
-| **Action** | Skip Stage 2; proceed directly to Step 4 | Dispatch Stage 2 Active Improvement Worker (`code-reviewer`) |
+| **Action** | Skip Stage 2; proceed directly to Step 4 | Dispatch Stage 2 Active Improvement Worker (`TypeName: "self"`, `code-reviewer`) |
 
 ---
 

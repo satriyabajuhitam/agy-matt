@@ -1,7 +1,6 @@
 # Semantic Security Audit On-Disk Report Template
 
-Authoritative on-disk report template for synthesizing semantic security audit findings directly to disk.
-In accordance with ADR 0035, Antigravity Brain UI Artifact cards (`<appDataDir>/brain/<conversation-id>/security-audit.md`) and `ArtifactMetadata` are permanently deprecated. Detailed security reports are written directly and exclusively to `.scratch/<feature-slug>/security-audit.md` on the workspace filesystem using `write_file` without `ArtifactMetadata` (or fallback `.scratch/security/security-audit-<sha>.md` if `.scratch/<feature-slug>/` cannot be resolved).
+Write semantic security audit reports directly to `.scratch/<feature-slug>/security-audit.md` via `write_file` without `ArtifactMetadata` (fallback: `.scratch/security/security-audit-<sha>.md`). Brain UI Artifact cards and `ArtifactMetadata` are deprecated.
 
 ---
 
@@ -80,6 +79,5 @@ In accordance with ADR 0035, Antigravity Brain UI Artifact cards (`<appDataDir>/
 ## 5. Storage & Git Invariant
 
 - **Authoritative Storage Path**: `.scratch/<feature-slug>/security-audit.md` (or fallback `.scratch/security/security-audit-{sha}.md` / `.scratch/security/audit-{sha}.md`)
-- **Deprecation of Brain UI Artifacts**: Antigravity Brain UI Artifact cards (`<appDataDir>/brain/<conversation-id>/security-audit.md`) and `ArtifactMetadata` are permanently deprecated. Zero Antigravity Brain UI Artifact cards are created.
 - **Git State Invariant**: `.scratch/` is intentionally git-ignored for ephemeral workspace working state. Never attempt to stage `.scratch/` via `git add`.
 ````
