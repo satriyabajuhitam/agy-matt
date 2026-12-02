@@ -922,5 +922,22 @@ _Avoid_: Unsubstantiated "intentional" dismissals, auto-passing external context
 An opt-in Stage 2 cross-examination check in `/improve-codebase-architecture` (`design-explorer`, backed by a compact 10-pattern reference catalog) that surfaces unexamined architectural compromises while enforcing `"No false compromise detected"` on balanced designs and mandatory *Secondary Operational Liabilities* on every proposed pattern.
 _Avoid_: Mandatory TRIZ ceremony, speculative pattern inflation, unlisted operational trade-offs
 
+**Explicit Drift-Ignore Directive**:
+The auditable, line-level HTML comment marker (`<!-- drift-ignore -->`) in Tier 3 Living Specifications that exempts an illustrative prose line from `SpecDriftChecker` `missing_path` and `missing_symbol` checks without relying on fragile natural-language heuristics and without ever suppressing `lingering_assumption_tag` findings.
+_Avoid_: Natural-language prose regex heuristics (`like`/`e.g.`), silent drift suppression, global spec ignore flags
+
+**Unified In-Process Auto-Watch**:
+The execution contract in `agy-matt spawn --auto` routing both Antigravity Command Center (`ANTIGRAVITY_AGENT=1`) and standalone terminal invocations directly into the in-process `run_multi_wave_loop()` watcher (supporting `--single-wave`), retiring legacy detached OS watcher daemons (`AGY_DETACH_WATCHER=1`) in alignment with ADR 0059.
+_Avoid_: Detached OS watcher daemon, orphan background polling process, ignored `--auto` flag
+
+**Bounded Drift Inspection**:
+The defensive file-reading invariant in `SpecDriftChecker` enforcing explicit byte ceilings (`2 MiB` for Living Spec Markdown files, `5 MiB` for `.py`/`.ts`/`.tsx`/`.js`/`.jsx` seam source files) prior to `read_bytes()` / `ast.parse()` and recording paths in `checked_specs` strictly after bounded read and UTF-8 decode succeed.
+_Avoid_: Unbounded `read_bytes()`, speculative `checked_specs` logging prior to IO verification
+
+**Sandbox-Native Test Transport**:
+The dual-mode test harness strategy for `updater.py` and `install.sh` test suites that keeps production `http://`/`https://`-only URL validation strictly intact while using in-process `urllib` mock handlers and sandbox-fallback `curl` shims (validating `--proto '=http,https'`) whenever loopback `127.0.0.1` sockets are blocked by the sandbox, seamlessly executing real loopback HTTP whenever host or CI sockets are permitted.
+_Avoid_: Allowing `file://` URLs in production updater/installer, silent test skipping (`False Green`), mandatory unsandboxed-only unit tests
+
+
 
 
