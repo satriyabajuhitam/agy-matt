@@ -36,12 +36,12 @@ sequenceDiagram
     end
 
     rect rgb(255, 250, 240)
-        Note over CC: 2. One-Way Tab Spawning & Native Background Watch
+        Note over CC: 2. One-Way Tab Spawning & Unified In-Process Auto-Watch
         CC->>API: agentapi new-conversation --title="Ticket-06: ..." "/implement ..."
         API-->>CC: Returns conversationId
         CC->>Disk: Refresh task-graph.md (mark 🟡 in-progress)
-        alt --auto / --watch / --native-watch in Antigravity CC
-            CC->>CC: Stay in-process watch_for_signals() (WaitMsBeforeAsync: 5000 -> Antigravity backgrounds task)
+        alt --auto / --watch / --native-watch (Unified In-Process Auto-Watch)
+            CC->>CC: Enter in-process run_multi_wave_loop() (WaitMsBeforeAsync: 5000 -> Antigravity backgrounds task)
         else Manual Spawn
             CC->>User: Clickable link conversation://<conv-id> & Recommend-and-Stop
         end
@@ -100,12 +100,13 @@ When an unblocked DAG frontier contains multiple orthogonal tickets, the operato
 
 ---
 
-## Antigravity Command Center Native Watch Protocol
+## Unified In-Process Auto-Watch Protocol
 
-When `/implement-spawn` is invoked with `--auto`, `--watch`, `--watcher`, or `--native-watch` inside an Antigravity Command Center session (`ANTIGRAVITY_AGENT=1`):
-1. Execute `.agents/plugins/agy-matt/scripts/agy-matt spawn ... --feature <slug>` with `BypassSandbox: true` and `WaitMsBeforeAsync: 5000` (so Antigravity automatically transitions the in-process `watch_for_signals()` loop into a native background task after flushing the spawned `conversation://...` links).
-2. Prefer `.agents/plugins/agy-matt/scripts/agy-matt spawn --feature <slug> --frontier --native-watch` (or pass `--auto` / `--watcher` directly — the engine auto-routes to `_run_native_watch_after_spawn()` inside Antigravity instead of forking an unmonitored OS daemon).
-3. Once `run_command` moves to the background, immediately output the spawned worker tab link(s) to the operator and **end your turn** (call no more tools, no polling). Antigravity will reactively wake this Command Center tab when the watcher exits on ticket completion or stall.
+Whenever `/implement-spawn` is invoked with `--auto`, `--watch`, `--watcher`, or `--native-watch` alongside `--frontier` or explicit ticket targets—uniformly across BOTH Antigravity Command Center (`ANTIGRAVITY_AGENT=1`) and standalone terminals:
+1. After spawning target tab(s), the spawner immediately flushes spawned tab diagnostics to `stdout` and enters in-process `run_multi_wave_loop()` (never forking background OS processes).
+2. Inside an Antigravity Command Center session, execute `.agents/plugins/agy-matt/scripts/agy-matt spawn --frontier --auto --feature <slug>` with `BypassSandbox: true` and `WaitMsBeforeAsync: 5000` so Antigravity transitions the in-process `run_multi_wave_loop()` into a native background task.
+3. Explicit ticket targets combined with `--auto` (e.g., `.agents/plugins/agy-matt/scripts/agy-matt spawn 01 --auto --feature <slug>`) automatically run in single-wave mode (`spawn_wave_fn=None`, `single_wave=True`), monitoring only the explicitly spawned ticket(s) and exiting `0` (`SINGLE_WAVE_COMPLETE` or `DAG_COMPLETE`) without spawning unrequested downstream waves.
+4. Once `run_command` moves to the background in Antigravity, immediately output the spawned worker tab link(s) to the operator and **end your turn** (call no more tools, no polling). Antigravity will reactively wake this Command Center tab when `run_multi_wave_loop()` exits on `DAG_COMPLETE`, `SINGLE_WAVE_COMPLETE`, `STALL_DETECTED`, or hard error.
 
 ---
 
@@ -126,9 +127,9 @@ When `/implement-spawn` is invoked with `--auto`, `--watch`, `--watcher`, or `--
 | `.agents/plugins/agy-matt/scripts/agy-matt spawn "kerjakan tiket #06" --feature <slug>` | Conversational / Quote Mode: regex-extracts ticket target from transcript context. |
 | `.agents/plugins/agy-matt/scripts/agy-matt spawn --frontier --feature <slug>` | Frontier Mode: discovers all unblocked DAG frontier tickets and queues for spawn. |
 | `.agents/plugins/agy-matt/scripts/agy-matt spawn --unclaim 06 --feature <slug>` | Unclaim / Reset Mode: resets ticket 06 frontmatter to `ready-for-agent` and updates task graph. |
-| `.agents/plugins/agy-matt/scripts/agy-matt spawn --auto --feature <slug>` | Auto-Chaining Mode: spawns frontier tickets; inside Antigravity (`ANTIGRAVITY_AGENT=1`) enters in-process native watch automatically (`WaitMsBeforeAsync: 5000`), and in standalone CLI terminals forks a detached OS watcher (`[AUTO-SPAWN-BG-01]`). |
-| `.agents/plugins/agy-matt/scripts/agy-matt spawn --frontier --native-watch --feature <slug>` | Antigravity Native Auto-Watch: spawns frontier tabs, flushes worker URLs immediately, and enters the in-process multi-wave watch loop (`stall_timeout=600s`, `[PROGRESS]` heartbeats). Invoke with `WaitMsBeforeAsync: 5000` so Antigravity auto-backgrounds it and wakes CC upon ticket completion. |
-| `.agents/plugins/agy-matt/scripts/agy-matt spawn --watch --feature <slug>` (or `--watcher`) | Filesystem Watcher: standalone watcher when called alone; when combined with `--frontier` or ticket IDs, spawns first and then enters in-process watch. |
+| `.agents/plugins/agy-matt/scripts/agy-matt spawn --frontier --auto --feature <slug>` | **Unified In-Process Auto-Watch**: spawns frontier tickets, flushes worker links immediately, and enters in-process `run_multi_wave_loop()` uniformly across Antigravity (`WaitMsBeforeAsync: 5000`) and standalone terminals (`stall_timeout=600s`, `[PROGRESS]` heartbeats). |
+| `.agents/plugins/agy-matt/scripts/agy-matt spawn --frontier --native-watch --feature <slug>` | Explicit alias for Unified In-Process Auto-Watch: spawns frontier tabs, flushes worker URLs immediately, and enters in-process `run_multi_wave_loop()` (`stall_timeout=600s`, `[PROGRESS]` heartbeats). |
+| `.agents/plugins/agy-matt/scripts/agy-matt spawn --watch --feature <slug>` (or `--watcher`) | Filesystem Watcher: standalone in-process `run_multi_wave_loop()` when called alone; when combined with `--frontier` or ticket IDs, spawns first and then enters in-process watch. |
 | `.agents/plugins/agy-matt/scripts/agy-matt spawn --signal "DONE:10 commit=04fc660" --auto --feature <slug>` | Reactive Signal Mode: processes inbound completion signal, marks ticket resolved, and auto-spawns next frontier ticket. |
 
 ### CLI Options Reference
@@ -139,8 +140,8 @@ When `/implement-spawn` is invoked with `--auto`, `--watch`, `--watcher`, or `--
 - `--allow-shared-tree`: Explicit opt-in authorizing `concurrency > 1` on a single shared working tree.
 - `--force`: Bypass safe concurrency threshold (>5 parallel worker tabs).
 - `--unclaim <NN>`, `--reset <NN>`: Atomically unclaim a claimed ticket, restoring `Status: ready-for-agent`.
-- `--auto`: Enable autonomous reactive auto-chaining across waves (`.agents/plugins/agy-matt/scripts/agy-matt spawn --feature <slug> --frontier --auto`). Inside Antigravity Command Center (`ANTIGRAVITY_AGENT=1`), automatically enters in-process `watch_for_signals()` after spawning (run with `WaitMsBeforeAsync: 5000` so Antigravity backgrounds the task and wakes CC on completion; set `AGY_DETACH_WATCHER=1` only if an OS-detached daemon is explicitly desired). In standalone terminals, forks a detached OS watcher daemon.
-- `--native-watch`: Spawn target/frontier tabs, flush worker links, and enter `watch_for_signals()` in-process (`stall_timeout=600s`, `[PROGRESS]` observability) for deterministic Antigravity background task wakeup.
+- `--auto`: Enable **Unified In-Process Auto-Watch** across waves (`.agents/plugins/agy-matt/scripts/agy-matt spawn --frontier --auto --feature <slug>`). Uniformly flushes spawned tab diagnostics and enters in-process `run_multi_wave_loop()` across both Antigravity Command Center (`ANTIGRAVITY_AGENT=1`, run with `WaitMsBeforeAsync: 5000` so Antigravity backgrounds the task and wakes CC on completion) and standalone terminals. Explicit ticket targets (e.g., `spawn 01 --auto`) monitor only the spawned ticket(s) in single-wave mode; standalone `--auto` without `--frontier` or explicit targets fails fast with `[ERR-PARSE-EMPTY]`.
+- `--native-watch`: Alias for Unified In-Process Auto-Watch; spawns target/frontier tabs, flushes worker links, and enters `run_multi_wave_loop()` in-process (`stall_timeout=600s`, `[PROGRESS]` observability) for deterministic Antigravity background task wakeup.
 - `--single-wave`: Opt-in flag limiting watch mode to the initial wave instead of multi-wave auto-chaining.
 - `--watch`, `--watcher`: Run filesystem background watcher to detect worker completion tokens (`.pending_signal_*.json`). When combined with `--frontier` or ticket IDs, spawns tabs first and then watches in-process.
 - `--stall-timeout <sec>`: Inactivity stall threshold in seconds (default: `600s`, emitting `[PROGRESS]` heartbeats).
