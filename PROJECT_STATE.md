@@ -11,24 +11,24 @@
 - **Architectural Blueprint**: [`ARCHITECTURE.md`](./ARCHITECTURE.md)
 - **Coding Standards & Glossary**: [`CODING_STANDARDS.md`](./CODING_STANDARDS.md) · [`GLOSSARY.md`](./GLOSSARY.md)
 - **Primary Living Specification**: [`docs/specs/agy-matt/spec.md`](./docs/specs/agy-matt/spec.md)
-- **ADRs (`60` records: `0001`–`0059`, incl. `0050-A`/`0050-B`)**: [`docs/adr/`](./docs/adr/)
+- **ADRs (`61` records: `0001`–`0060`, incl. `0050-A`/`0050-B`)**: [`docs/adr/`](./docs/adr/)
 - **Verification Gate**: `./scripts/verify-plugin-integrity.sh --run-tests` (`verify_integrity.py`, `agy plugin validate --json`, `verify_routing.py`, `verify_research.py`, `mypy --strict`, `unittest discover`, behavioral shell suites)
 
 ### Active Component Inventory
 | Component | Count | Notes |
 | :--- | :---: | :--- |
-| **Skills** | `25` | `2` Getting Started, `5` Main Flow (`/retro` in Engineering), `3` Shaping, `9` Engineering, `5` Reference, `1` Productivity |
+| **Skills** | `27` | `2` Getting Started, `6` Main Flow (incl. `/lite`; `/retro` in Engineering), `3` Shaping, `10` Engineering (incl. `/spec-drift`), `5` Reference, `1` Productivity |
 | **Subagents** | `8` | `spec-implementer`, `code-reviewer`, `bug-diagnoser`, `primary-researcher`, `design-explorer`, `prototype-builder`, `issue-triager`, `security-auditor` |
 | **Native Rules** | `5` | 1-level `rules/AGENTS.md` + `4` `trigger: glob` language rules (`typescript`, `python`, `go`, `rust`) |
 | **Runtime Bundle Assets** | `9` | `plugin.json`, `hooks.json`, `icon.png`, `README.md`, `skills`, `agents`, `rules`, `scripts`, `templates` |
 | **CLI Runtime (`scripts/agy_matt/`)** | `10` cmds | `claim`, `resolve`, `report`, `render`, `reconcile`, `status`, `update`, `spec`, `research`, `spawn` |
-| **Routing Evals** | `25` suites | `evals/cases/*.json` (`87/87` positive, `30/30` negative, `0` collisions) |
+| **Routing Evals** | `27` suites | `evals/cases/*.json` (`95/95` positive, `36/36` negative, `0` collisions) |
 
 ---
 
 ## Active Track
 
-*No active track — Track 66 completed and merged to `main` via [PR #64](https://github.com/satriyabajuhitam/agy-matt/pull/64) (`f66f8e2`).*
+- **Track 67 (`egm-adversarial-hardening`)**: EGM-Inspired Adversarial Hardening, Hybrid Spec Drift Audit, and Fast-Track Lite Execution ([ADR 0060](./docs/adr/0060-egm-adversarial-hardening-spec-drift-and-lite-mode.md), `6/6` tickets resolved, Code Review & Security Audit `PASS`, ready for PR).
 
 ---
 
