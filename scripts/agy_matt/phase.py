@@ -46,6 +46,7 @@ from .state import (
 __all__ = [
     "PhaseTransitionResult",
     "ReconciliationSummary",
+    "StateValidationError",
     "format_phase_signal",
     "format_stop_turn_banner",
     "matches_ticket_commit",
@@ -53,11 +54,16 @@ __all__ = [
     "report_phase",
     "scan_resolved_ticket_ids",
     "start_phase",
+    "validate_report_inputs",
 ]
 
 _RESOLVED_STATUSES: frozenset[str] = frozenset(
     {"resolved", "closed", "completed", "done"}
 )
+_ALLOWED_REVIEWER_STATUSES: frozenset[str] = frozenset(
+    {"COMPLETED", "PASS", "FAIL", "NOT_RUN", "SKIPPED"}
+)
+_NOT_RUN_TOKEN_RE = re.compile(r"\bNOT_RUN\b", re.IGNORECASE)
 _FULL_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 _PR_PREFIX_RE = re.compile(
     r"(?i)\b(?:pull\s*request|pull-request|pr|gh|pull)\s*[:#-]?\s*[\(\[]?\s*$"
@@ -437,11 +443,13 @@ def format_phase_signal(
     critical_findings: int | None = None,
     high_findings: int | None = None,
     commits: str = "",
+    reviewer_status: str = "",
 ) -> str:
     """Format standardized machine-readable evaluation result payload."""
     clean_phase = phase.strip().lstrip("/").strip().lower()
     clean_verdict = verdict.strip().upper()
     clean_commits = " ".join(commits.strip().split()) if commits else ""
+    clean_reviewer_status = reviewer_status.strip().upper() if reviewer_status else ""
 
     if clean_phase == "security-audit":
         f_text = (
@@ -458,6 +466,8 @@ def format_phase_signal(
             f"high_findings: {h_count}",
             f"findings: {f_text}",
         ]
+        if clean_reviewer_status:
+            lines.append(f"reviewer_status: {clean_reviewer_status}")
         if clean_commits:
             lines.append(f"commits_reviewed: {clean_commits}")
         return "\n".join(lines)
@@ -473,6 +483,8 @@ def format_phase_signal(
             f"verdict: {clean_verdict}",
             f"findings: {f_text}",
         ]
+        if clean_reviewer_status:
+            lines.append(f"reviewer_status: {clean_reviewer_status}")
         if clean_commits:
             lines.append(f"commits_reviewed: {clean_commits}")
         return "\n".join(lines)
@@ -491,9 +503,57 @@ def format_phase_signal(
         f"axis_spec: {spec_axis}",
         f"findings: {f_text}",
     ]
+    if clean_reviewer_status:
+        lines.append(f"reviewer_status: {clean_reviewer_status}")
     if clean_commits:
         lines.append(f"commits_reviewed: {clean_commits}")
     return "\n".join(lines)
+
+
+def validate_report_inputs(
+    verdict: str,
+    *,
+    reviewer_status: str = "",
+    axis_standards: str = "",
+    axis_spec: str = "",
+    summary: str = "",
+    findings: str = "",
+) -> str:
+    """Validate evaluation verdict, reviewer_status allowlist, and NOT_RUN != PASS guard."""
+    if not isinstance(verdict, str) or not verdict.strip():
+        raise StateValidationError("Evaluation verdict must be a non-empty string ('PASS' or 'FAIL')")
+    clean_verdict = verdict.strip().upper()
+    if clean_verdict not in ("PASS", "FAIL"):
+        raise StateValidationError(
+            f"Invalid verdict {verdict!r}. Permitted verdicts: 'PASS', 'FAIL'."
+        )
+
+    clean_reviewer_status = reviewer_status.strip().upper() if isinstance(reviewer_status, str) else ""
+    if clean_reviewer_status and clean_reviewer_status not in _ALLOWED_REVIEWER_STATUSES:
+        raise StateValidationError(
+            f"Invalid reviewer_status {reviewer_status!r}. Permitted values: "
+            "COMPLETED, PASS, FAIL, NOT_RUN, SKIPPED."
+        )
+
+    if clean_verdict == "PASS":
+        not_run_fields = [
+            field_name
+            for field_name, field_val in (
+                ("reviewer_status", clean_reviewer_status),
+                ("axis_standards", axis_standards),
+                ("axis_spec", axis_spec),
+                ("summary", summary),
+                ("findings", findings),
+            )
+            if isinstance(field_val, str) and field_val and _NOT_RUN_TOKEN_RE.search(field_val)
+        ]
+        if not_run_fields:
+            raise StateValidationError(
+                f"[ERR-REV-NOTRUN] Verdict 'PASS' is forbidden when NOT_RUN appears in "
+                f"{', '.join(not_run_fields)}. Report 'FAIL' instead (NOT_RUN != PASS)."
+            )
+
+    return clean_verdict
 
 
 def _validate_start_prerequisites(
@@ -650,6 +710,7 @@ def report_phase(
     commit_sha: str = "",
     bypassed: bool = False,
     bypass_reason: str = "",
+    reviewer_status: str = "",
     repo_dir: Path | str | None = None,
     render: bool = True,
 ) -> PhaseTransitionResult:
@@ -659,13 +720,14 @@ def report_phase(
     unidirectionally re-render task-graph.md, and emit the STOP TURN banner.
     """
     phase_key, phase_name = _normalize_eval_phase(phase)
-    if not isinstance(verdict, str) or not verdict.strip():
-        raise StateValidationError("Evaluation verdict must be a non-empty string ('PASS' or 'FAIL')")
-    clean_verdict = verdict.strip().upper()
-    if clean_verdict not in ("PASS", "FAIL"):
-        raise StateValidationError(
-            f"Invalid verdict {verdict!r}. Permitted verdicts: 'PASS', 'FAIL'."
-        )
+    clean_verdict = validate_report_inputs(
+        verdict,
+        reviewer_status=reviewer_status,
+        axis_standards=axis_standards,
+        axis_spec=axis_spec,
+        summary=summary,
+        findings=findings,
+    )
 
     base_dir = _resolve_base_feature_dir(feature_dir)
     if not base_dir.exists() or not base_dir.is_dir():
@@ -753,6 +815,7 @@ def report_phase(
         critical_findings=critical_findings,
         high_findings=high_findings,
         commits=signal_commits,
+        reviewer_status=reviewer_status,
     )
     banner = format_stop_turn_banner(phase_name, clean_verdict)
 

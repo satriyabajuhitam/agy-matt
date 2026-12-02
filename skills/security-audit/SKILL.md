@@ -76,21 +76,28 @@ flowchart TD
    - **Absence of Web Routes Exemption**: CLI/plugin repos modifying Domain B automation MUST NOT be skipped for lacking web routes.
    - **Lean Bypass**: If zero Domain A or Domain B attack surfaces are touched and `--all` was omitted, emit `"No public attack surface modifications detected; audit skipped."` and conclude cleanly.
 
-### Step 2: Dispatch Dedicated `security-auditor` Subagent ([EVLP-01], [DUDO-01])
+### Step 2: Dispatch Dedicated `security-auditor` Subagent ([EVLP-01], [DUDO-01], [ERR-TRIAGE-01])
 Spawn [`agents/security-auditor.md`](../../agents/security-auditor.md) via `invoke_subagent` in read-only mode (`Workspace: "inherit"`), enforcing the Three-Tag Contract (`<original_task>`, `<context_pointers>`, `<instructions>`) and `<strict_guardrails>` (`[SANDBOX-01]`, `[EDGE-SANDBOX-01]`). Full JSON payload: [Audit Runbook Details](./references/audit-runbook-details.md).
+- **Failed-Reviewer Guard (`NOT_RUN != PASS`, [ERR-TRIAGE-01])**: If `security-auditor` times out, errors, or returns empty output, retry at most once (`max_retries = 1`). On a second failure, halt further retries, record the auditor status explicitly as `NOT_RUN` (never `PASS` or `0` findings) in `.scratch/<feature-slug>/security-audit.md`, and pass `--reviewer-status NOT_RUN` to `agy-matt report security-audit FAIL`, hard-blocking `PASS` until a valid audit succeeds.
 
-### Step 3: Enforce Severity Gate & Parse Subagent Findings
-- **Critical or High (`ACTION_REQUIRED` / `BLOCKED`)**: Halt integration/PR ([Trigger H in `/pr`](../pr/SKILL.md)); present remediation patch hunks (or run `--fix`).
-- **Medium, Low, or Clean (`PASSED`)**: Proceed; advisory findings propagate to PR `## Merge Danger (Blast Radius)`.
+### Step 3: Enforce Severity Gate & Classify Findings via Four-Category Triage ([TRIAGE-01])
+- **Four-Category Review Triage ([TRIAGE-01])**: Classify every finding into strictly one of:
+  - `PROPOSE FIX`: Validated vulnerability or defect requiring a concrete patch diff.
+  - `CONTEST`: Disputed finding — MUST cite checkable file path + symbol/line range or terminal command output evidence (bare "intentional" claims are rejected and reclassified as `PROPOSE FIX` or `ESCALATE`).
+  - `ESCALATE`: Finding requiring out-of-band or verbal human context (e.g., undocumented public route intent) — MUST block `verdict: PASS` auto-clearance and halt for human decision.
+  - `DECLINE`: Non-blocking hardening Nit with brief justification.
+- **Critical or High (`ACTION_REQUIRED` / `BLOCKED`) or Open `ESCALATE` / `NOT_RUN`**: Halt integration/PR ([Trigger H in `/pr`](../pr/SKILL.md)); present remediation patch hunks (or run `--fix` for `PROPOSE FIX` items).
+- **Medium, Low, or Clean (`PASSED`)**: Proceed only when zero `PROPOSE FIX` Critical/High findings, zero `ESCALATE` blockers, and zero `NOT_RUN` statuses remain; advisory findings propagate to PR `## Merge Danger (Blast Radius)`.
 
 ### Step 4: On-Disk Report Persistence & Bounded Output ([SEC-01], [SEC-02], [ERR-SEC-01], [EVLP-02], [BND-01], [BND-02])
 Synthesize findings into [Audit Report Template](./resources/audit-report-template.md):
 - **Exclusive Disk Persistence ([SEC-01], [ERR-SEC-01])**: Write via `write_file` (without `ArtifactMetadata`) exclusively to `.scratch/<feature-slug>/security-audit.md` (fallback outside a feature branch: `.scratch/security/security-audit-<sha>.md`). Brain UI Artifact cards (`<appDataDir>/brain/`) are deprecated and prohibited. Never `git add .scratch/`.
-- **Lean Chat Summary ([SEC-02], [BND-01], [BND-02])**: Emit at most 15 lines in chat showing verdict, severity counts, and a clickable `file://` link (template in [Audit Runbook Details](./references/audit-runbook-details.md)). Never dump full reports or raw hunks into chat.
+- **Lean Chat Summary ([SEC-02], [BND-01], [BND-02])**: Emit at most 15 lines in chat showing verdict (`PASSED`, `BLOCKED`, or `NOT_RUN`), severity/triage counts, and a clickable `file://` link (template in [Audit Runbook Details](./references/audit-runbook-details.md)). Never dump full reports or raw hunks into chat.
 
-### Step 5: Phase Reporting & Opt-In Remediation ([REMD-01], [REMD-02], [REPT-01], [AIRGAP-01], [AIRGAP-02], [CASC-01], [ERR-EVAL-01], [ERR-EVAL-02])
-1. **Opt-In Active Remediation (`--fix`) & Circuit Breaker ([REMD-01], [REMD-02], [ERR-EVAL-01])**:
-   When `--fix` is passed and Critical/High vulnerabilities exist:
+### Step 5: Phase Reporting & Opt-In Remediation ([REMD-01], [REMD-02], [REPT-01], [AIRGAP-01], [AIRGAP-02], [CASC-01], [ERR-EVAL-01], [ERR-EVAL-02], [ERR-TRIAGE-01], [EDGE-TRIAGE-01])
+1. **Opt-In Active Remediation (`--fix`) & Circuit Breaker ([REMD-01], [REMD-02], [ERR-EVAL-01], [EDGE-TRIAGE-01])**:
+   When `--fix` is passed and `PROPOSE FIX` Critical/High vulnerabilities exist (if `ESCALATE` or `NOT_RUN` is present, halt for human decision or re-audit before `PASS` clearance):
+   - Track **Settled-vs-Fixed** findings across remediation attempts versus newly introduced findings so previously settled/fixed items are never silently reopened.
    - Dispatch a fresh Ephemeral Remediation Worker (`Workspace: "inherit"`) to apply patches and regression tests (`BUILDER_GREEN`).
    - Run Coordinator Double-Verification Gate (`[POLY-01]`, `[TYPE-01]`, test suites exit 0) and commit:
      ```bash
@@ -100,13 +107,15 @@ Synthesize findings into [Audit Report Template](./resources/audit-report-templa
      ```bash
      .agents/plugins/agy-matt/scripts/agy-matt report security-audit PASS --summary "Remediated security vulnerabilities" --remediated --commit-sha "$(git rev-parse --short HEAD)" --feature <feature-slug>
      ```
-   - **Circuit Breaker ([ERR-EVAL-01])**: If findings persist at `fixLoopCount >= 2`, halt automated fixes, log `ESCALATION_CIRCUIT_BREAKER_TRIGGERED`, mark `⚠️ escalated-to-human` in `task-graph.md`, and direct manual resolution in Command Center.
-2. **Default Canonical Phase Reporting ([REPT-01], [CASC-01])**:
-   Without `--fix`, update `activePhase` in `.scratch/<feature-slug>/state.json` and emit the STOP TURN banner:
+   - **Circuit Breaker & Churn Detection ([ERR-EVAL-01], [EDGE-TRIAGE-01])**: If findings persist, a previously settled/fixed finding re-opens without new factual evidence, or edits oscillate across attempts within `fixLoopCount >= 2`, halt automated patching immediately, log `ESCALATION_CIRCUIT_BREAKER_TRIGGERED`, invoke `.agents/plugins/agy-matt/scripts/agy-matt report security-audit FAIL --summary "ESCALATION_CIRCUIT_BREAKER_TRIGGERED: remediation churn or persistent findings" --feature <feature-slug>` to mark `⚠️ escalated-to-human` in `task-graph.md`, and direct manual resolution in Command Center.
+2. **Default Canonical Phase Reporting ([REPT-01], [CASC-01], [ERR-TRIAGE-01])**:
+   Without `--fix`, update `activePhase` in `.scratch/<feature-slug>/state.json` and emit the STOP TURN banner (passing `--reviewer-status NOT_RUN` whenever the auditor failed after retry, hard-blocking `PASS`):
    ```bash
    .agents/plugins/agy-matt/scripts/agy-matt report security-audit PASS --summary "0 Critical, 0 High findings" --feature <feature-slug>
-   # or:
-   .agents/plugins/agy-matt/scripts/agy-matt report security-audit FAIL --summary "<count> Critical/High findings detected" --feature <feature-slug>
+   # or on findings / ESCALATE:
+   .agents/plugins/agy-matt/scripts/agy-matt report security-audit FAIL --summary "<count> Critical/High or ESCALATE findings detected" --feature <feature-slug>
+   # or on Failed-Reviewer Guard (NOT_RUN != PASS):
+   .agents/plugins/agy-matt/scripts/agy-matt report security-audit FAIL --reviewer-status NOT_RUN --summary "Security auditor failed after retry (NOT_RUN)" --feature <feature-slug>
    ```
 3. **Strict PR Airgap & Prompt Emission Rejection ([AIRGAP-01], [AIRGAP-02], [ERR-EVAL-02])**:
    - Strictly barred from drafting PR bodies, creating `.scratch/pr-body.md`, executing `gh pr create`, emitting `/pr` starter briefs, or recommending `/retro`.

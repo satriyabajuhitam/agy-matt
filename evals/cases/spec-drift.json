@@ -1,0 +1,25 @@
+{
+  "skill_name": "spec-drift",
+  "trigger": {
+    "positive": [
+      "Check living specs and glossary terms for out-of-band drift against live code",
+      "Run scheduled spec-drift check across docs/specs and write dated drift report",
+      "Detect Missing Behavior Logic Divergence and Undocumented Change in Tier 3 living specifications",
+      "Audit docs/specs for mechanical path symbol drift and semantic divergence without mutating files"
+    ],
+    "negative": [
+      {
+        "prompt": "Conduct retrospective on coding session friction across 7 categories and synthesize lifecycle hooks",
+        "owner": "retro"
+      },
+      {
+        "prompt": "Perform a rigorous two-axis review of staged diffs along Total TypeScript standards and 13 Fowler code smells",
+        "owner": "code-review"
+      },
+      {
+        "prompt": "Synthesize conversation architectural decisions into an exhaustive publishable technical specification ready-for-agent",
+        "owner": "to-spec"
+      }
+    ]
+  }
+}

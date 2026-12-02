@@ -36,6 +36,7 @@ from .phase import (
     reconcile_feature,
     report_phase,
     start_phase,
+    validate_report_inputs,
 )
 from .renderer import ScaffoldEmptyError, render_task_graph, write_task_graph
 from .spec import main as spec_main
@@ -518,6 +519,12 @@ def _cmd_report(args: argparse.Namespace) -> int:
         sys.stderr.write(f"Error: {exc}\n")
         return 2
 
+    summary_arg = str(getattr(args, "summary", "") or "")
+    findings_arg = str(getattr(args, "findings", "") or "")
+    axis_standards_arg = str(getattr(args, "axis_standards", "") or "")
+    axis_spec_arg = str(getattr(args, "axis_spec", "") or "")
+    reviewer_status_arg = str(getattr(args, "reviewer_status", "") or "")
+
     if not is_start:
         if not verdict_arg:
             sys.stderr.write("Error: Both <phase> and <verdict> ('PASS' or 'FAIL') are required.\n")
@@ -527,6 +534,14 @@ def _cmd_report(args: argparse.Namespace) -> int:
                 f"Error: Invalid verdict {verdict_arg!r}. Permitted verdicts: 'PASS', 'FAIL'.\n"
             )
             return 2
+        validate_report_inputs(
+            verdict_arg,
+            reviewer_status=reviewer_status_arg,
+            axis_standards=axis_standards_arg,
+            axis_spec=axis_spec_arg,
+            summary=summary_arg,
+            findings=findings_arg,
+        )
 
     workspace_root, feature_dir = _resolve_feature_context(
         root=args.root,
@@ -551,10 +566,10 @@ def _cmd_report(args: argparse.Namespace) -> int:
         feature_dir,
         phase_arg,
         verdict_arg,
-        summary=str(getattr(args, "summary", "") or ""),
-        findings=str(getattr(args, "findings", "") or ""),
-        axis_standards=str(getattr(args, "axis_standards", "") or ""),
-        axis_spec=str(getattr(args, "axis_spec", "") or ""),
+        summary=summary_arg,
+        findings=findings_arg,
+        axis_standards=axis_standards_arg,
+        axis_spec=axis_spec_arg,
         critical_findings=getattr(args, "critical_findings", None),
         high_findings=getattr(args, "high_findings", None),
         commits=str(getattr(args, "commits", "") or ""),
@@ -564,6 +579,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
         commit_sha=str(getattr(args, "commit_sha", "") or ""),
         bypassed=bool(getattr(args, "bypassed", False)),
         bypass_reason=str(getattr(args, "bypass_reason", "") or ""),
+        reviewer_status=reviewer_status_arg,
         repo_dir=workspace_root,
         render=True,
     )
@@ -987,6 +1003,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_report.add_argument("--commit-sha", dest="commit_sha", default="", help="Remediation commit SHA")
     p_report.add_argument("--bypassed", action="store_true", help="Record bypassed phase status")
     p_report.add_argument("--bypass-reason", dest="bypass_reason", default="", help="Reason for bypass")
+    p_report.add_argument(
+        "--reviewer-status",
+        dest="reviewer_status",
+        default="",
+        help="Reviewer execution status (COMPLETED, PASS, FAIL, NOT_RUN, SKIPPED)",
+    )
     _add_legacy_suppressed_flags(p_report)
     _add_workspace_flags(p_report)
 
@@ -1021,7 +1043,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_update.add_argument("--json", dest="json_output", action="store_true", help="Emit machine-readable JSON output")
 
     # Dispatched directly in main() before argparse; registered here for --help.
-    subparsers.add_parser("spec", add_help=False, help="Run living specification validator, preflight gate & delta reconciler")
+    subparsers.add_parser("spec", add_help=False, help="Run living specification validator, drift checker, preflight gate & delta reconciler")
     subparsers.add_parser("research", add_help=False, help="Validate research notes and Stage 1 buffers")
     p_spawn = subparsers.add_parser("spawn", add_help=False, help="Run multi-wave Command Center tab spawner")
     p_spawn.add_argument("tickets", nargs="*", default=[], help="Target ticket IDs")

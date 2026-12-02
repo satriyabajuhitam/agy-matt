@@ -105,6 +105,61 @@ class TestSpecSwarmContracts(unittest.TestCase):
         bad_res = verifier.verify_seams_file(spec_bad, repo_root=self.tmpdir)
         self.assertFalse(bad_res["valid"])
 
+    def test_upstr_01_stage2_auditor_paraphrase_zero_decision_reuse_and_assumption_gate(self) -> None:
+        """[UPSTR-01] Stage 2 Adversarial Spec Auditor mandates Naive-Reader Paraphrase, Zero-Decision Rule, reuse check, and strict assumption gate."""
+        self.assertLess(len(self.skill_path.read_bytes()), 24000)
+
+        for token in (
+            "Paraphrase-First Comprehension Gate",
+            "## Naive-Reader Paraphrase",
+            "What this proposes",
+            "Current system baseline per spec",
+            "Zero-Decision Spec Rule",
+            "Codebase Reuse Check",
+            "YAGNI",
+            "--strict",
+            "[⚠️ UNVERIFIED]",
+            "[⏳ ACK]",
+        ):
+            self.assertIn(token, self.combined, f"Missing [UPSTR-01] contract token '{token}' in to-spec docs")
+
+        # Paraphrase gate and Zero-Decision / Reuse checks must be codified in both SKILL.md and reference guide
+        self.assertIn("## Naive-Reader Paraphrase", self.skill_text)
+        self.assertIn("Zero-Decision Spec Rule", self.skill_text)
+        self.assertIn("Codebase Reuse Check", self.skill_text)
+        self.assertIn("[⚠️ UNVERIFIED]", self.skill_text)
+        self.assertIn("[⏳ ACK]", self.skill_text)
+
+        self.assertIn("## Naive-Reader Paraphrase", self.guide_text)
+        self.assertIn("Zero-Decision Spec Rule", self.guide_text)
+        self.assertIn("Codebase Reuse Check", self.guide_text)
+        self.assertIn("zero reliance on prior chat history", self.guide_text.lower())
+
+    def test_upstr_02_grilling_assumption_lifecycle_and_contradiction_auditing(self) -> None:
+        """[UPSTR-02] Grilling and grill-with-docs enforce Assumption Lifecycle Tagging and Contradiction Auditing."""
+        grilling_path = REPO_ROOT / "skills" / "grilling" / "SKILL.md"
+        grill_docs_path = REPO_ROOT / "skills" / "grill-with-docs" / "SKILL.md"
+
+        self.assertLess(len(grilling_path.read_bytes()), 24000)
+        self.assertLess(len(grill_docs_path.read_bytes()), 24000)
+
+        grilling_text = grilling_path.read_text(encoding="utf-8")
+        grill_docs_text = grill_docs_path.read_text(encoding="utf-8")
+
+        for label, text in (("grilling/SKILL.md", grilling_text), ("grill-with-docs/SKILL.md", grill_docs_text)):
+            for token in (
+                "Assumption Lifecycle Tagging",
+                "[⚠️ UNVERIFIED]",
+                "[⏳ ACK]",
+                "Contradiction Auditing",
+            ):
+                self.assertIn(token, text, f"Missing [UPSTR-02] contract token '{token}' in {label}")
+
+        # grill-with-docs must explicitly halt GLOSSARY.md and docs/adr/ edits on contradiction
+        self.assertIn("GLOSSARY.md", grill_docs_text)
+        self.assertIn("docs/adr/", grill_docs_text)
+        self.assertIn("halt", grill_docs_text.lower())
+
 
 if __name__ == "__main__":
     unittest.main()

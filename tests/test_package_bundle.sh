@@ -199,12 +199,13 @@ else
   fail "Unpacked JSON files are corrupted"
 fi
 
-# Check skill count (should be 25 skills)
+# Check skill count matches source workspace dynamically (ADR 0059: >= 27 skills)
+EXPECTED_SKILL_COUNT=$(find "${PLUGIN_ROOT}/skills" -mindepth 1 -maxdepth 1 -type d | wc -l)
 SKILL_COUNT=$(find "${UNPACK_DIR}/skills" -mindepth 1 -maxdepth 1 -type d | wc -l)
-if [[ "$SKILL_COUNT" -eq 25 ]]; then
-  pass "All 25 skills present in unpacked tree"
+if [[ "$SKILL_COUNT" -eq "$EXPECTED_SKILL_COUNT" && "$SKILL_COUNT" -ge 27 ]]; then
+  pass "All ${SKILL_COUNT} skills present in unpacked tree (1:1 parity with source)"
 else
-  fail "Expected 25 skills, found ${SKILL_COUNT}"
+  fail "Expected ${EXPECTED_SKILL_COUNT} (>=27) skills, found ${SKILL_COUNT}"
 fi
 
 # Check subagent count (8 subagents)

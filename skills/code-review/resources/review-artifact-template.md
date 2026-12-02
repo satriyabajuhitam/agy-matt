@@ -55,13 +55,25 @@ Write two-axis code review reports directly to `.scratch/<feature-slug>/code-rev
 
 ---
 
-## 3. Executive Review Summary
+## 3. Executive Review Summary & Triage Matrix
 
 | Review Axis | Verdict | Primary Action |
 | :--- | :--- | :--- |
-| **Standards** | {Pass / Action Required} | {Summary of standards remediation} |
-| **Spec** | {Pass / Action Required} | {Summary of spec remediation} |
+| **Standards** | {PASS / FAIL / NOT_RUN} | {Summary of standards remediation or NOT_RUN blocker} |
+| **Spec** | {PASS / FAIL / NOT_RUN} | {Summary of spec remediation or NOT_RUN blocker} |
+
+### Four-Category Review Triage
+| ID | Axis | Category | Location / Evidence | Summary & Action |
+| :--- | :--- | :--- | :--- | :--- |
+| CR-01 | Standards | {PROPOSE FIX \| CONTEST \| ESCALATE \| DECLINE} | `{file_path}:{line_range}` / `{terminal_output}` | {Defect patch, checkable CONTEST evidence, ESCALATE human decision blocker, or DECLINE nit rationale} |
+
+- **Triage Gate Invariants**:
+  - `PROPOSE FIX`: Validated defect (including lingering bare `[⏳ ACK]` markers without a passing scheduled empirical test) requiring a concrete patch.
+  - `CONTEST`: Disputed finding citing checkable file path + symbol/line range or terminal output (bare "intentional" claims are rejected and reclassified as `PROPOSE FIX` or `ESCALATE`).
+  - `ESCALATE`: Requires out-of-band or verbal human context; hard-blocks `verdict: PASS` auto-clearance until resolved by a human.
+  - `DECLINE`: Non-blocking Nit with brief justification.
+  - `NOT_RUN`: Any axis whose subagent timed out, errored, or returned empty output after `max_retries = 1` MUST be recorded as `NOT_RUN` (never `PASS` or `0` findings) and hard-blocks `PASS`.
 
 > [!IMPORTANT]
-> Both axes are reported independently without blending verdicts. A pass on Standards does not forgive an incomplete Spec, and vice versa.
+> Both axes are reported independently without blending verdicts. A pass on Standards does not forgive an incomplete Spec, and `NOT_RUN` or open `ESCALATE` items hard-block `PASS`.
 ````

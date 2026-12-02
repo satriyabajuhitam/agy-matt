@@ -1734,3 +1734,286 @@ The repository governance documentation (`docs/agents/issue-tracker.md` and `REA
 - GIVEN a workspace where `.scratch/boost-lab`, `.scratch/cache`, and `.scratch/agent-skills-repo` have already been removed
 - WHEN Tier 3 retention cleanup is re-verified
 - THEN cleanup verification MUST pass idempotently with zero errors and active `.scratch/repo-audit/` and `.scratch/repo-audit-remediation/` directories untouched
+
+### Requirement: Mechanical Living Spec Drift Detection CLI
+The specification engine (`scripts/agy_matt/spec.py`, exporting `SpecDriftChecker`, `DriftFinding`, `SpecDriftReport` in `__all__` alongside existing `build_spec_parser()`, `parse_spec_cli_args()`, and `main()`) and unified CLI dispatcher (`scripts/agy_matt/cli.py`, routing `agy-matt spec drift` via `_run_spec()`) MUST provide a deterministic mechanical drift-checking subcommand `agy-matt spec drift [target] [--all] [--root <dir>] [--json]` (also accepting the normalized legacy flag `--drift` via `parse_spec_cli_args()`) that audits Tier 3 Living Specifications (`docs/specs/<domain>/spec.md`) against live repository files using Python 3 stdlib only.
+
+Physical Testing Seam: `scripts/agy_matt/spec.py` (`SpecDriftChecker`, `DriftFinding`, `SpecDriftReport`, `build_spec_parser`, `parse_spec_cli_args`, `main`) and `scripts/agy_matt/cli.py` (`_run_spec`, `main`).
+
+Mechanical Contract:
+- **Codebase Reuse Invariant (Zero Duplication)**: `SpecDriftChecker` MUST reuse existing `scripts/agy_matt/spec.py` utilities—specifically `_confine_workspace_target()`, `_resolve_workspace_domain_target()`, `_SLUG_RE`, `SpecASTParser`, and `SpecSeamVerifier._clean_seam_path()`—and MUST share a single `_mask_markdown_exemptions(content: str) -> str` helper with `SpecValidator` rather than duplicating path confinement, markdown AST parsing, or code-span masking logic.
+- **Public Python API & Types**:
+  - `DriftFinding` (`TypedDict`): `spec_file: str` (POSIX workspace-relative path), `category: Literal["missing_path", "missing_symbol", "lingering_assumption_tag"]`, `requirement: str`, `target: str`, `line: int` (1-indexed), `message: str`.
+  - `SpecDriftReport` (`TypedDict`): `status: Literal["CLEAN", "DRIFT_DETECTED", "ERROR"]`, `exit_code: int` (`0` | `1` | `2`), `checked_specs: list[str]` (sorted POSIX workspace-relative paths), `drift_count: int`, `findings: list[DriftFinding]`, `errors: list[str]`.
+  - `SpecDriftChecker` public methods: `check_spec_file(self, spec_path: Path | str, workspace_root: Path | str | None = None) -> SpecDriftReport`, `check_all(self, workspace_root: Path | str | None = None) -> SpecDriftReport`, and `check_target(self, target: str | None = None, *, check_all: bool = False, workspace_root: Path | str | None = None) -> SpecDriftReport`.
+- **Target Resolution, Disambiguation & Path Confinement**:
+  - If positional `target` contains `/`, `\`, `:`, NUL (`\x00`), `..`, or ends with `.md`, resolve it as a workspace-relative path via `_confine_workspace_target()`. Otherwise validate it as a domain slug matching `_SLUG_RE` (`^[a-z0-9]+(-[a-z0-9]+)*$`) and resolve via `_resolve_workspace_domain_target()` to `docs/specs/<domain>/spec.md`. Invalid domain slugs, absolute paths, Windows drive prefixes, NUL bytes, `..` traversal, and symlinks resolving outside `workspace_root` MUST be rejected with exit code `1`.
+  - Passing `--all` scans every `docs/specs/*/spec.md` in sorted lexicographical order; if `docs/specs/` is missing or contains zero `docs/specs/*/spec.md` files, fail cleanly with exit code `1` and `"status": "ERROR"`.
+  - Omitting both `target` and `--all`, supplying BOTH `target` and `--all` simultaneously, or passing unknown/malformed CLI flags to `spec drift` / `spec --drift` MUST exit with code `1` (never `2`, which is strictly reserved for `DRIFT_DETECTED`).
+- **Three Deterministic Mechanical Checks**:
+  1. `missing_path`: Scan non-exempted lines of `### Requirement:` descriptions and declared seam lines for workspace-relative paths containing a `/` directory separator and a recognized file extension (`.py`, `.ts`, `.tsx`, `.js`, `.jsx`, `.sh`, `.md`, `.json`, `.yml`, `.yaml`, `.go`, `.rs`, `.html`, `.css`) normalized via `SpecSeamVerifier._clean_seam_path()`. Verify each referenced path exists under `workspace_root` (ignoring URLs `http://`/`https://`/`file://`, ephemeral `.scratch/` / `.worktrees/` / `.agents/` paths, bare filenames without `/`, placeholder templates containing `<` / `>` / `*` / `{` / `}`, fenced code blocks, and greenfield-annotated lines).
+  2. `missing_symbol`: Inspect declared seam lines (including parenthesized backtick symbol lists immediately following an existing seam file path, such as `` `scripts/mod.py` (`MyClass`, `my_fn`) ``, and `path#symbol` anchors) for existing Python (`.py`) and TypeScript/JavaScript (`.ts`/`.tsx`/`.js`) seam files. For `.py` files, parse via `ast.parse()` and verify each referenced symbol exists in top-level `FunctionDef`, `AsyncFunctionDef`, `ClassDef`, `Assign`/`AnnAssign` targets, class methods (for `ClassName.method` dotted references), or `__all__` string literals (if a referenced `.py` seam file is unreadable or raises `SyntaxError`, record an `errors` entry with `"status": "ERROR"` and exit `1`). For `.ts`/`.tsx`/`.js` files, verify exported symbol declarations (`export [async] function|class|const|let|var|type|interface|enum <Name>` or `export { <Name> }`) match. Flag absent symbols under category `missing_symbol`.
+  3. `lingering_assumption_tag`: Apply the shared `_mask_markdown_exemptions()` helper (**Code-Span & Fence Exemption Rule**) before scanning; flag any bare active `[⚠️ UNVERIFIED]` or `[⏳ ACK]` marker found in a Tier 3 Living Spec under category `lingering_assumption_tag` with exact 1-indexed `line`.
+- **Deterministic Output & Exit Codes**: When `--json` is supplied, stdout MUST ALWAYS emit a valid `SpecDriftReport` JSON object (including on exit `1` error states with `"status": "ERROR"`, `"exit_code": 1`, and non-empty `"errors"`). Without `--json`, print human-readable status to stdout on exit `0` and diagnostics to stderr on exit `2` or `1`. Exit code MUST be `0` when zero findings and zero errors exist, `2` when one or more drift findings exist with zero IO/usage errors, and `1` on usage, invalid-flag, missing-target, empty `docs/specs/`, path-confinement, or unreadable/corrupt UTF-8 file IO errors.
+
+#### Scenario: [DRIFT-01] Clean living spec mechanical drift check exits 0 with deterministic JSON report
+- GIVEN a workspace containing `docs/specs/billing/spec.md` whose `### Requirement:` descriptions reference existing `scripts/billing/ledger.py` and its defined symbol `compute_balance()` with zero bare assumption tags
+- WHEN `agy-matt spec drift billing --root <workspace> --json` executes
+- THEN the CLI MUST exit with code `0`
+- AND stdout MUST contain valid JSON with `"status": "CLEAN"`, `"exit_code": 0`, `"drift_count": 0`, `"checked_specs": ["docs/specs/billing/spec.md"]`, `"findings": []`, and `"errors": []`
+
+#### Scenario: [DRIFT-02] Missing file path, missing Python seam symbol, and lingering bare assumption tag exit 2
+- GIVEN a Tier 3 Living Spec `docs/specs/payments/spec.md` referencing a deleted file `scripts/payments/deleted.py`, a renamed Python symbol `legacy_charge()` absent from existing `scripts/payments/gateway.py`, and a bare active assumption tag outside code spans
+- WHEN `agy-matt spec drift docs/specs/payments/spec.md --root <workspace> --json` executes
+- THEN the CLI MUST exit with code `2`
+- AND the JSON report MUST set `"status": "DRIFT_DETECTED"`, `"exit_code": 2`, and `"drift_count": 3`
+- AND `findings` MUST contain one entry each for categories `"missing_path"`, `"missing_symbol"`, and `"lingering_assumption_tag"` with accurate `spec_file`, `requirement`, `target`, and `line` fields
+
+#### Scenario: [ERR-DRIFT-01] Path traversal, symlink escape, missing docs/specs, and unreadable or corrupt spec IO errors exit 1
+- GIVEN invocations of `agy-matt spec drift` targeting (a) `../outside/spec.md`, (b) a symlink `docs/specs/escape/spec.md` pointing outside `workspace_root`, (c) a nonexistent domain `ghost-domain`, (d) `--all` in a workspace missing `docs/specs/`, OR (e) an unreadable (`chmod 000`) or corrupt non-UTF-8 spec file
+- WHEN `agy-matt spec drift` executes against each invalid target
+- THEN every invocation MUST exit with code `1` (never `0` or `2`)
+- AND stdout (`--json`) or stderr MUST report `"status": "ERROR"` with `"exit_code": 1` and an actionable path-confinement, missing-file, or IO diagnostic
+
+#### Scenario: [ERR-DRIFT-02] Usage errors, mutually exclusive flags, invalid domain slug, and unknown flags exit 1
+- GIVEN a workspace with valid living specs under `docs/specs/`
+- WHEN `agy-matt spec drift` executes with (a) neither `[target]` nor `--all`, (b) BOTH `billing` and `--all`, (c) an invalid domain slug `Bad_Domain!`, OR (d) an unrecognized CLI flag `--unknown-flag`
+- THEN every invocation MUST exit with code `1` (never `2`, which is reserved for `DRIFT_DETECTED`)
+- AND stdout (`--json` when parseable) or stderr MUST emit an actionable usage diagnostic
+
+#### Scenario: [EDGE-DRIFT-01] Multi-domain --all scan ignores backtick-quoted tag examples and ephemeral scratch paths
+- GIVEN a workspace with two living specs `docs/specs/alpha/spec.md` and `docs/specs/beta/spec.md` whose prose documents `[⚠️ UNVERIFIED]` and `[⏳ ACK]` inside inline backticks or fenced blocks and mentions `.scratch/<slug>/spec.md` alongside valid existing seam paths
+- WHEN `agy-matt spec drift --all --root <workspace> --json` executes
+- THEN `SpecDriftChecker` MUST scan both specs in sorted order (`alpha`, `beta`) and exit with code `0`
+- AND neither backtick-quoted/fenced tag examples nor ephemeral `.scratch/` / placeholder paths MUST produce false-positive drift findings
+
+### Requirement: Mechanical Assumption Lifecycle Gating and Failed-Reviewer NOT_RUN Guard
+The specification validator (`scripts/agy_matt/spec.py`, exposing `SpecValidator.validate_string()`, `SpecValidator.validate_file()`, `SpecValidationStats`, and `main()`) MUST mechanically enforce **Assumption Lifecycle Tagging** under `--strict`, and the evaluation phase reporting engine (`scripts/agy_matt/phase.py`, exposing `report_phase()` and `format_phase_signal()`, wired through `scripts/agy_matt/cli.py`'s `_cmd_report()` and `build_parser()`) MUST mechanically enforce the **Failed-Reviewer Guard** (`NOT_RUN != PASS`).
+
+Physical Testing Seam: `scripts/agy_matt/spec.py` (`SpecValidator`, `SpecValidationStats`, `main`), `scripts/agy_matt/phase.py` (`report_phase`, `format_phase_signal`), and `scripts/agy_matt/cli.py` (`_cmd_report`, `build_parser`, `main`).
+
+Mechanical Contract:
+- **Code-Span & Fence Exemption Rule (`_mask_markdown_exemptions()`)**: Before scanning for active assumption tags, `SpecValidator.validate_string()` MUST invoke the shared `_mask_markdown_exemptions(content)` helper to replace contents of fenced code blocks (`>= 3` backtick or tilde fences), HTML comments (`<!-- ... -->`, including multiline), and single- or multi-backtick inline code spans with spaces while strictly preserving `\n` newline counts so 1-indexed line numbers remain exact and documentation examples citing `[⚠️ UNVERIFIED]` or `[⏳ ACK]` inside code spans never cause false-positive rejections.
+- **Strict Assumption Gating (`SpecValidator`, `strict=True` vs `strict=False`)**:
+  - Every bare active `[⚠️ UNVERIFIED]` marker under `strict=True` MUST hard-block validation (`valid = False`, CLI exit `1`), adding an error pinpointing the 1-indexed line number and stating that the assumption must be empirically verified (tag removed) or explicitly downgraded to `[⏳ ACK]` with a scheduled empirical test plan.
+  - Every bare active `[⏳ ACK]` marker MUST be paired on the same line or within the next 2 non-empty lines with a concrete scheduled empirical test plan (matching case-insensitive commitment markers: `test:`, `verify:`, `scheduled test`, `empirical test`, `pytest`, `unittest`, `vitest`, `jest`, `go test`, `cargo test`, or `tests/`). Under `strict=True`, any bare `[⏳ ACK]` missing a scheduled test plan MUST hard-block validation (`valid = False`, CLI exit `1`).
+  - Under non-strict mode (`strict=False`), bare active `[⚠️ UNVERIFIED]` tags and unscheduled bare `[⏳ ACK]` tags MUST emit diagnostic entries in `warnings` without failing `valid`.
+  - `SpecValidationStats` MUST always record integer counts `unverified_assumptions` and `acked_assumptions` (defaulting to `0`).
+- **Failed-Reviewer `NOT_RUN` Guard (`report_phase()` & `agy-matt report`)**:
+  - Add optional `--reviewer-status` CLI flag (`dest="reviewer_status"`, `default=""`) to the `report` subparser in `scripts/agy_matt/cli.py` `build_parser()`, forwarded as `reviewer_status: str = ""` to `report_phase()` and `format_phase_signal()`.
+  - Validate `reviewer_status` (when non-empty) against the case-insensitive allowlist `{"COMPLETED", "PASS", "FAIL", "NOT_RUN", "SKIPPED"}`; any unrecognized value MUST raise `StateValidationError` before mutating disk (CLI exit `2`).
+  - Whenever `report_phase()` receives `verdict == "PASS"` AND any of `reviewer_status`, `axis_standards`, `axis_spec`, `summary`, or `findings` contains the whole-word token `\bNOT_RUN\b` (case-insensitive), `report_phase()` MUST raise `StateValidationError` prefixed with `[ERR-REV-NOTRUN]` BEFORE any call to `save_state()` or `write_task_graph()` so `state.json` and `task-graph.md` remain completely untouched, causing `agy-matt report` to exit with code `2`.
+  - When `verdict == "FAIL"` with `NOT_RUN` present, `report_phase()` MUST persist the `FAIL` state cleanly and `format_phase_signal()` MUST emit the verbatim `NOT_RUN` axis and, whenever `reviewer_status` is non-empty, append `reviewer_status: <UPPER>` across `code-review`, `security-audit`, and `pr` payloads.
+
+#### Scenario: [ASSUMP-01] Strict validation accepts acknowledged assumption paired with scheduled empirical test plan
+- GIVEN a valid delta specification containing a bare `[⏳ ACK]` assumption immediately paired with `Scheduled empirical test: tests/test_oauth_refresh.py` and zero bare unverified assumption tags
+- WHEN `SpecValidator.validate_string(content, strict=True)` or `agy-matt spec validate <spec> --strict --json` executes
+- THEN validation MUST succeed with `"valid": true` and exit code `0`
+- AND `stats` MUST record `"unverified_assumptions": 0` and `"acked_assumptions": 1`
+
+#### Scenario: [ERR-ASSUMP-01] Strict validation hard-blocks bare unverified tags and unscheduled acknowledged tags
+- GIVEN (a) a delta specification containing a bare unverified external-API assumption tag in active prose OR (b) a delta specification containing a bare `[⏳ ACK]` tag with no scheduled empirical test commitment within the next 2 non-empty lines
+- WHEN `agy-matt spec validate <spec> --strict` executes
+- THEN validation MUST fail with `"valid": false` and exit code `1`
+- AND `errors` MUST identify the offending line number and cite the missing empirical verification or missing scheduled test plan
+
+#### Scenario: [EDGE-ASSUMP-01] Backtick-quoted and fenced assumption examples pass strict validation cleanly
+- GIVEN a specification (such as `agy-matt`'s own delta spec) that mentions `[⚠️ UNVERIFIED]` and `[⏳ ACK]` strictly inside inline backtick code spans and fenced code blocks with zero bare active tags
+- WHEN `SpecValidator.validate_string(content, strict=True)` executes
+- THEN validation MUST pass with `"valid": true`, `"unverified_assumptions": 0`, and `"acked_assumptions": 0`
+
+#### Scenario: [NOTRUN-01] Phase reporting permits FAIL verdict with NOT_RUN axis preserved in signal payload
+- GIVEN a feature state with all Phase 4 tickets resolved and Phase 5 `code-review` active
+- WHEN `agy-matt report code-review FAIL --axis-standards PASS --axis-spec NOT_RUN --reviewer-status NOT_RUN --summary "Spec reviewer timed out after retry"` executes
+- THEN `report_phase()` MUST exit with code `0`, increment `fixLoopCount` in `state.json`, and emit `CODE_REVIEW_RESULT` containing `verdict: FAIL`, `axis_spec: NOT_RUN`, and `reviewer_status: NOT_RUN`
+
+#### Scenario: [ERR-NOTRUN-01] Failed-Reviewer Guard hard-blocks PASS with NOT_RUN and rejects invalid reviewer-status values
+- GIVEN a feature state with Phase 5 `code-review` or Phase 6 `security-audit` in progress
+- WHEN (a) `agy-matt report code-review PASS --axis-standards PASS --axis-spec NOT_RUN`, (b) `agy-matt report security-audit PASS --reviewer-status NOT_RUN`, OR (c) `agy-matt report code-review PASS --reviewer-status UNKNOWN_STATE` executes
+- THEN `report_phase()` MUST raise `StateValidationError` (`[ERR-REV-NOTRUN]` for cases a–b) and the CLI MUST exit with code `2`
+- AND `state.json` and `task-graph.md` MUST remain completely unmutated on disk (never transitioning the phase to `✅ completed` or unlocking downstream phases)
+
+### Requirement: Upstream Shaping, Specification Auditing, and Minimal Global Guardrail Hardening
+The upstream specification and shaping skills (`skills/to-spec/SKILL.md`, `skills/to-spec/references/spec-swarm-and-audit-guide.md`, `skills/grilling/SKILL.md`, `skills/grill-with-docs/SKILL.md`) and always-on rules (`rules/AGENTS.md`) MUST embed ADR 0060's upstream adversarial checks while maintaining `rules/AGENTS.md` strictly within `<= 7,000` UTF-8 bytes (`MAX_RULES_AGENTS_BYTES` in `scripts/internal/verify_integrity.py`) and every `SKILL.md` strictly `< 24,000` bytes.
+
+Physical Testing Seam: `skills/to-spec/SKILL.md`, `skills/to-spec/references/spec-swarm-and-audit-guide.md`, `skills/grilling/SKILL.md`, `skills/grill-with-docs/SKILL.md`, `rules/AGENTS.md`, verified via `scripts/internal/verify_integrity.py` (`ManifestValidator.validate_rules()`, `run_integrity_check()`).
+
+Behavioral Contract:
+- **`/to-spec` Stage 2 Adversarial Spec Auditor (`skills/to-spec/SKILL.md` & `skills/to-spec/references/spec-swarm-and-audit-guide.md`)**:
+  1. **Paraphrase-First Comprehension Gate**: Before auditing seams or scenarios, Stage 2 MUST produce a 2–5 sentence `## Naive-Reader Paraphrase` covering *What this proposes* and *Current system baseline per spec* derived strictly from `.scratch/<feature-slug>/spec.md` (zero reliance on prior chat history). Unparaphrasable requirements MUST be flagged as blockers and clarified in-place.
+  2. **Zero-Decision Spec Rule**: Stage 2 MUST verify that all architectural, schema, CLI/API signature, exit code, and error-handling decisions are settled inside `spec.md` so downstream `spec-implementer` workers never invent unapproved contracts.
+  3. **Codebase Reuse Check (YAGNI)**: Stage 2 MUST inspect existing repository utilities and helpers to flag duplicate scaffolding before `/to-tickets`.
+  4. **Assumption Lifecycle Gate**: Step 4 documents that `agy-matt spec validate .scratch/<feature-slug>/spec.md --strict` hard-blocks unresolved bare `[⚠️ UNVERIFIED]` tags until empirically verified or downgraded to `[⏳ ACK]` paired with a scheduled empirical test plan.
+- **Grilling Skills (`skills/grilling/SKILL.md` & `skills/grill-with-docs/SKILL.md`)**:
+  1. **Assumption Lifecycle Tagging**: Tag unverified external contracts with `[⚠️ UNVERIFIED]` during interview rounds; resolve empirically via background `research`/`prototype` subagents or explicitly downgrade to `[⏳ ACK]` with a scheduled empirical test before closing the frontier.
+  2. **Contradiction Auditing**: Before mutating `GLOSSARY.md` or `docs/adr/` (or closing a frontier decision), audit incoming requirements against settled ADRs and prior decisions; on contradiction, halt file mutations immediately and surface an explicit conflict-resolution question to the user.
+- **Minimal Always-On Rule Footprint (`rules/AGENTS.md`)**:
+  - Add strictly 1–2 ultra-concise global guardrail bullets covering **Failed-Reviewer Guard (`NOT_RUN != PASS`)** and **Assumption Lifecycle Tagging** (`[⚠️ UNVERIFIED]` / `[⏳ ACK]`), keeping full runbooks inside `skills/` and `references/`.
+
+#### Scenario: [UPSTR-01] Stage 2 Adversarial Spec Auditor mandates Naive-Reader Paraphrase, Zero-Decision Rule, and reuse check
+- GIVEN updated `skills/to-spec/SKILL.md` and `skills/to-spec/references/spec-swarm-and-audit-guide.md`
+- WHEN Stage 2 Adversarial Spec Auditor is dispatched with a fresh context window
+- THEN the auditor runbook MUST require emitting a 2–5 sentence `## Naive-Reader Paraphrase` (*What this proposes* and *Current system baseline per spec*) prior to seam/scenario auditing
+- AND the runbook MUST enforce the **Zero-Decision Spec Rule**, perform a codebase reuse check (YAGNI), and verify Step 4 strict validation rejects bare unverified assumption tags
+
+#### Scenario: [UPSTR-02] Grilling and grill-with-docs enforce Assumption Lifecycle Tagging and Contradiction Auditing
+- GIVEN updated `skills/grilling/SKILL.md` and `skills/grill-with-docs/SKILL.md`
+- WHEN an interview round introduces an unverified third-party API contract or a requirement contradicting an existing ADR in `docs/adr/`
+- THEN the grilling runbooks MUST require tagging the unverified contract with `[⚠️ UNVERIFIED]` until empirically verified or downgraded to `[⏳ ACK]` with a scheduled test
+- AND `/grill-with-docs` MUST halt edits to `GLOSSARY.md` and `docs/adr/` upon detecting a contradiction until the operator resolves the conflict explicitly
+
+#### Scenario: [ERR-UPSTR-01] Integrity validator rejects rules/AGENTS.md byte budget overflow or broken skill references
+- GIVEN a modified `rules/AGENTS.md` exceeding `7,000` UTF-8 bytes OR an updated `skills/to-spec/SKILL.md` containing a broken relative link to `references/`
+- WHEN `scripts/internal/verify_integrity.py` (`ManifestValidator.validate_rules()` and `LinkIntegrityValidator`) runs
+- THEN validation MUST exit non-zero (`1`) with `RULE_SIZE_LIMIT_EXCEEDED` or a link-integrity `ValidationError`
+
+#### Scenario: [EDGE-UPSTR-01] Minimal rules/AGENTS.md guardrails preserve native 1-level loader compliance under 7,000 bytes
+- GIVEN `rules/AGENTS.md` after adding the concise **Failed-Reviewer Guard** and **Assumption Lifecycle Tagging** bullets
+- WHEN `ManifestValidator.validate_rules()` and `agy plugin validate --json` audit `rules/`
+- THEN `rules/AGENTS.md` MUST measure strictly `<= 7,000` UTF-8 bytes (well below both the `7,000`-byte always-on budget and 20 KB guard) with `0` errors and `0` warnings
+
+### Requirement: Evaluation Triage, Failed-Reviewer Guard, and Opt-In TRIZ Architecture Catalyst
+The evaluation skills and subagents (`skills/code-review/SKILL.md`, `skills/code-review/references/subagent-prompts-and-rationalizations.md`, `skills/code-review/resources/review-artifact-template.md`, `skills/security-audit/SKILL.md`, `skills/security-audit/references/audit-runbook-details.md`, `agents/code-reviewer.md`, `agents/security-auditor.md`) MUST enforce **Four-Category Review Triage**, **Failed-Reviewer Guard**, **Settled-vs-Fixed + Churn Detection**, and lingering acknowledged-assumption diff auditing; and the architecture catalyst (`skills/improve-codebase-architecture/SKILL.md`, `skills/improve-codebase-architecture/references/SWARM-PIPELINE.md`, `agents/design-explorer.md`, plus greenfield reference catalog `skills/improve-codebase-architecture/references/triz-patterns.md` to be created) MUST provide an opt-in **TRIZ False-Compromise Lens** at Stage 2 Cross-Examination.
+
+Physical Testing Seam: `skills/code-review/SKILL.md`, `skills/code-review/references/subagent-prompts-and-rationalizations.md`, `skills/code-review/resources/review-artifact-template.md`, `skills/security-audit/SKILL.md`, `skills/security-audit/references/audit-runbook-details.md`, `agents/code-reviewer.md`, `agents/security-auditor.md`, `skills/improve-codebase-architecture/SKILL.md`, `skills/improve-codebase-architecture/references/SWARM-PIPELINE.md`, `skills/improve-codebase-architecture/references/triz-patterns.md` (greenfield contract, to be created), and `agents/design-explorer.md`.
+
+Behavioral Contract:
+- **Four-Category Review Triage (`/code-review` & `/security-audit`)**: Every finding MUST be assigned strictly one category:
+  - `PROPOSE FIX`: Validated defect requiring a concrete patch.
+  - `CONTEST`: Disputed finding — MUST cite checkable file path + symbol/line range or terminal command output evidence (bare "intentional" claims are rejected and must be reclassified as `PROPOSE FIX` or `ESCALATE`).
+  - `ESCALATE`: Finding requiring out-of-band or verbal human context — MUST block `verdict: PASS` auto-clearance and halt for human decision.
+  - `DECLINE`: Non-blocking Nit with brief justification.
+- **Core Operational Skill Integrity**: Updates to `skills/code-review/SKILL.md` MUST preserve `## Common Rationalizations` and `## Red Flags` (`FrontmatterValidator.CORE_OPERATIONAL_SKILLS` invariant) and stay strictly `<= 24,000` UTF-8 bytes.
+- **Failed-Reviewer Guard (`NOT_RUN != PASS`)**: If any `code-reviewer` or `security-auditor` subagent times out, errors, or returns empty output, retry at most once (`max_retries = 1`). On second failure, record that axis/auditor explicitly as `NOT_RUN` (never `PASS` or `0 findings`) in the on-disk report and pass `--reviewer-status NOT_RUN` / `--axis-<axis> NOT_RUN` to `agy-matt report`, hard-blocking `PASS` until a valid audit succeeds.
+- **Settled-vs-Fixed & Churn Detection**: Re-opening a previously settled/fixed finding without new factual evidence, or oscillating edits across remediation loops, MUST trigger churn escalation cleanly within the existing `fixLoopCount >= 2` circuit breaker (`ESCALATION_CIRCUIT_BREAKER_TRIGGERED` -> `⚠️ escalated-to-human`).
+- **Lingering Acknowledged-Assumption Diff Audit**: `agents/code-reviewer.md` and `/code-review` MUST flag any bare `[⏳ ACK]` marker lingering in implementation diffs as an actionable finding until the scheduled empirical test is implemented and verified passing.
+- **Opt-In TRIZ False-Compromise Lens (`/improve-codebase-architecture` & `agents/design-explorer.md`)**:
+  - Activated strictly on opt-in (`--triz` flag or explicit operator selection during grilling/Stage 2) — never mandatory overhead on default runs.
+  - Backed by a concise 10-pattern catalog in `skills/improve-codebase-architecture/references/triz-patterns.md` (greenfield contract, to be created; linked from `skills/improve-codebase-architecture/SKILL.md` and containing backlink `[← Back to improve-codebase-architecture SKILL.md](../SKILL.md)` with Pattern Name, Contradiction Dissolved, Software Example, Typical Secondary Operational Liabilities, and Anti-Inflation Gate sections) covering: (1) Separation in Time, (2) Separation in Space, (3) Separation on Condition, (4) Prior Action / Precomputation, (5) Local Quality, (6) Asymmetry, (7) Dynamicity, (8) Intermediary / Indirection, (9) Self-Service / Push-Down, and (10) Copying / Immutable Projection — keeping `skills/improve-codebase-architecture/SKILL.md` strictly `< 24,000` bytes.
+  - Enforces two anti-inflation invariants: (a) emit `"No false compromise detected"` and stop when competing designs already represent a balanced trade-off, and (b) every suggested pattern MUST include a mandatory **Secondary Operational Liabilities** section.
+
+#### Scenario: [TRIAGE-01] Four-Category Review Triage classifies findings and audits lingering acknowledged-assumption diffs
+- GIVEN `/code-review` and `/security-audit` evaluating a feature diff containing a blocking bug, a false-positive finding disprovable via `read_file`, an out-of-band business rule question, a style nit, and a lingering bare `[⏳ ACK]` marker without its scheduled empirical test
+- WHEN findings are synthesized into `.scratch/<feature-slug>/code-review.md` or `.scratch/<feature-slug>/security-audit.md`
+- THEN every finding MUST be classified into strictly one of `PROPOSE FIX`, `CONTEST` (citing checkable file/symbol evidence), `ESCALATE` (blocking auto-pass for human input), or `DECLINE`
+- AND `agents/code-reviewer.md` MUST flag the lingering `[⏳ ACK]` marker until its scheduled empirical test exists and passes
+
+#### Scenario: [ERR-TRIAGE-01] Failed-Reviewer Guard caps retries at 1 and records NOT_RUN to block PASS
+- GIVEN `/code-review` or `/security-audit` dispatching an isolated reviewer subagent (`code-reviewer` or `security-auditor`) that times out, throws an error, or returns empty output
+- WHEN the coordinator retries once and the retry also fails
+- THEN the coordinator MUST halt further retries, record that axis/auditor explicitly as `NOT_RUN` in the on-disk report, and MUST NOT count the failed axis as `PASS` or zero findings
+- AND invoking `agy-matt report <phase> PASS` with `NOT_RUN` MUST be hard-blocked by the mechanical guard
+
+#### Scenario: [EDGE-TRIAGE-01] Settled-vs-Fixed churn triggers human escalation within existing fixLoopCount >= 2 circuit breaker
+- GIVEN a `--fix` remediation cycle in `/code-review` or `/security-audit` where an already-fixed finding is re-opened without new evidence or oscillates across attempts
+- WHEN remediation reaches `fixLoopCount >= 2`
+- THEN the coordinator MUST halt automated patching, log `ESCALATION_CIRCUIT_BREAKER_TRIGGERED`, mark `⚠️ escalated-to-human` in `task-graph.md`, and direct manual resolution in Command Center
+
+#### Scenario: [TRIZ-01] Opt-in TRIZ False-Compromise Lens consults 10-pattern catalog and lists Secondary Operational Liabilities
+- GIVEN `/improve-codebase-architecture` invoked with opt-in TRIZ cross-examination (`--triz`) on two rival proposals locked in a latency-vs-freshness compromise
+- WHEN Stage 2 `design-explorer` applies the TRIZ False-Compromise Lens referencing `skills/improve-codebase-architecture/references/triz-patterns.md`
+- THEN the critique MUST evaluate the 10 canonical patterns, propose a concrete contradiction-resolving seam if applicable, and include a mandatory **Secondary Operational Liabilities** section detailing added operational failure modes
+- AND `skills/improve-codebase-architecture/SKILL.md` MUST remain strictly `< 24,000` bytes
+
+#### Scenario: [EDGE-TRIZ-01] Balanced design exits cleanly with "No false compromise detected" and default runs skip TRIZ overhead
+- GIVEN (a) Stage 2 `design-explorer` evaluating rival proposals with `--triz` where the trade-off is genuinely irreducible and well-balanced, OR (b) a default `/improve-codebase-architecture` run without TRIZ opt-in
+- WHEN Stage 2 Cross-Examination executes
+- THEN case (a) MUST emit `"No false compromise detected"` verbatim without forcing a speculative pattern
+- AND case (b) MUST skip the TRIZ lens completely without adding mandatory ceremony
+
+### Requirement: Standalone Fast-Track Lite Execution Skill (/lite)
+The plugin MUST introduce a standalone fast-track skill at `skills/lite/SKILL.md` (greenfield contract, to be created; body `<= 24,000` UTF-8 bytes; valid YAML frontmatter `name: lite` and `description` matching `FrontmatterValidator.TRIGGER_PATTERN` `\buse (this )?when\b|\buse (before|after|during)\b`; zero prohibited hygiene patterns) paired with its declarative routing suite `evals/cases/lite.json` (greenfield contract, to be created; JSON schema `{"skill_name": "lite", "trigger": {"positive": [>=3 prompts], "negative": [{"prompt": ..., "owner": "implement"|"to-spec"|"diagnosing-bugs"}, ...]}}`) to deliver **Fast-Track Lite Execution** for scoped 1–3 file changes, targeted bug fixes, and local refactors without overloading or weakening `skills/implement/SKILL.md`.
+
+Physical Testing Seam: `skills/lite/SKILL.md` (greenfield contract, to be created), `evals/cases/lite.json` (greenfield contract, to be created), `skills/implement/SKILL.md` (invariants preserved untouched), verified via `scripts/internal/verify_integrity.py` (`FrontmatterValidator`, `LinkIntegrityValidator`), `scripts/internal/verify_routing.py` (`RoutingEngine`, `CollisionMatrix`), and `agy plugin validate --json`.
+
+Behavioral Contract:
+- **5-Phase Single-Session Workflow & Strict Per-Phase Write Boundaries**:
+  1. **Phase 1 — Critique Pause (Strictly Read-Only)**: Ground on target files and existing tests via `read_file` with zero file mutations anywhere in the workspace; challenge edge cases, confirm codebase reuse, and tag unverified external contracts with `[⚠️ UNVERIFIED]` (must be empirically resolved or downgraded to `[⏳ ACK]` + scheduled test before Phase 3).
+  2. **Phase 2 — Checklist (`.scratch/lite/<slug>-checklist.md`)**: Verify Git availability and capture baseline commit SHA via `git rev-parse --verify HEAD` (if outside a Git repo or `HEAD` is unborn/unresolvable, halt immediately with an actionable diagnostic before creating any checklist or editing files). Write **only** `.scratch/lite/<slug>-checklist.md` (without `ArtifactMetadata`, never `git add .scratch/`) recording the baseline SHA, bounded file checklist (`<= 3` production files), and exact verification commands. Run an **Adaptive Pre-Exec Review Gate** (dispatch a fresh read-only checklist review ONLY when touching `>= 2` production files, modifying public APIs/CLI seams, or containing `[⚠️ UNVERIFIED]` / `[⏳ ACK]` tags; bypass for trivial single-file private edits).
+  3. **Phase 3 — Exec**: Implement strictly within the approved checklist scope (`<= 3` production files plus their corresponding test files) using Red-Green-Refactor TDD at public seams and polyglot compiler/test verification (`[POLY-01]`, `[TYPE-01]`). Never silently modify out-of-checklist files; if implementation reveals a 4th production file is required, halt and emit the mandatory escalation advisory.
+  4. **Phase 4 — Fresh Diff Review (Strictly Read-Only)**: Inspect the full diff against the recorded baseline SHA (`git diff <baseline-sha>`) via a fresh-context, read-only `code-reviewer` subagent (`Model: "inherit"`, `Workspace: "inherit"`) returning a strict binary verdict (`[✅ LGTM]` vs itemized findings), flagging any lingering bare `[⏳ ACK]` tags in the diff, and enforcing the **Failed-Reviewer Guard** (max 1 retry; otherwise `NOT_RUN`, hard-blocking `[✅ LGTM]`).
+  5. **Phase 5 — Triage & Close**: Classify Phase 4 findings using **Four-Category Review Triage** (`PROPOSE FIX`, `CONTEST` with file/symbol evidence, `ESCALATE`, `DECLINE`), apply bounded fixes (`fixLoopCount < 2`) strictly within checklist scope with re-verification, and conclude under **Recommend-and-Stop** without drafting `.scratch/pr-body.md`, running `gh pr create`, or mutating `docs/specs/` or `.scratch/<feature-slug>/state.json`.
+- **Ergonomic Phase Controls**: Accept both concise phase commands (`checklist`, `exec`, `review`) and natural conversational confirmation (e.g., `"looks good"`, `"proceed"`, `"lanjut"`).
+- **Mandatory Escalation Advisory**: Whenever scope exceeds **3 production files** OR touches **cross-domain schema/database migrations**, `/lite` MUST emit a mandatory escalation advisory recommending `/grill-with-docs` + `/to-spec` (or `/to-spec --delta <domain>` if a living spec exists) before editing files.
+- **Strict `/implement` Isolation & Immutability**: `skills/implement/SKILL.md` MUST remain byte-for-byte unchanged (`git diff skills/implement/SKILL.md` empty), MUST NOT add `--lite` branching, and MUST retain its Pre-Flight Ticket Rejection Gate (`[REJ-01]`) and **Never Reopen the Plan** invariant verbatim.
+
+#### Scenario: [LITE-01] End-to-end 5-phase single-session lite execution with concise and natural controls
+- GIVEN a scoped 1–3 file bug fix or small refactor invoked via `/lite`
+- WHEN the operator progresses through Critique Pause, Checklist (`.scratch/lite/<slug>-checklist.md` recording `git rev-parse --verify HEAD`), Exec (TDD + static checks), Fresh Diff Review (`code-reviewer` returning `[✅ LGTM]`), and Triage & Close using either concise commands (`checklist`, `exec`, `review`) or natural confirmation
+- THEN `/lite` MUST stay strictly within the checklist file boundary, pass all verification commands, complete fresh-context diff review, and conclude cleanly under **Recommend-and-Stop** without auto-creating PRs
+
+#### Scenario: [LITE-02] Adaptive Pre-Exec Review Gate activates on >=2 production files, public APIs, or assumption tags
+- GIVEN a `/lite` checklist in Phase 2 that either (a) touches `2` or `3` production files, (b) alters a public API/CLI signature, OR (c) carries an `[⚠️ UNVERIFIED]` or `[⏳ ACK]` tag
+- WHEN Phase 2 prepares for Phase 3 execution
+- THEN `/lite` MUST trigger the Adaptive Pre-Exec Review Gate with a fresh read-only review before entering Phase 3
+- AND for a trivial 1-file private helper fix with zero assumption tags, Phase 2 MUST bypass pre-exec review cleanly without unnecessary ceremony
+
+#### Scenario: [ERR-LITE-01] Scope exceeding 3 production files or cross-domain schema migrations triggers mandatory escalation advisory
+- GIVEN a `/lite` request whose grounded scope spans `4` production files (initially or discovered mid-Phase 3) OR modifies cross-domain database migration schemas
+- WHEN Phase 1 Critique Pause, Phase 2 Checklist, or Phase 3 Exec evaluates the blast radius
+- THEN `/lite` MUST emit a mandatory escalation advisory directing the operator to `/grill-with-docs` and `/to-spec` (with `--delta <domain>` when a living spec exists)
+- AND `/lite` MUST NOT silently bypass the 3-file scope threshold to execute an unspec'd multi-file overhaul
+
+#### Scenario: [ERR-LITE-02] Failed-Reviewer Guard prevents timed-out Phase 4 reviewer from yielding LGTM
+- GIVEN `/lite` Phase 4 dispatching a fresh read-only `code-reviewer` subagent that times out, errors, or returns empty output
+- WHEN the single allowed retry (`max_retries = 1`) also fails
+- THEN Phase 4 MUST record `NOT_RUN` and hard-block `[✅ LGTM]` clearance
+- AND `/lite` MUST surface the failure clearly to the operator rather than closing with a false-green review
+
+#### Scenario: [ERR-LITE-03] Missing Git repository or unborn HEAD halts /lite Phase 2 before checklist or code mutations
+- GIVEN a workspace directory that is not a Git repository OR has an unborn `HEAD` with zero commits so `git rev-parse --verify HEAD` exits non-zero
+- WHEN `/lite` enters Phase 2 to record the baseline commit SHA
+- THEN `/lite` MUST halt immediately without creating `.scratch/lite/<slug>-checklist.md` or modifying any source file
+- AND it MUST emit an actionable diagnostic instructing the operator to initialize Git or create a baseline commit so Phase 4's `git diff <baseline-sha>` review remains deterministic
+
+#### Scenario: [EDGE-LITE-01] /implement invariants remain untouched and evals/cases/lite.json passes routing separation
+- GIVEN `skills/lite/SKILL.md`, `evals/cases/lite.json`, and byte-for-byte unmodified `skills/implement/SKILL.md`
+- WHEN `scripts/internal/verify_routing.py` evaluates routing and pairwise collisions
+- THEN `lite` MUST rank `#1` on all positive single-session small-task prompts in `evals/cases/lite.json`
+- AND `implement` MUST strictly outrank `lite` on negative pairwise prompts targeting assigned DAG tickets (`[REJ-01]`), with zero pairwise collision errors (`< 0.75`)
+
+### Requirement: Standalone Hybrid Spec Drift Audit Skill (/spec-drift), Router Expansion, and Plugin Integrity Gate
+The plugin MUST introduce a strictly read-only standalone skill at `skills/spec-drift/SKILL.md` (greenfield contract, to be created; body `<= 24,000` UTF-8 bytes; valid YAML frontmatter `name: spec-drift` and `description` matching `FrontmatterValidator.TRIGGER_PATTERN`; zero prohibited hygiene patterns) paired with `evals/cases/spec-drift.json` (greenfield contract, to be created; JSON schema `{"skill_name": "spec-drift", "trigger": {"positive": [>=3 prompts], "negative": [{"prompt": ..., "owner": "retro"|"code-review"|"to-spec"}, ...]}}`), update the master router `skills/ask-matt/SKILL.md` to cover all `27` skills (incorporating `/lite` and `/spec-drift`), update `tests/test_routing_evaluator.py` (`TestEvalsCasesIntegrity`) to remove the hardcoded `25`-skill lock in favor of ADR 0059's *Flexible Skill Catalog* 1:1 skill-to-eval parity (`>= 27` skills), and pass the complete mechanical integrity, native validation, collision, static typing, and unit test gate via `scripts/verify-plugin-integrity.sh --run-tests`.
+
+Physical Testing Seam: `skills/spec-drift/SKILL.md` (greenfield contract, to be created), `evals/cases/spec-drift.json` (greenfield contract, to be created), `skills/ask-matt/SKILL.md`, `tests/test_routing_evaluator.py` (`TestEvalsCasesIntegrity`), `scripts/internal/verify_routing.py` (`run_routing_evaluation`, `CollisionMatrix`), and `scripts/verify-plugin-integrity.sh`.
+
+Behavioral Contract:
+- **Two-Layer Hybrid Audit (`skills/spec-drift/SKILL.md`)**:
+  1. **Layer 1 — Mechanical CLI Execution**: Run `.agents/plugins/agy-matt/scripts/agy-matt spec drift --all --json` (or scoped `[domain|path] --json`) first; parse JSON output and handle exit codes deterministically (`0` clean, `2` mechanical drift findings, `1` IO/usage error halts clean audit immediately).
+  2. **Layer 2 — Read-Only Semantic Audit**: Dispatch read-only subagent(s) (`TypeName: "research"`, `Model: "inherit"`, `Workspace: "inherit"`) comparing Tier 3 `GIVEN/WHEN/THEN` scenarios in `docs/specs/<domain>/spec.md` and `GLOSSARY.md` against live code to classify semantic divergence into three buckets: *Missing Behavior*, *Logic Divergence*, and *Undocumented Change*. Enforce the **Failed-Reviewer Guard** (`max 1 retry -> NOT_RUN`, never reporting clean when a semantic subagent fails).
+  3. **Strict Write Boundary & Recommend-and-Stop**: Write the combined Mechanical + Semantic audit report via `write_file` (without `ArtifactMetadata`) exclusively to `.scratch/reports/<YYYY-MM-DD>-spec-drift.md`. `/spec-drift` is **strictly prohibited** from calling `edit_file` or `write_file` on any production code, test file, `docs/specs/<domain>/spec.md`, `GLOSSARY.md`, `docs/adr/`, or `state.json`, and MUST NEVER run `git add` or `git commit`. Emit a bounded `<= 15`-line chat summary with clickable `file://` link and actionable remediation commands (`/to-spec --delta <domain>` or targeted `/lite` / `/implement` fix), note suitability for recurring `/schedule` audits, and halt immediately under **Recommend-and-Stop**.
+- **Master Router, Test Parity & Integrity Gate Synchronization**:
+  - Update `skills/ask-matt/SKILL.md` (navigation Mermaid diagram, category descriptions, and Routing Quick-Reference Matrix) to route 1–3 file fast-track work to `/lite` and periodic living-spec drift audits to `/spec-drift` (27 skills total under ADR 0059's *Flexible Skill Catalog*).
+  - `evals/cases/spec-drift.json` MUST verify Rank-1 routing on positive living-spec drift prompts and strict pairwise owner precedence for `retro`, `code-review`, and `to-spec` on negative prompts.
+  - Update `tests/test_routing_evaluator.py` (`TestEvalsCasesIntegrity`) so it dynamically enforces 1:1 evaluation-case coverage across all discovered skills under `skills/*/SKILL.md` (`>= 27` skills, including `lite` and `spec-drift`) rather than failing on the legacy hardcoded `25`-skill count.
+  - Running `./scripts/verify-plugin-integrity.sh --run-tests` MUST exit `0` across `verify_integrity.py`, `agy plugin validate --json` (`0` errors, `0` warnings), `verify_routing.py` (`>= 95%` Rank-1 accuracy, `0` collision errors `< 0.75`, target `< 0.50` warning-free), `mypy --strict`, and full `unittest discover`.
+
+#### Scenario: [SDRIFT-01] Hybrid /spec-drift combines mechanical CLI JSON with read-only semantic audit into dated report
+- GIVEN a repository with Tier 3 Living Specifications under `docs/specs/<domain>/spec.md` and `GLOSSARY.md`
+- WHEN the operator (or a recurring `/schedule` automation) invokes `/spec-drift`
+- THEN `/spec-drift` MUST execute `.agents/plugins/agy-matt/scripts/agy-matt spec drift --all --json` first and dispatch a read-only semantic audit subagent comparing `GIVEN/WHEN/THEN` scenarios and `GLOSSARY.md` against live code for *Missing Behavior*, *Logic Divergence*, and *Undocumented Change*
+- AND `/spec-drift` MUST write the combined report exclusively to `.scratch/reports/<YYYY-MM-DD>-spec-drift.md` and emit a `<= 15`-line summary with a clickable `file://` link under **Recommend-and-Stop**
+
+#### Scenario: [SDRIFT-02] Expanded 27-skill catalog and ask-matt router pass collision gate and full plugin integrity suite
+- GIVEN `skills/lite/SKILL.md`, `skills/spec-drift/SKILL.md`, `evals/cases/lite.json`, `evals/cases/spec-drift.json`, updated `skills/ask-matt/SKILL.md`, and updated `tests/test_routing_evaluator.py`
+- WHEN `./scripts/verify-plugin-integrity.sh --run-tests` executes
+- THEN `verify_routing.py` MUST load all `27` skills with `>= 95%` Rank-1 accuracy, `0` pairwise failures, and `0` collision errors (`< 0.75`, targeting `< 0.50` warning-free)
+- AND `verify_integrity.py`, `agy plugin validate --json`, `mypy --strict`, and `python3 -m unittest discover -s tests -p "test_*.py"` MUST all exit with code `0`
+
+#### Scenario: [ERR-SDRIFT-01] Mechanical CLI error (exit 1) or failed semantic subagent (NOT_RUN) blocks clean audit report
+- GIVEN `/spec-drift` encountering either (a) `agy-matt spec drift --all --json` returning exit code `1` (missing `docs/specs/` or unreadable spec IO failure) OR (b) a semantic audit subagent timing out/erroring after 1 retry
+- WHEN `/spec-drift` synthesizes the audit outcome
+- THEN the skill MUST record `"ERROR"` or `NOT_RUN` explicitly in `.scratch/reports/<YYYY-MM-DD>-spec-drift.md` and chat output
+- AND it MUST NEVER report a false-green clean drift audit or mutate any repository file
+
+#### Scenario: [ERR-SDRIFT-02] Routing collision gate flags >=0.50 warnings and rejects >=0.75 description collisions
+- GIVEN a synthetic skills catalog where a newly added skill description overlaps an existing skill with pairwise cosine similarity (a) `>= 0.50` and `< 0.75` OR (b) `>= 0.75`
+- WHEN `CollisionMatrix.compute_collisions()` and `run_routing_evaluation()` evaluate the catalog
+- THEN case (a) MUST emit a `WARNING` diagnostic identifying the colliding pair
+- AND case (b) MUST emit an `ERROR` diagnostic and cause `verify_routing.py` to exit with code `1`
+
+#### Scenario: [EDGE-SDRIFT-01] Strictly read-only Recommend-and-Stop prevents auto-mutation during scheduled drift audits
+- GIVEN `/spec-drift` discovering both mechanical drift (exit `2`) and semantic *Logic Divergence* across `docs/specs/agy-matt/spec.md`
+- WHEN the audit finishes writing `.scratch/reports/<YYYY-MM-DD>-spec-drift.md`
+- THEN `/spec-drift` MUST NOT edit any production code, test file, `docs/specs/<domain>/spec.md`, `GLOSSARY.md`, `docs/adr/`, or `state.json` and MUST NOT run `git add` / `git commit`
+- AND it MUST recommend explicit follow-up commands (`/to-spec --delta <domain>` or targeted fix) and terminate immediately under **Recommend-and-Stop**

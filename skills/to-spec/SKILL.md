@@ -94,9 +94,11 @@ Every spec aligns with Tier 1 (`GLOSSARY.md`), Tier 2 (`docs/adr/`), and Tier 3 
    - Spawn a **fresh** `invoke_subagent` (`TypeName: "self"`, `Role: "Adversarial Spec Auditor"`, `Model: "inherit"`, `Workspace: "inherit"`, 0 prior tokens) using the Three-Tag Contract (`<original_task>`, `<prior_attempt>` pointing to `.scratch/<feature-slug>/spec.md`, `<instructions>`, `<strict_guardrails>`). Detailed checklist in [Spec Swarm & Audit Guide](./references/spec-swarm-and-audit-guide.md).
    - Emit milestone: `> 🔍 **Stage 2 (Adversarial Auditor)**: Stress-testing physical seams and injecting negative scenarios...`
    - Auditor enforces:
-     1. Physical seam validation (`read_file` & `agy-matt spec verify-seams`).
-     2. **Adversarial Scenario Quota ([QUOTA-01], [QUOTA-02])**: Every requirement has `>= 1` `[ERR-xx]` or `[EDGE-xx]` scenario, covering all 3 failure categories (Boundary/Schema, External IO/Network, State Conflicts/Concurrency), injecting missing scenarios in-place.
-     3. **Mechanical Baseline Diff Check ([DIFF-01], [DIFF-02])**: For `--delta` specs, runs `.agents/plugins/agy-matt/scripts/agy-matt spec diff-check .scratch/<feature-slug>/spec.md` against `docs/specs/<domain>/spec.md` and restores any silently omitted baseline scenarios in-place with an advisory note.
+     1. **Paraphrase-First Comprehension Gate**: Before auditing seams or scenarios, Stage 2 (fresh context, zero reliance on prior chat history) MUST emit a 2–5 sentence `## Naive-Reader Paraphrase` covering *What this proposes* and *Current system baseline per spec* derived strictly from `.scratch/<feature-slug>/spec.md`; unparaphrasable requirements MUST be flagged as blockers and clarified in-place.
+     2. **Zero-Decision Spec Rule & Codebase Reuse Check (YAGNI)**: Verify all architectural, schema, CLI/API signature, exit code, and error-handling decisions are settled inside `spec.md` (zero unapproved contracts left to `spec-implementer`), and inspect existing repository utilities/helpers to flag duplicate scaffolding before `/to-tickets`.
+     3. Physical seam validation (`read_file` & `agy-matt spec verify-seams`).
+     4. **Adversarial Scenario Quota ([QUOTA-01], [QUOTA-02])**: Every requirement has `>= 1` `[ERR-xx]` or `[EDGE-xx]` scenario, covering all 3 failure categories (Boundary/Schema, External IO/Network, State Conflicts/Concurrency), injecting missing scenarios in-place.
+     5. **Mechanical Baseline Diff Check ([DIFF-01], [DIFF-02])**: For `--delta` specs, runs `.agents/plugins/agy-matt/scripts/agy-matt spec diff-check .scratch/<feature-slug>/spec.md` against `docs/specs/<domain>/spec.md` and restores any silently omitted baseline scenarios in-place with an advisory note.
 3. **Failure Circuit Breaker ([SWARM-02])**: On unrecoverable syntax error, timeout, or empty output, halt retries and emit the 4-field lineage alert (`Input`, `Expected`, `Actual`, `Root Cause`).
 
 ### Step 4: Double-Verification Gate & Grammar Validation ([GATE-01])
@@ -104,10 +106,11 @@ Every spec aligns with Tier 1 (`GLOSSARY.md`), Tier 2 (`docs/adr/`), and Tier 3 
    ```bash
    .agents/plugins/agy-matt/scripts/agy-matt spec verify-seams .scratch/<feature-slug>/spec.md
    ```
-2. **Mechanical Strict Grammar Validation ([GATE-01])**: Assert exit code 0:
+2. **Mechanical Strict Grammar & Assumption Lifecycle Gate ([GATE-01])**: Assert exit code 0:
    ```bash
    .agents/plugins/agy-matt/scripts/agy-matt spec validate .scratch/<feature-slug>/spec.md --strict
    ```
+   `--strict` hard-blocks unresolved bare `[⚠️ UNVERIFIED]` assumption tags until empirically verified (tag removed) or explicitly downgraded to `[⏳ ACK]` paired with a scheduled empirical test plan.
 3. **Task Graph Cockpit Synchronization ([GATE-01], [DISK-01])**:
    - Never manually synthesize an empty `task-graph.md` on greenfield features (`[ERR-SCAFFOLD-EMPTY]`); `/to-tickets` initializes Stage II and registers Phase 2 completion.
    - If `.scratch/<feature-slug>/task-graph.md` already exists on disk, mark Stage I Phase 2 (`Living / Delta Spec`) as `✅ completed`.

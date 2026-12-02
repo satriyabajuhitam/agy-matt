@@ -93,9 +93,12 @@ Full workspace locks, stage templates, and gate rules live in [SWARM-PIPELINE.md
 - Dispatch 2–3 ephemeral `design-explorer` subagents (`Workspace: "inherit"`; inherit model tier per `model: inherit` with zero `Model:` overrides) with contrasting briefs: **Minimalist**, **Extensible**, and **Common-Path Zero-Config**.
 - Workers persist 5-section proposals independently to `.scratch/architecture/<module-slug>/proposals/variant-[a|b|c].md`.
 
-### Step 3: Stage 2 — Adversarial Cross-Examination ([SWARM-02], [SWARM-03], [EPHM-02], [ERR-SWARM-03])
+### Step 3: Stage 2 — Adversarial Cross-Examination ([SWARM-02], [SWARM-03], [EPHM-02], [ERR-SWARM-03], [TRIZ-01], [EDGE-TRIZ-01])
 - Dispatch **fresh** `design-explorer` instances (`Workspace: "inherit"`, 0 prior tokens) — reusing Stage 1 conversation IDs is strictly barred (`[EPHM-02]`).
 - Critique rival proposals against the Deletion Test, Two-Adapter Law, edge-case failure modes, call-site friction, and leaky abstractions into `.scratch/architecture/<module-slug>/critiques/`.
+- **Opt-In TRIZ False-Compromise Lens (`--triz`, `[TRIZ-01]`, `[EDGE-TRIZ-01]`)**:
+  - **Default Zero Overhead**: Default `/improve-codebase-architecture` runs without `--triz` (and without explicit operator selection during grilling/Stage 2) skip the TRIZ lens completely with zero added ceremony.
+  - **When `--triz` is enabled**: Stage 2 `design-explorer` evaluates rival compromises against the 10 canonical patterns in [triz-patterns.md](references/triz-patterns.md). If a false compromise is dissolved, propose the concrete contradiction-resolving seam with a mandatory **Secondary Operational Liabilities** section; if competing designs already represent an irreducible, genuinely balanced trade-off, emit `"No false compromise detected"` verbatim and stop without forcing a speculative pattern.
 
 ### Step 4: Stage 3 — Synthesis & Migration Assessment ([SWARM-04], [MOD-01], [MOD-02])
 - Dispatch a fresh `design-explorer` (`Role: "Architecture Synthesis & Migration Assessor"`, `Workspace: "inherit"`) to compile `debate-matrix.md`, synthesize the optimal hybrid seam, score Caller Blast Radius + embed any `/codemod` recipe in `migration-assessment.md`, and render the visual Before/After comparison via `generative_ui` (plus optional static `report.html` from `templates/report-template.html`).
@@ -123,5 +126,6 @@ Run `python3 scripts/internal/verify_architecture_workspace.py --verify-gate`:
 - [VOCABULARY.md](references/VOCABULARY.md): Authoritative definitions for `module`, `interface`, `depth`, `seam`, `adapter`, `leverage`, `locality`, and deletion test.
 - [HTML-REPORT.md](references/HTML-REPORT.md): Native `generative_ui` artifact patterns, candidate card structure, and diagram templates.
 - [SWARM-PIPELINE.md](references/SWARM-PIPELINE.md): Detailed workspace locking, Stage 1–3 contracts, and 4-tier gate checklists.
+- [triz-patterns.md](references/triz-patterns.md): Opt-in (`--triz`) 10-pattern TRIZ False-Compromise catalog and anti-inflation gate.
 - [Visual Report Static Reference](../../templates/report-template.html) & [Design Tokens](../../templates/report-tokens.css): Optional static HTML scaffold and light/dark CSS tokens.
 - [Macro-Refactoring Codemod Engine (`/codemod`)](../codemod/SKILL.md): Rollback-safe TypeScript and Python AST caller migrations.

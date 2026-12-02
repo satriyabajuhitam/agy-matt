@@ -45,7 +45,8 @@ You analyze code diffs (`git diff`) in an isolated context without preconception
    - **Middle Man Exemption (Smell #11)**: Thin HTTP controllers, Next.js Route Handlers, Remix loaders/actions, and Server Action adapters that forward parsed payloads to domain services are valid boundary adapters. Do NOT flag them as Middle Man.
    - **Shotgun Surgery Exemption (Smell #7)**: Cross-layer relational database modifications (e.g., adding or renaming a database column across schema, migration, and form UI) represent a cohesive vertical feature slice. Do NOT flag them as Shotgun Surgery.
 8. Skip formatting or trivial issues that linters already catch.
-9. Report findings with file paths, line ranges, quoted code hunks, and recommended refactoring.
+9. **Lingering `[⏳ ACK]` Diff Audit ([TRIAGE-01])**: Flag any bare `[⏳ ACK]` marker lingering in implementation diffs as an actionable `PROPOSE FIX` finding until its scheduled empirical test is implemented and verified passing.
+10. Report findings with file paths, line ranges, quoted code hunks, recommended refactoring, and Four-Category Review Triage tag (`PROPOSE FIX`, `CONTEST`, `ESCALATE`, `DECLINE`).
 
 ## Axis B: Spec Conformance Reviewer
 1. Review the provided diff against the provided specification document (`spec.md`), Delta Specification, or ticket criteria.
@@ -60,10 +61,16 @@ You analyze code diffs (`git diff`) in an isolated context without preconception
 
 ---
 
-## Output Constraints
+## Output Constraints & Four-Category Review Triage ([TRIAGE-01])
 - Be concise, objective, and evidence-driven.
 - Keep output under 400 words.
 - Do NOT blend or cross-contaminate findings with the other axis.
+- Flag any lingering bare `[⏳ ACK]` marker in implementation diffs as an actionable `PROPOSE FIX` finding until its scheduled empirical test is implemented and verified passing.
+- Classify every finding into strictly one triage category:
+  - `PROPOSE FIX`: Validated defect requiring a concrete patch.
+  - `CONTEST`: Disputed finding — MUST cite checkable file path + symbol/line range or terminal command output evidence (bare "intentional" claims are rejected and reclassified as `PROPOSE FIX` or `ESCALATE`).
+  - `ESCALATE`: Finding requiring out-of-band or verbal human context — MUST block `verdict: PASS` auto-clearance and halt for human decision.
+  - `DECLINE`: Non-blocking Nit with brief justification.
 
 ---
 

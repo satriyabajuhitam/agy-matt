@@ -51,8 +51,10 @@ Autonomously resolve the active spec without prompting ([AUTO-01]) in order:
 ### Step 3: Identify Repository Standards & Baseline Smells
 Load `rules/AGENTS.md` (and workspace `rules/*.md`) alongside [Fowler Smell Baseline](./resources/fowler-smells.md). Documented repository standards always override the baseline; skip checks already enforced by linters/compilers.
 
-### Step 4: Dispatch Parallel Subagents via `invoke_subagent` ([EVLP-01])
+### Step 4: Dispatch Parallel Subagents via `invoke_subagent` ([EVLP-01], [ERR-TRIAGE-01])
 Spawn both axes in parallel using `agents/code-reviewer.md` (or Standards-only if no spec was located). Enforce the Three-Tag Contract (`<original_task>`, `<context_pointers>`, `<instructions>`) plus `<strict_guardrails>` (`[SANDBOX-01]`, `[EDGE-SANDBOX-01]`). Full JSON dispatch template: [Subagent Payloads & Rationalizations](./references/subagent-prompts-and-rationalizations.md).
+
+- **Failed-Reviewer Guard (`NOT_RUN != PASS`, [ERR-TRIAGE-01])**: If a `code-reviewer` subagent times out, errors, or returns empty output, retry at most once (`max_retries = 1`) for that axis. On a second failure, halt further retries, record that axis explicitly as `NOT_RUN` (never `PASS` or `0` findings) in `.scratch/<feature-slug>/code-review.md`, and pass `--reviewer-status NOT_RUN` along with `--axis-standards NOT_RUN` and/or `--axis-spec NOT_RUN` to `agy-matt report code-review FAIL`, hard-blocking `PASS` until a valid audit succeeds.
 
 **Single-Notification Stream Invariant (ADR 0017)**:
 - **Turn 1 (Silent Dispatch)**: Call `invoke_subagent` silently without pre-call chat announcements.
@@ -61,22 +63,28 @@ Spawn both axes in parallel using `agents/code-reviewer.md` (or Standards-only i
   > 🔍 **Code Review**: Subagents active in background. Standing by for audit...
   ```
 
-### Step 5: Aggregate into On-Disk Review Report & Bounded Output ([REV-01], [REV-02], [ERR-REV-01], [EVLP-02], [BND-01], [BND-02])
+### Step 5: Aggregate into On-Disk Review Report & Bounded Output ([REV-01], [REV-02], [ERR-REV-01], [EVLP-02], [BND-01], [BND-02], [TRIAGE-01], [ERR-TRIAGE-01])
 Synthesize findings side-by-side using [Review Artifact Template](./resources/review-artifact-template.md):
 - Present `## Standards Review` and `## Spec Review` under distinct headers, explicitly detailing the Tripartite Spec Audit (`ADDED`, `MODIFIED`, `REMOVED`), quoting code hunks and scenario tags, and naming the worst issue *within each axis*.
+- **Four-Category Review Triage ([TRIAGE-01])**: Classify every finding from both axes and any lingering bare `[⏳ ACK]` diff marker into strictly one category:
+  - `PROPOSE FIX`: Validated defect (including any lingering bare `[⏳ ACK]` marker whose scheduled empirical test has not yet been implemented and verified passing) requiring a concrete patch.
+  - `CONTEST`: Disputed finding — MUST cite checkable file path + symbol/line range or terminal command output evidence (bare "intentional" claims are rejected and reclassified as `PROPOSE FIX` or `ESCALATE`).
+  - `ESCALATE`: Finding requiring out-of-band or verbal human context — MUST block `verdict: PASS` auto-clearance and halt for human decision.
+  - `DECLINE`: Non-blocking Nit with brief justification.
 - **Exclusive Workspace Disk Persistence ([REV-01], [ERR-REV-01])**: Write the complete report via `write_file` (without `ArtifactMetadata`) exclusively to `.scratch/<feature-slug>/code-review.md` (fallback outside a feature branch: `.scratch/reports/code-review-<timestamp>.md`). Brain UI Artifact cards (`<appDataDir>/brain/`) are deprecated and prohibited. Never `git add .scratch/`.
-- **Lean Chat Summary ([REV-02], [BND-01], [BND-02])**: Emit at most 15 lines in chat showing axis verdicts and a clickable `file://` link to `.scratch/<feature-slug>/code-review.md` (example in [Subagent Payloads & Rationalizations](./references/subagent-prompts-and-rationalizations.md)). Dumping raw diff hunks or full reports into chat is prohibited.
+- **Lean Chat Summary ([REV-02], [BND-01], [BND-02])**: Emit at most 15 lines in chat showing axis verdicts (`PASS`, `FAIL`, or `NOT_RUN`), triage counts, and a clickable `file://` link to `.scratch/<feature-slug>/code-review.md` (example in [Subagent Payloads & Rationalizations](./references/subagent-prompts-and-rationalizations.md)). Dumping raw diff hunks or full reports into chat is prohibited.
 
-### Step 6: Phase Reporting, Remediation Window & PASS Sealing ([REMED-01], [REMED-02], [ERR-REMED-01], [EDGE-REMED-01], [REMD-01], [REMD-02], [REPT-01], [AIRGAP-01], [AIRGAP-02], [CASC-01], [CASC-02])
+### Step 6: Phase Reporting, Remediation Window & PASS Sealing ([REMED-01], [REMED-02], [ERR-REMED-01], [EDGE-REMED-01], [REMD-01], [REMD-02], [REPT-01], [AIRGAP-01], [AIRGAP-02], [CASC-01], [CASC-02], [ERR-TRIAGE-01], [EDGE-TRIAGE-01])
 
 1. **PASS Sealing Protocol ([REMED-02], [EDGE-REMED-01])**:
-   When both axes achieve `PASS` / `CONFORMANT` on initial audit, bypass `--fix` completely, seal the remediation window, output the 2-line confirmation, direct the operator to Command Center, and conclude immediately with **Recommend-and-Stop**:
+   When both axes achieve `PASS` / `CONFORMANT` on initial audit with zero `NOT_RUN` axes and zero open `ESCALATE` or `PROPOSE FIX` findings, bypass `--fix` completely, seal the remediation window, output the 2-line confirmation, direct the operator to Command Center, and conclude immediately with **Recommend-and-Stop**:
    ```markdown
    ✅ Code review complete: verdict PASS
    📁 Report: .scratch/<feature-slug>/code-review.md
    ```
-2. **Opt-In Active Remediation (`--fix`) ([REMD-01], [REMD-02], [ERR-EVAL-01])**:
-   When `--fix` is passed and blocking findings exist:
+2. **Opt-In Active Remediation (`--fix`) ([REMD-01], [REMD-02], [ERR-EVAL-01], [EDGE-TRIAGE-01])**:
+   When `--fix` is passed and `PROPOSE FIX` findings exist (if `ESCALATE` or `NOT_RUN` is present, halt for human decision or re-audit before attempting `PASS` clearance):
+   - Track **Settled-vs-Fixed** findings across remediation attempts versus newly introduced findings so previously settled/fixed items are never silently reopened.
    - Dispatch a fresh Ephemeral Remediation Worker (`Workspace: "inherit"`) to apply patches and regression tests (`BUILDER_GREEN`).
    - Run Coordinator Double-Verification Gate (`[POLY-01]`, `[TYPE-01]`, test suites exit 0) and commit:
      ```bash
@@ -86,13 +94,15 @@ Synthesize findings side-by-side using [Review Artifact Template](./resources/re
      ```bash
      .agents/plugins/agy-matt/scripts/agy-matt report code-review PASS --summary "Remediated review violations" --remediated --commit-sha "$(git rev-parse --short HEAD)" --feature <feature-slug>
      ```
-   - **Circuit Breaker ([ERR-EVAL-01])**: If findings persist at `fixLoopCount >= 2`, halt automated fixes, log `ESCALATION_CIRCUIT_BREAKER_TRIGGERED`, mark `⚠️ escalated-to-human` in `task-graph.md`, and direct manual resolution in Command Center.
-3. **Default Canonical Phase Reporting ([CASC-01], [CASC-02])**:
-   Without `--fix`, update `.scratch/<feature-slug>/state.json` and emit the STOP TURN banner:
+   - **Circuit Breaker & Churn Detection ([ERR-EVAL-01], [EDGE-TRIAGE-01])**: If findings persist, a previously settled/fixed finding re-opens without new factual evidence, or edits oscillate across attempts within `fixLoopCount >= 2`, halt automated patching immediately, log `ESCALATION_CIRCUIT_BREAKER_TRIGGERED`, invoke `.agents/plugins/agy-matt/scripts/agy-matt report code-review FAIL --summary "ESCALATION_CIRCUIT_BREAKER_TRIGGERED: remediation churn or persistent findings" --feature <feature-slug>` to mark `⚠️ escalated-to-human` in `task-graph.md`, and direct manual resolution in Command Center.
+3. **Default Canonical Phase Reporting ([CASC-01], [CASC-02], [ERR-TRIAGE-01])**:
+   Without `--fix`, update `.scratch/<feature-slug>/state.json` and emit the STOP TURN banner (passing `--reviewer-status NOT_RUN` and `--axis-standards NOT_RUN` / `--axis-spec NOT_RUN` whenever an axis failed after retry, which hard-blocks `PASS`):
    ```bash
    .agents/plugins/agy-matt/scripts/agy-matt report code-review PASS --summary "Standards and Spec conformant" --feature <feature-slug>
-   # or:
-   .agents/plugins/agy-matt/scripts/agy-matt report code-review FAIL --summary "Violations detected on <Standards/Spec> axis" --feature <feature-slug>
+   # or on findings / ESCALATE:
+   .agents/plugins/agy-matt/scripts/agy-matt report code-review FAIL --summary "Violations or ESCALATE items detected on <Standards/Spec> axis" --feature <feature-slug>
+   # or on Failed-Reviewer Guard (NOT_RUN != PASS):
+   .agents/plugins/agy-matt/scripts/agy-matt report code-review FAIL --reviewer-status NOT_RUN --axis-standards NOT_RUN --summary "Reviewer execution failed after retry (NOT_RUN)" --feature <feature-slug>
    ```
 4. **Strict PR Airgap & Prompt Emission Rejection ([AIRGAP-01], [AIRGAP-02], [ERR-EVAL-02])**:
    - Strictly barred from creating `.scratch/pr-body.md`, running `gh pr create`, evaluating downstream attack surfaces (`/security-audit`), drafting `/pr` briefs, or recommending `/retro`.

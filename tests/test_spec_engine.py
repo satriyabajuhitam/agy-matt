@@ -21,14 +21,19 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.agy_matt.spec import (
+    DriftFinding,
     SpecASTParser,
     SpecBaselineDiffChecker,
+    SpecDriftChecker,
+    SpecDriftReport,
     SpecValidator,
     SpecReconciler,
     SpecCoverageChecker,
     Requirement,
     Scenario,
     SpecAST,
+    _mask_markdown_exemptions,
+    parse_spec_cli_args,
 )
 from scripts.internal.verify_integrity import ManifestValidator
 
@@ -245,6 +250,161 @@ class TestSpecValidator(unittest.TestCase):
             (feat_dir / "spec.md").write_text(SAMPLE_DELTA_SPEC, encoding="utf-8")
             res = self.validator.validate_file(feat_dir)
             self.assertTrue(res["valid"])
+
+    def test_assump_01_acked_assumption_with_scheduled_test_passes_strict(self) -> None:
+        """[ASSUMP-01]: Bare [⏳ ACK] paired with scheduled empirical test within 2 non-empty lines passes strict validation."""
+        spec_content = (
+            "# Spec Delta: OAuth Refresh\n\n"
+            "Target Domain: auth\n"
+            "Target Spec: docs/specs/auth/spec.md\n\n"
+            "## ADDED Requirements\n"
+            "### Requirement: Token Refresh Window\n"
+            "Assume OAuth refresh token grace window is 60s [⏳ ACK]\n"
+            "\n"
+            "<!-- comment line does not consume non-empty budget -->\n"
+            "Scheduled empirical test: tests/test_oauth_refresh.py\n\n"
+            "#### Scenario: [AUTH-10] Grace Window\n"
+            "- GIVEN an expired access token\n"
+            "- WHEN refreshed within 60s\n"
+            "- THEN a new access token is issued\n"
+        )
+        res = self.validator.validate_string(spec_content, strict=True)
+        self.assertTrue(res["valid"], msg=res["errors"])
+        self.assertEqual(res["errors"], [])
+        self.assertEqual(res["warnings"], [])
+        self.assertEqual(res["stats"]["unverified_assumptions"], 0)
+        self.assertEqual(res["stats"]["acked_assumptions"], 1)
+
+        same_line_spec = (
+            "# Spec Delta: OAuth Refresh\n\n"
+            "Target Domain: auth\n"
+            "Target Spec: docs/specs/auth/spec.md\n\n"
+            "## ADDED Requirements\n"
+            "### Requirement: Token Refresh Window\n"
+            "Assume OAuth refresh token grace window is 60s [⏳ ACK] (`pytest tests/test_oauth_refresh.py`)\n\n"
+            "#### Scenario: [AUTH-10] Grace Window\n"
+            "- GIVEN an expired access token\n"
+            "- WHEN refreshed within 60s\n"
+            "- THEN a new access token is issued\n"
+        )
+        res_same = self.validator.validate_string(same_line_spec, strict=True)
+        self.assertTrue(res_same["valid"], msg=res_same["errors"])
+        self.assertEqual(res_same["stats"]["acked_assumptions"], 1)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            spec_path = ws / "delta.md"
+            spec_path.write_text(spec_content, encoding="utf-8")
+            proc = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "scripts" / "agy-matt"), "spec", "validate", str(spec_path), "--strict", "--json"],
+                cwd=str(ws),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"STDOUT: {proc.stdout}\nSTDERR: {proc.stderr}")
+            payload = json.loads(proc.stdout)
+            self.assertTrue(payload["valid"])
+            self.assertEqual(payload["stats"]["unverified_assumptions"], 0)
+            self.assertEqual(payload["stats"]["acked_assumptions"], 1)
+
+    def test_err_assump_01_unverified_and_unscheduled_ack_fail_strict_warn_lenient(self) -> None:
+        """[ERR-ASSUMP-01]: Bare [⚠️ UNVERIFIED] and unscheduled [⏳ ACK] fail --strict with 1-indexed lines and warn when strict=False."""
+        unverified_spec = (
+            "# Spec Delta: OAuth Refresh\n\n"
+            "Target Domain: auth\n"
+            "Target Spec: docs/specs/auth/spec.md\n\n"
+            "## ADDED Requirements\n"
+            "### Requirement: Token Refresh Window\n"
+            "Assume upstream endpoint supports PKCE downgrade [⚠️ UNVERIFIED].\n\n"
+            "#### Scenario: [AUTH-11] PKCE\n"
+            "- GIVEN an auth code\n"
+            "- WHEN exchanged\n"
+            "- THEN token is returned\n"
+        )
+        lenient_u = self.validator.validate_string(unverified_spec, strict=False)
+        self.assertTrue(lenient_u["valid"])
+        self.assertEqual(lenient_u["stats"]["unverified_assumptions"], 1)
+        self.assertEqual(lenient_u["stats"]["acked_assumptions"], 0)
+        self.assertTrue(any("8" in w and "empirical" in w.lower() for w in lenient_u["warnings"]), msg=lenient_u["warnings"])
+
+        unscheduled_ack_spec = (
+            "# Spec Delta: OAuth Refresh\n\n"
+            "Target Domain: auth\n"
+            "Target Spec: docs/specs/auth/spec.md\n\n"
+            "## ADDED Requirements\n"
+            "### Requirement: Token Refresh Window\n"
+            "Assume retry jitter uses 500ms floor [⏳ ACK].\n"
+            "Line one without commitment.\n"
+            "Line two without commitment.\n"
+            "Scheduled empirical test: tests/test_too_far.py\n\n"
+            "#### Scenario: [AUTH-12] Jitter\n"
+            "- GIVEN a transient 503\n"
+            "- WHEN retried\n"
+            "- THEN backoff applies\n"
+        )
+        lenient_a = self.validator.validate_string(unscheduled_ack_spec, strict=False)
+        self.assertTrue(lenient_a["valid"])
+        self.assertEqual(lenient_a["stats"]["unverified_assumptions"], 0)
+        self.assertEqual(lenient_a["stats"]["acked_assumptions"], 1)
+        self.assertTrue(any("8" in w and "test" in w.lower() for w in lenient_a["warnings"]), msg=lenient_a["warnings"])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            u_path = ws / "unverified.md"
+            a_path = ws / "unscheduled.md"
+            u_path.write_text(unverified_spec, encoding="utf-8")
+            a_path.write_text(unscheduled_ack_spec, encoding="utf-8")
+
+            proc_u = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "scripts" / "agy-matt"), "spec", "validate", str(u_path), "--strict"],
+                cwd=str(ws),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_u.returncode, 1, msg=f"STDOUT: {proc_u.stdout}\nSTDERR: {proc_u.stderr}")
+            self.assertIn("8", proc_u.stderr)
+            self.assertIn("empirical", proc_u.stderr.lower())
+
+            proc_a = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "scripts" / "agy-matt"), "spec", "validate", str(a_path), "--strict", "--json"],
+                cwd=str(ws),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_a.returncode, 1, msg=f"STDOUT: {proc_a.stdout}\nSTDERR: {proc_a.stderr}")
+            payload_a = json.loads(proc_a.stdout)
+            self.assertFalse(payload_a["valid"])
+            self.assertTrue(any("8" in err and "test" in err.lower() for err in payload_a["errors"]), msg=payload_a["errors"])
+
+    def test_edge_assump_01_code_spans_fences_and_comments_exempt(self) -> None:
+        """[EDGE-ASSUMP-01]: Inline code spans, fenced blocks, and HTML comments citing assumption tags pass strict mode with 0 counts."""
+        spec_content = (
+            "# Spec Delta: Assumption Docs\n\n"
+            "Target Domain: auth\n"
+            "Target Spec: docs/specs/auth/spec.md\n\n"
+            "## ADDED Requirements\n"
+            "### Requirement: Assumption Documentation\n"
+            "Document `[⚠️ UNVERIFIED]` and `` `[⏳ ACK]` `` inside inline code spans.\n"
+            "```markdown\n"
+            "Example bare [⚠️ UNVERIFIED] and [⏳ ACK] in backtick fence.\n"
+            "```\n"
+            "~~~\n"
+            "Example [⚠️ UNVERIFIED] in tilde fence.\n"
+            "~~~\n"
+            "<!--\n"
+            "Multiline comment [⏳ ACK] and [⚠️ UNVERIFIED]\n"
+            "-->\n\n"
+            "#### Scenario: [AUTH-13] Exempt Docs\n"
+            "- GIVEN a spec documenting assumption tags in code spans\n"
+            "- WHEN validated strictly\n"
+            "- THEN zero false positives occur\n"
+        )
+        res = self.validator.validate_string(spec_content, strict=True)
+        self.assertTrue(res["valid"], msg=res["errors"])
+        self.assertEqual(res["errors"], [])
+        self.assertEqual(res["warnings"], [])
+        self.assertEqual(res["stats"]["unverified_assumptions"], 0)
+        self.assertEqual(res["stats"]["acked_assumptions"], 0)
 
 
 class TestAdditiveScenarioMergingAndReconciler(unittest.TestCase):
@@ -1115,6 +1275,440 @@ class TestSpecTargetPathConfinementSecurity(unittest.TestCase):
                 workspace_root=ws,
             )
             self.assertTrue(cov_override["covered"])
+
+
+class TestSpecDriftChecker(unittest.TestCase):
+    """Tests for SpecDriftChecker and `agy-matt spec drift` mechanical drift detection."""
+
+    def setUp(self) -> None:
+        self.script_path = REPO_ROOT / "scripts" / "agy-matt"
+
+    def _run_cli(
+        self, args: list[str], *, cwd: Path | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(self.script_path), *args],
+            cwd=str(cwd) if cwd is not None else None,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_drift_01_clean_living_spec(self) -> None:
+        """[DRIFT-01] Clean living spec exits 0 with deterministic CLEAN JSON report."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            ws = base / "ws"
+            elsewhere = base / "elsewhere"
+            elsewhere.mkdir()
+
+            (ws / "scripts" / "billing").mkdir(parents=True)
+            (ws / "scripts" / "billing" / "ledger.py").write_text(
+                "def compute_balance(entries: list[int]) -> int:\n    return sum(entries)\n",
+                encoding="utf-8",
+            )
+            (ws / "docs" / "specs" / "billing").mkdir(parents=True)
+            (ws / "docs" / "specs" / "billing" / "spec.md").write_text(
+                "# Spec: Billing Engine\n\n"
+                "Domain: billing\n"
+                "Status: ready-for-agent\n\n"
+                "## Requirements\n\n"
+                "### Requirement: Balance Calculation\n"
+                "The billing service `scripts/billing/ledger.py` (`compute_balance()`) MUST compute ledger balances.\n\n"
+                "#### Scenario: [BILL-01] Sum entries\n"
+                "- GIVEN ledger entries\n"
+                "- WHEN compute_balance runs\n"
+                "- THEN total balance is returned\n",
+                encoding="utf-8",
+            )
+
+            proc = self._run_cli(
+                ["spec", "drift", "billing", "--root", str(ws), "--json"],
+                cwd=elsewhere,
+            )
+            self.assertEqual(proc.returncode, 0, f"STDOUT: {proc.stdout}\nSTDERR: {proc.stderr}")
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["status"], "CLEAN")
+            self.assertEqual(payload["exit_code"], 0)
+            self.assertEqual(payload["drift_count"], 0)
+            self.assertEqual(payload["checked_specs"], ["docs/specs/billing/spec.md"])
+            self.assertEqual(payload["findings"], [])
+            self.assertEqual(payload["errors"], [])
+
+            # Legacy --drift flag normalization via CLI
+            proc_legacy = self._run_cli(
+                ["spec", "--drift", "billing", "--root", str(ws), "--json"],
+                cwd=elsewhere,
+            )
+            self.assertEqual(proc_legacy.returncode, 0, proc_legacy.stderr)
+            self.assertEqual(json.loads(proc_legacy.stdout)["status"], "CLEAN")
+
+            # Direct Python API seam
+            report: SpecDriftReport = SpecDriftChecker().check_target("billing", workspace_root=ws)
+            self.assertEqual(report["status"], "CLEAN")
+            self.assertEqual(report["exit_code"], 0)
+
+    def test_drift_02_missing_path_symbol_and_lingering_tag(self) -> None:
+        """[DRIFT-02] Missing path, missing Python symbol, and lingering tag exit 2 with accurate findings."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            (ws / "scripts" / "payments").mkdir(parents=True)
+            (ws / "scripts" / "payments" / "gateway.py").write_text(
+                "__all__ = ['process_payment', 'GatewayClient']\n\n"
+                "def process_payment() -> bool:\n    return True\n\n"
+                "class GatewayClient:\n"
+                "    def capture(self) -> None:\n        pass\n",
+                encoding="utf-8",
+            )
+            (ws / "docs" / "specs" / "payments").mkdir(parents=True)
+            spec_lines = [
+                "# Spec: Payments",
+                "",
+                "Domain: payments",
+                "Status: ready-for-agent",
+                "",
+                "## Requirements",
+                "",
+                "### Requirement: Payment Gateway",
+                "Deleted adapter `scripts/payments/deleted.py` is no longer present.",
+                "Physical Testing Seam: `scripts/payments/gateway.py` (`process_payment()`, `legacy_charge()`)",
+                "Assume idempotency window is 24h [⚠️ UNVERIFIED] until verified.",
+                "",
+                "#### Scenario: [PAY-01] Capture payment",
+                "- GIVEN valid payment",
+                "- WHEN capture runs",
+                "- THEN payment succeeds",
+            ]
+            (ws / "docs" / "specs" / "payments" / "spec.md").write_text(
+                "\n".join(spec_lines) + "\n", encoding="utf-8"
+            )
+
+            proc = self._run_cli(
+                ["spec", "drift", "docs/specs/payments/spec.md", "--root", str(ws), "--json"]
+            )
+            self.assertEqual(proc.returncode, 2, f"STDOUT: {proc.stdout}\nSTDERR: {proc.stderr}")
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["status"], "DRIFT_DETECTED")
+            self.assertEqual(payload["exit_code"], 2)
+            self.assertEqual(payload["drift_count"], 3)
+            self.assertEqual(payload["errors"], [])
+
+            findings: list[DriftFinding] = payload["findings"]
+            by_cat = {f["category"]: f for f in findings}
+            self.assertEqual(
+                set(by_cat.keys()),
+                {"missing_path", "missing_symbol", "lingering_assumption_tag"},
+            )
+
+            self.assertEqual(by_cat["missing_path"]["spec_file"], "docs/specs/payments/spec.md")
+            self.assertEqual(by_cat["missing_path"]["requirement"], "Payment Gateway")
+            self.assertEqual(by_cat["missing_path"]["target"], "scripts/payments/deleted.py")
+            self.assertEqual(by_cat["missing_path"]["line"], 9)
+
+            self.assertEqual(by_cat["missing_symbol"]["spec_file"], "docs/specs/payments/spec.md")
+            self.assertEqual(by_cat["missing_symbol"]["requirement"], "Payment Gateway")
+            self.assertIn("legacy_charge", by_cat["missing_symbol"]["target"])
+            self.assertEqual(by_cat["missing_symbol"]["line"], 10)
+
+            self.assertEqual(
+                by_cat["lingering_assumption_tag"]["spec_file"], "docs/specs/payments/spec.md"
+            )
+            self.assertEqual(by_cat["lingering_assumption_tag"]["requirement"], "Payment Gateway")
+            self.assertEqual(by_cat["lingering_assumption_tag"]["line"], 11)
+
+    def test_err_drift_01_path_confinement_and_io_errors(self) -> None:
+        """[ERR-DRIFT-01] Traversal, symlink escape, missing domain/dir, corrupt UTF-8, unreadable, and SyntaxError exit 1."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            ws = base / "ws"
+            ws.mkdir()
+            outside = base / "outside"
+            outside.mkdir()
+            outside_spec = outside / "spec.md"
+            outside_spec.write_text("# Spec: Outside\nDomain: outside\n", encoding="utf-8")
+
+            # (a) Path traversal
+            p_trav = self._run_cli(
+                ["spec", "drift", "../outside/spec.md", "--root", str(ws), "--json"]
+            )
+            self.assertEqual(p_trav.returncode, 1, p_trav.stdout + p_trav.stderr)
+            trav_json = json.loads(p_trav.stdout)
+            self.assertEqual(trav_json["status"], "ERROR")
+            self.assertEqual(trav_json["exit_code"], 1)
+            self.assertTrue(trav_json["errors"])
+
+            # (b) Symlink escape
+            (ws / "docs" / "specs" / "escape").mkdir(parents=True)
+            (ws / "docs" / "specs" / "escape" / "spec.md").symlink_to(outside_spec)
+            p_sym = self._run_cli(
+                ["spec", "drift", "docs/specs/escape/spec.md", "--root", str(ws), "--json"]
+            )
+            self.assertEqual(p_sym.returncode, 1, p_sym.stdout + p_sym.stderr)
+            self.assertEqual(json.loads(p_sym.stdout)["status"], "ERROR")
+
+            # (c) Nonexistent domain
+            p_ghost = self._run_cli(
+                ["spec", "drift", "ghost-domain", "--root", str(ws), "--json"]
+            )
+            self.assertEqual(p_ghost.returncode, 1, p_ghost.stdout + p_ghost.stderr)
+            self.assertEqual(json.loads(p_ghost.stdout)["status"], "ERROR")
+
+            # (d) --all when docs/specs/ is missing or empty
+            ws_empty = base / "ws_empty"
+            ws_empty.mkdir()
+            p_missing_dir = self._run_cli(
+                ["spec", "drift", "--all", "--root", str(ws_empty), "--json"]
+            )
+            self.assertEqual(p_missing_dir.returncode, 1, p_missing_dir.stdout + p_missing_dir.stderr)
+            self.assertEqual(json.loads(p_missing_dir.stdout)["status"], "ERROR")
+
+            (ws_empty / "docs" / "specs").mkdir(parents=True)
+            p_empty_dir = self._run_cli(
+                ["spec", "drift", "--all", "--root", str(ws_empty), "--json"]
+            )
+            self.assertEqual(p_empty_dir.returncode, 1, p_empty_dir.stdout + p_empty_dir.stderr)
+            self.assertEqual(json.loads(p_empty_dir.stdout)["status"], "ERROR")
+
+            # (e) Corrupt non-UTF-8 spec file
+            (ws / "docs" / "specs" / "corrupt").mkdir(parents=True)
+            (ws / "docs" / "specs" / "corrupt" / "spec.md").write_bytes(b"\xff\xfe\x00bad")
+            p_corrupt = self._run_cli(
+                ["spec", "drift", "corrupt", "--root", str(ws), "--json"]
+            )
+            self.assertEqual(p_corrupt.returncode, 1, p_corrupt.stdout + p_corrupt.stderr)
+            self.assertEqual(json.loads(p_corrupt.stdout)["status"], "ERROR")
+
+            # (f) Unreadable (chmod 000) spec file
+            if os.geteuid() != 0:
+                (ws / "docs" / "specs" / "locked").mkdir(parents=True)
+                locked_spec = ws / "docs" / "specs" / "locked" / "spec.md"
+                locked_spec.write_text("# Spec: Locked\nDomain: locked\n", encoding="utf-8")
+                locked_spec.chmod(0o000)
+                try:
+                    p_locked = self._run_cli(
+                        ["spec", "drift", "locked", "--root", str(ws), "--json"]
+                    )
+                    self.assertEqual(p_locked.returncode, 1, p_locked.stdout + p_locked.stderr)
+                    self.assertEqual(json.loads(p_locked.stdout)["status"], "ERROR")
+                finally:
+                    locked_spec.chmod(0o644)
+
+            # (g) Python seam SyntaxError
+            (ws / "scripts").mkdir(parents=True)
+            (ws / "scripts" / "broken.py").write_text("def oops(:\n    pass\n", encoding="utf-8")
+            (ws / "docs" / "specs" / "syntax").mkdir(parents=True)
+            (ws / "docs" / "specs" / "syntax" / "spec.md").write_text(
+                "# Spec: Broken Seam\nDomain: syntax\n\n## Requirements\n"
+                "### Requirement: Broken\n"
+                "Physical Testing Seam: `scripts/broken.py` (`oops`)\n",
+                encoding="utf-8",
+            )
+            p_syn = self._run_cli(["spec", "drift", "syntax", "--root", str(ws), "--json"])
+            self.assertEqual(p_syn.returncode, 1, p_syn.stdout + p_syn.stderr)
+            syn_json = json.loads(p_syn.stdout)
+            self.assertEqual(syn_json["status"], "ERROR")
+            self.assertEqual(syn_json["exit_code"], 1)
+            self.assertTrue(syn_json["errors"])
+
+    def test_err_drift_02_usage_and_invalid_cli_flags(self) -> None:
+        """[ERR-DRIFT-02] Missing target/--all, mutually exclusive args, invalid slug, and unknown flags exit 1."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            (ws / "docs" / "specs" / "billing").mkdir(parents=True)
+            (ws / "docs" / "specs" / "billing" / "spec.md").write_text(
+                "# Spec: Billing\nDomain: billing\n\n## Requirements\n"
+                "### Requirement: Ok\nClean.\n",
+                encoding="utf-8",
+            )
+
+            cases = [
+                ["spec", "drift", "--root", str(ws), "--json"],
+                ["spec", "drift", "billing", "--all", "--root", str(ws), "--json"],
+                ["spec", "drift", "Bad_Domain!", "--root", str(ws), "--json"],
+                ["spec", "drift", "billing", "--unknown-flag", "--root", str(ws), "--json"],
+            ]
+            for argv in cases:
+                with self.subTest(argv=argv):
+                    proc = self._run_cli(argv)
+                    self.assertEqual(
+                        proc.returncode,
+                        1,
+                        f"Expected exit 1 for {argv}, got {proc.returncode}\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}",
+                    )
+                    payload = json.loads(proc.stdout)
+                    self.assertEqual(payload["status"], "ERROR")
+                    self.assertEqual(payload["exit_code"], 1)
+                    self.assertTrue(payload["errors"])
+
+            # Non-JSON unknown flag must also exit 1 with diagnostic on stderr
+            proc_plain = self._run_cli(["spec", "drift", "--unknown-flag"])
+            self.assertEqual(proc_plain.returncode, 1)
+            self.assertTrue(proc_plain.stderr.strip())
+
+    def test_edge_drift_01_all_sorted_exemptions_and_scratch_paths(self) -> None:
+        """[EDGE-DRIFT-01] Multi-domain --all scans in sorted order and ignores code-span tags, fences, and .scratch/ paths."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            (ws / "scripts" / "core").mkdir(parents=True)
+            (ws / "scripts" / "core" / "service.py").write_text(
+                "class Engine:\n"
+                "    def run(self) -> None:\n        pass\n",
+                encoding="utf-8",
+            )
+            (ws / "docs" / "specs" / "beta").mkdir(parents=True)
+            (ws / "docs" / "specs" / "alpha").mkdir(parents=True)
+
+            (ws / "docs" / "specs" / "alpha" / "spec.md").write_text(
+                "# Spec: Alpha\nDomain: alpha\n\n"
+                "## Testing Seams\n"
+                "- `scripts/core/service.py` (`Engine`, `Engine.run`)\n"
+                "- `scripts/future/planned.py` (to be created in Ticket 02)\n\n"
+                "## Requirements\n"
+                "### Requirement: Exemption Rules\n"
+                "Prose documents `[⚠️ UNVERIFIED]` and `[⏳ ACK]` inside backticks.\n"
+                "Also references `.scratch/<slug>/spec.md`, `.worktrees/w1/a.py`, `.agents/rules/x.md`, "
+                "`docs/specs/<domain>/spec.md`, `ledger.py`, and https://example.com/a/b.py.\n"
+                "```markdown\n"
+                "[⚠️ UNVERIFIED] inside fence\n"
+                "missing/in/fence.py\n"
+                "```\n"
+                "<!-- [⏳ ACK] and missing/in/comment.py -->\n",
+                encoding="utf-8",
+            )
+            (ws / "docs" / "specs" / "beta" / "spec.md").write_text(
+                "# Spec: Beta\nDomain: beta\n\n## Requirements\n"
+                "### Requirement: Anchor Seam\n"
+                "Uses `scripts/core/service.py#Engine.run`.\n",
+                encoding="utf-8",
+            )
+
+            proc = self._run_cli(["spec", "drift", "--all", "--root", str(ws), "--json"])
+            self.assertEqual(proc.returncode, 0, f"STDOUT: {proc.stdout}\nSTDERR: {proc.stderr}")
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["status"], "CLEAN")
+            self.assertEqual(payload["exit_code"], 0)
+            self.assertEqual(payload["drift_count"], 0)
+            self.assertEqual(
+                payload["checked_specs"],
+                ["docs/specs/alpha/spec.md", "docs/specs/beta/spec.md"],
+            )
+            self.assertEqual(payload["findings"], [])
+            self.assertEqual(payload["errors"], [])
+
+    def test_drift_ts_js_exports_mask_helper_and_parse_args(self) -> None:
+        """Verifies TS/JS export symbol checking, _mask_markdown_exemptions line preservation, and --drift normalization."""
+        ns = parse_spec_cli_args(["--drift", "billing", "--json"])
+        self.assertEqual(ns.command, "drift")
+        self.assertEqual(ns.target, "billing")
+        self.assertTrue(ns.json)
+
+        sample_md = (
+            "line1 `[⚠️ UNVERIFIED]`\n"
+            "line2 `` `[⏳ ACK]` ``\n"
+            "```\n"
+            "line4 [⚠️ UNVERIFIED]\n"
+            "```\n"
+            "<!--\n"
+            "line7 [⏳ ACK]\n"
+            "-->\n"
+            "line9 [⚠️ UNVERIFIED]\n"
+        )
+        masked = _mask_markdown_exemptions(sample_md)
+        self.assertEqual(masked.count("\n"), sample_md.count("\n"))
+        masked_lines = masked.splitlines()
+        self.assertNotIn("UNVERIFIED", masked_lines[0])
+        self.assertNotIn("ACK", masked_lines[1])
+        self.assertNotIn("UNVERIFIED", masked_lines[3])
+        self.assertNotIn("ACK", masked_lines[6])
+        self.assertIn("[⚠️ UNVERIFIED]", masked_lines[8])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            (ws / "src" / "web").mkdir(parents=True)
+            (ws / "src" / "web" / "api.ts").write_text(
+                "export async function fetchQuote(): Promise<void> {}\n"
+                "export interface Quote { id: string; }\n"
+                "const helper = () => 1;\n"
+                "export { helper as formatQuote };\n",
+                encoding="utf-8",
+            )
+            (ws / "docs" / "specs" / "web").mkdir(parents=True)
+            (ws / "docs" / "specs" / "web" / "spec.md").write_text(
+                "# Spec: Web\nDomain: web\n\n## Requirements\n"
+                "### Requirement: Web API\n"
+                "Physical Testing Seam: `src/web/api.ts` (`fetchQuote`, `Quote`, `formatQuote`, `missingExport`)\n",
+                encoding="utf-8",
+            )
+            rep = SpecDriftChecker().check_target("web", workspace_root=ws)
+            self.assertEqual(rep["status"], "DRIFT_DETECTED")
+            self.assertEqual(rep["exit_code"], 2)
+            self.assertEqual(rep["drift_count"], 1)
+            self.assertEqual(rep["findings"][0]["category"], "missing_symbol")
+            self.assertIn("missingExport", rep["findings"][0]["target"])
+
+    def test_drift_adversarial_edge_vectors(self) -> None:
+        """Adversarial regression vectors: stray ticks, bold seam headers, AnnAssign __all__, sentence paths, tilde fences, mixed --all errors, Windows/NUL targets."""
+        # 1. Stray unclosed backtick must not mask subsequent paragraphs' assumption tags; nested tilde fences must hold until matching length.
+        stray_md = (
+            "### Requirement: First\n"
+            "Use ` as delimiter.\n\n"
+            "### Requirement: Second\n"
+            "Assume X [⚠️ UNVERIFIED] and `ok`.\n"
+            "~~~~markdown\n"
+            "~~~\n"
+            "[⏳ ACK] inside 4-tilde fence\n"
+            "~~~~\n"
+        )
+        masked = _mask_markdown_exemptions(stray_md)
+        self.assertEqual(masked.count("\n"), stray_md.count("\n"))
+        self.assertIn("[⚠️ UNVERIFIED]", masked)
+        self.assertNotIn("[⏳ ACK]", masked)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            checker = SpecDriftChecker()
+
+            # 2. Windows drive prefix & NUL byte confinement rejection
+            for bad_target in ("C:\\outside\\spec.md", "C:billing", "bad\x00domain"):
+                bad_rep = checker.check_target(bad_target, workspace_root=ws)
+                self.assertEqual(bad_rep["status"], "ERROR")
+                self.assertEqual(bad_rep["exit_code"], 1)
+
+            # 3. Bold multi-word seam header outside requirements, sentence-ending missing path, AsyncFunctionDef + AnnAssign __all__
+            (ws / "scripts" / "async_mod").mkdir(parents=True)
+            (ws / "scripts" / "async_mod" / "worker.py").write_text(
+                "__all__: list[str] = ['ExportedViaAnnAll']\n"
+                "async def run_job() -> None:\n    pass\n",
+                encoding="utf-8",
+            )
+            (ws / "docs" / "specs" / "alpha").mkdir(parents=True)
+            (ws / "docs" / "specs" / "alpha" / "spec.md").write_text(
+                "# Spec: Alpha\nDomain: alpha\n\n"
+                "**Physical Testing Seam:** `scripts/async_mod/worker.py` (`run_job`, `ExportedViaAnnAll`, `missing_async`)\n\n"
+                "## Requirements\n"
+                "### Requirement: Sentence Path\n"
+                "Consult scripts/async_mod/gone.py. Also scripts/async_mod/worker.py.bak should not trigger.\n",
+                encoding="utf-8",
+            )
+            alpha_rep = checker.check_target("alpha", workspace_root=ws)
+            self.assertEqual(alpha_rep["status"], "DRIFT_DETECTED")
+            self.assertEqual(alpha_rep["exit_code"], 2)
+            targets = {(f["category"], f["target"]) for f in alpha_rep["findings"]}
+            self.assertEqual(
+                targets,
+                {
+                    ("missing_symbol", "scripts/async_mod/worker.py#missing_async"),
+                    ("missing_path", "scripts/async_mod/gone.py"),
+                },
+            )
+
+            # 4. Multi-domain --all with one drift spec + one corrupt UTF-8 spec must exit 1 (ERROR)
+            (ws / "docs" / "specs" / "zeta").mkdir(parents=True)
+            (ws / "docs" / "specs" / "zeta" / "spec.md").write_bytes(b"\xff\xfe\x00bad")
+            all_rep = checker.check_all(workspace_root=ws)
+            self.assertEqual(all_rep["status"], "ERROR")
+            self.assertEqual(all_rep["exit_code"], 1)
+            self.assertTrue(all_rep["errors"])
+            self.assertTrue(all_rep["findings"])
 
 
 if __name__ == "__main__":

@@ -11,26 +11,34 @@ and `spec --preflight <slug>` using Python 3 standard library only.
 from __future__ import annotations
 
 import argparse
+import ast
 from collections.abc import Sequence
+from contextlib import redirect_stderr
 from dataclasses import dataclass, field
+import io
 import json
 from pathlib import Path
 import re
 import subprocess
 import sys
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 __all__ = [
+    "DriftFinding",
     "Requirement",
     "Scenario",
     "SpecAST",
     "SpecASTParser",
     "SpecBaselineDiffChecker",
     "SpecCoverageChecker",
+    "SpecDriftChecker",
+    "SpecDriftReport",
     "SpecPreflightError",
     "SpecPreflightResult",
     "SpecReconciler",
     "SpecSeamVerifier",
+    "SpecValidationReport",
+    "SpecValidationStats",
     "SpecValidator",
     "auto_discover_spec_and_issues",
     "build_spec_parser",
@@ -44,6 +52,115 @@ _CUSTOM_DOMAIN_TOKEN_SPLIT_RE = re.compile(r"""[\s`"'\(\)\[\]]+""")
 _CUSTOM_DOMAIN_PATH_RE = re.compile(
     r"^(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.md/?\Z|^docs/(?:[A-Za-z0-9_.-]+/)+\Z"
 )
+_GREENFIELD_CONTRACT_RE = re.compile(
+    r"(?i)\b(?:greenfield|new\s+(?:public\s+)?interface\s+contract|vertical\s+slice\s+scaffolding|to\s+be\s+created|scaffold(?:ed)?\s+in\s+ticket)\b"
+)
+_FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
+_BLANK_LINE_RE = re.compile(r"\r?\n[ \t]*\r?\n")
+_UNVERIFIED_TAG_RE = re.compile(r"\[\s*\u26a0\ufe0f?\s*UNVERIFIED\s*\]")
+_ACK_TAG_RE = re.compile(r"\[\s*\u23f3\s*ACK\s*\]")
+_ASSUMPTION_TAG_RE = re.compile(r"\[\s*(?:\u26a0\ufe0f?\s*UNVERIFIED|\u23f3\s*ACK)\s*\]")
+_SCHEDULED_TEST_COMMITMENT_RE = re.compile(
+    r"(?i)(?:\btest\s*:|\bverify\s*:|\bscheduled\s+test\b|\bempirical\s+test\b"
+    r"|\bpytest\b|\bunittest\b|\bvitest\b|\bjest\b|\bgo\s+test\b|\bcargo\s+test\b"
+    r"|(?<![A-Za-z0-9_])tests/)"
+)
+
+
+def _mask_preserving_newlines(segment: str) -> str:
+    return "".join(ch if ch in ("\n", "\r") else " " for ch in segment)
+
+
+def _mask_fenced_blocks(content: str) -> str:
+    """Replace fenced code block lines with spaces while preserving line endings."""
+    out: list[str] = []
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+
+    for line in content.splitlines(keepends=True):
+        eol = ""
+        body = line
+        if line.endswith("\r\n"):
+            body, eol = line[:-2], "\r\n"
+        elif line.endswith("\n"):
+            body, eol = line[:-1], "\n"
+        elif line.endswith("\r"):
+            body, eol = line[:-1], "\r"
+
+        if not in_fence:
+            m_open = _FENCE_OPEN_RE.match(body)
+            if m_open:
+                marker = m_open.group(1)
+                info = m_open.group(2)
+                if marker[0] == "~" or "`" not in info:
+                    in_fence = True
+                    fence_char = marker[0]
+                    fence_len = len(marker)
+                    out.append((" " * len(body)) + eol)
+                    continue
+            out.append(line)
+        else:
+            out.append((" " * len(body)) + eol)
+            close_re = re.compile(rf"^[ \t]*{re.escape(fence_char)}{{{fence_len},}}[ \t]*$")
+            if close_re.match(body):
+                in_fence = False
+
+    return "".join(out)
+
+
+def _mask_markdown_exemptions(content: str, *, mask_inline_code: bool = True) -> str:
+    """Mask fenced code blocks, HTML comments, and optionally inline code spans while preserving newlines."""
+    text = _mask_fenced_blocks(content)
+    out: list[str] = []
+    n = len(text)
+    i = 0
+
+    while i < n:
+        if text[i] == "`":
+            run_end = i
+            while run_end < n and text[run_end] == "`":
+                run_end += 1
+            tick_len = run_end - i
+
+            # Find matching closing run of exact tick_len within the same paragraph (cannot cross blank lines).
+            search_pos = run_end
+            close_start = -1
+            while search_pos < n:
+                idx = text.find("`", search_pos)
+                if idx == -1 or _BLANK_LINE_RE.search(text, run_end, idx):
+                    break
+                c_end = idx
+                while c_end < n and text[c_end] == "`":
+                    c_end += 1
+                if c_end - idx == tick_len:
+                    close_start = idx
+                    close_end = c_end
+                    break
+                search_pos = c_end
+
+            if close_start != -1:
+                span = text[i:close_end]
+                out.append(_mask_preserving_newlines(span) if mask_inline_code else span)
+                i = close_end
+                continue
+
+            out.append(text[i:run_end])
+            i = run_end
+            continue
+
+        if text.startswith("<!--", i):
+            end_comment = text.find("-->", i + 4)
+            if end_comment != -1:
+                end_pos = end_comment + 3
+                out.append(_mask_preserving_newlines(text[i:end_pos]))
+                i = end_pos
+                continue
+
+        out.append(text[i])
+        i += 1
+
+    return "".join(out)
 
 
 def _confine_workspace_target(raw_target: str, workspace_root: Path | str | None) -> Path:
@@ -94,6 +211,8 @@ class SpecValidationStats(TypedDict, total=False):
     modified_requirements: int
     removed_requirements: int
     requirements: int
+    unverified_assumptions: int
+    acked_assumptions: int
 
 
 class SpecValidationReport(TypedDict):
@@ -149,6 +268,24 @@ class SeamVerificationReport(TypedDict):
     spec_file: str
     verified_seams: list[str]
     greenfield_contracts: list[str]
+    errors: list[str]
+
+
+class DriftFinding(TypedDict):
+    spec_file: str
+    category: Literal["missing_path", "missing_symbol", "lingering_assumption_tag"]
+    requirement: str
+    target: str
+    line: int
+    message: str
+
+
+class SpecDriftReport(TypedDict):
+    status: Literal["CLEAN", "DRIFT_DETECTED", "ERROR"]
+    exit_code: int
+    checked_specs: list[str]
+    drift_count: int
+    findings: list[DriftFinding]
     errors: list[str]
 
 
@@ -551,9 +688,18 @@ class SpecValidator:
                                     f"[{group_name}] Scenario '{sc.raw_title}' step ordering violation: WHEN must precede THEN"
                                 )
 
+        unverified_assumptions, acked_assumptions = self._validate_assumption_lifecycle(
+            content,
+            strict=strict,
+            errors=errors,
+            warnings=warnings,
+        )
+
         stats: SpecValidationStats = {
             "domain": domain or "",
             "total_scenarios": total_scenarios,
+            "unverified_assumptions": unverified_assumptions,
+            "acked_assumptions": acked_assumptions,
         }
         if ast_obj.spec_type == "delta":
             stats["added_requirements"] = len(ast_obj.added_requirements)
@@ -568,6 +714,51 @@ class SpecValidator:
             "warnings": warnings,
             "stats": stats,
         }
+
+    def _validate_assumption_lifecycle(
+        self,
+        content: str,
+        *,
+        strict: bool,
+        errors: list[str],
+        warnings: list[str],
+    ) -> tuple[int, int]:
+        """Scan non-exempt lines for bare [⚠️ UNVERIFIED] and [⏳ ACK] assumption tags."""
+        tag_lines = _mask_markdown_exemptions(content, mask_inline_code=True).splitlines()
+        prose_lines = _mask_markdown_exemptions(content, mask_inline_code=False).splitlines()
+        unverified_count = 0
+        acked_count = 0
+        target_bucket = errors if strict else warnings
+
+        for idx, tag_line in enumerate(tag_lines):
+            line_no = idx + 1
+            for match in _UNVERIFIED_TAG_RE.finditer(tag_line):
+                unverified_count += 1
+                target_bucket.append(
+                    f"Line {line_no}: Bare active assumption tag '{match.group(0)}' requires empirical "
+                    f"verification (remove tag after verifying) or explicit downgrade to '[⏳ ACK]' "
+                    f"with a scheduled empirical test plan."
+                )
+
+            for match in _ACK_TAG_RE.finditer(tag_line):
+                acked_count += 1
+                window_lines = [prose_lines[idx]] if idx < len(prose_lines) else []
+                non_empty_seen = 0
+                for next_idx in range(idx + 1, len(prose_lines)):
+                    candidate = prose_lines[next_idx]
+                    if candidate.strip():
+                        window_lines.append(candidate)
+                        non_empty_seen += 1
+                        if non_empty_seen >= 2:
+                            break
+                if not any(_SCHEDULED_TEST_COMMITMENT_RE.search(line) for line in window_lines):
+                    target_bucket.append(
+                        f"Line {line_no}: Bare acknowledged assumption tag '{match.group(0)}' is missing "
+                        f"a scheduled empirical test plan on the same line or within the next 2 non-empty "
+                        f"lines (e.g., 'Scheduled empirical test: tests/...')."
+                    )
+
+        return unverified_count, acked_count
 
 
 class SpecReconciler:
@@ -1337,10 +1528,7 @@ class SpecSeamVerifier:
             for idx, line in enumerate(lines):
                 if path_str in line:
                     ctx_win = "\n".join(lines[max(0, idx - 2) : min(len(lines), idx + 3)])
-                    if re.search(
-                        r"(?i)\b(?:greenfield|new\s+(?:public\s+)?interface\s+contract|vertical\s+slice\s+scaffolding|to\s+be\s+created|scaffold(?:ed)?\s+in\s+ticket)\b",
-                        ctx_win,
-                    ):
+                    if _GREENFIELD_CONTRACT_RE.search(ctx_win):
                         is_greenfield = True
                         break
 
@@ -1356,6 +1544,510 @@ class SpecSeamVerifier:
             "greenfield_contracts": greenfield_contracts,
             "errors": errors,
         }
+
+
+class SpecDriftChecker:
+    """Deterministic mechanical drift checker for Tier 3 Living Specifications."""
+
+    _CODE_SEAM_EXTS = (".py", ".ts", ".tsx", ".js", ".jsx")
+    _EPHEMERAL_PREFIXES = (".scratch/", ".worktrees/", ".agents/")
+    _DECLARED_SEAM_LINE_RE = re.compile(
+        r"^\s*(?:[-*]\s*)?(?:\*\*)?(?:(?:Physical|Primary|Target|Testing)\s+)*Seam(?:s)?(?:\*\*)?\s*:(?:\*\*)?",
+        re.IGNORECASE,
+    )
+    _URL_RE = re.compile(r"(?:https?|file)://[^\s`'\"<>)\]]+", re.IGNORECASE)
+    _PATH_CANDIDATE_RE = re.compile(
+        r"(?<![A-Za-z0-9_.:/@-])([A-Za-z0-9_.*<>{}-]+(?:/[A-Za-z0-9_.*<>{}-]+)+\."
+        r"(?:py|ts|tsx|js|jsx|sh|md|json|yml|yaml|go|rs|html|css)"
+        r"(?:[#][A-Za-z0-9_.$()-]*|[:][0-9A-Za-z_-]*)?)(?=$|[\s`'\",;\)\]>?!]|\.(?=\s|$))"
+    )
+    _SEAM_PARENS_RE = re.compile(
+        r"[`'\"]?([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+\.(?:py|ts|tsx|js|jsx))[`'\"]?\s*"
+        r"\(([^()]*(?:\([^()]*\)[^()]*)*)\)"
+    )
+    _SEAM_GROUP_EXPOSING_RE = re.compile(
+        r"\(\s*[`'\"]?([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+\.(?:py|ts|tsx|js|jsx))[`'\"]?"
+        r"\s*,\s*(?:exposing|exporting|defining|including)\b([^()]*(?:\([^()]*\)[^()]*)*)\)"
+    )
+    _SEAM_ANCHOR_RE = re.compile(
+        r"(?<![A-Za-z0-9_.:/@-])([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+\.(?:py|ts|tsx|js|jsx))"
+        r"#([A-Za-z_$][A-Za-z0-9_.$]*(?:\(\))?)"
+    )
+    _LINE_ANCHOR_RE = re.compile(r"^L\d+(?:-L\d+)?$")
+    _SYMBOL_TOKEN_RE = re.compile(
+        r"^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)?$"
+    )
+    _CONNECTOR_WORDS = frozenset(
+        {
+            "exposing",
+            "exporting",
+            "defining",
+            "including",
+            "via",
+            "with",
+            "and",
+            "or",
+            "etc",
+            "typed",
+            "public",
+            "seams",
+            "seam",
+            "symbols",
+            "symbol",
+            "functions",
+            "classes",
+            "methods",
+        }
+    )
+    _ASSUMPTION_TAG_RE = _ASSUMPTION_TAG_RE
+    _TS_EXPORT_DECL_RE = re.compile(
+        r"\bexport\s+(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?"
+        r"(?:function\*?|class|const|let|var|type|interface|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)"
+    )
+    _TS_EXPORT_BRACE_RE = re.compile(r"\bexport\s+(?:type\s+)?\{([^}]+)\}")
+    _TS_EXPORT_ALIAS_RE = re.compile(
+        r"^([A-Za-z_$][A-Za-z0-9_$]*)\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)$"
+    )
+    _TS_IDENT_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*$")
+    _WHITESPACE_RE = re.compile(r"\s+")
+    _TARGET_PATH_TRIGGER_CHARS = ("/", "\\", ":", "\x00", "..")
+
+    @staticmethod
+    def _build_report(
+        checked_specs: list[str],
+        findings: list[DriftFinding],
+        errors: list[str],
+    ) -> SpecDriftReport:
+        if errors:
+            status: Literal["CLEAN", "DRIFT_DETECTED", "ERROR"] = "ERROR"
+            exit_code = 1
+        elif findings:
+            status = "DRIFT_DETECTED"
+            exit_code = 2
+        else:
+            status = "CLEAN"
+            exit_code = 0
+        return {
+            "status": status,
+            "exit_code": exit_code,
+            "checked_specs": sorted(checked_specs),
+            "drift_count": len(findings),
+            "findings": findings,
+            "errors": errors,
+        }
+
+    @classmethod
+    def _resolve_root(cls, workspace_root: Path | str | None) -> Path:
+        return (Path(workspace_root) if workspace_root is not None else Path.cwd()).resolve()
+
+    @classmethod
+    def _normalize_candidate_path(cls, raw_candidate: str) -> str:
+        cleaned = SpecSeamVerifier._clean_seam_path(raw_candidate)
+        if cleaned.startswith("./"):
+            cleaned = cleaned[2:]
+        if not cleaned or "/" not in cleaned or cleaned.startswith("/"):
+            return ""
+        if ".." in Path(cleaned).parts:
+            return ""
+        if any(ch in cleaned for ch in ("<", ">", "*", "{", "}")):
+            return ""
+        if cleaned.startswith(cls._EPHEMERAL_PREFIXES):
+            return ""
+        return cleaned
+
+    @classmethod
+    def _extract_path_candidates(cls, line: str) -> list[str]:
+        scrubbed = cls._URL_RE.sub(" ", line)
+        seen: set[str] = set()
+        results: list[str] = []
+        for match in cls._PATH_CANDIDATE_RE.finditer(scrubbed):
+            normalized = cls._normalize_candidate_path(match.group(1))
+            if normalized and normalized not in seen:
+                seen.add(normalized)
+                results.append(normalized)
+        return results
+
+    @classmethod
+    def _clean_symbol_token(cls, raw_token: str) -> str:
+        token = raw_token.strip().strip("`'\"")
+        if token.endswith("()"):
+            token = token[:-2].strip()
+        if cls._SYMBOL_TOKEN_RE.match(token):
+            return token
+        return ""
+
+    @classmethod
+    def _extract_symbols_from_group(cls, group_text: str) -> list[str]:
+        backtick_tokens = re.findall(r"`([^`]+)`", group_text)
+        symbols: list[str] = []
+        if backtick_tokens:
+            outside_backticks = re.sub(r"`[^`]+`", " ", group_text)
+            prose_words = [
+                w
+                for w in re.split(r"[\s,;]+", outside_backticks.strip())
+                if w and w.lower() not in cls._CONNECTOR_WORDS
+            ]
+            if prose_words:
+                return []
+            for item in backtick_tokens:
+                sym = cls._clean_symbol_token(item)
+                if sym:
+                    symbols.append(sym)
+            return symbols
+
+        for chunk in group_text.split(","):
+            words = [w for w in chunk.strip().split() if w.lower() not in cls._CONNECTOR_WORDS]
+            if len(words) != 1:
+                continue
+            sym = cls._clean_symbol_token(words[0])
+            if sym:
+                symbols.append(sym)
+        return symbols
+
+    @classmethod
+    def _extract_symbol_refs(cls, line: str) -> list[tuple[str, str]]:
+        scrubbed = cls._URL_RE.sub(" ", line)
+        refs: list[tuple[str, str]] = []
+        seen: set[tuple[str, str]] = set()
+
+        for match in cls._SEAM_ANCHOR_RE.finditer(scrubbed):
+            path_norm = cls._normalize_candidate_path(match.group(1))
+            raw_anchor = match.group(2)
+            if not path_norm or cls._LINE_ANCHOR_RE.match(raw_anchor):
+                continue
+            sym = cls._clean_symbol_token(raw_anchor)
+            if sym and (path_norm, sym) not in seen:
+                seen.add((path_norm, sym))
+                refs.append((path_norm, sym))
+
+        for pattern in (cls._SEAM_PARENS_RE, cls._SEAM_GROUP_EXPOSING_RE):
+            for match in pattern.finditer(scrubbed):
+                path_norm = cls._normalize_candidate_path(match.group(1))
+                if not path_norm:
+                    continue
+                for sym in cls._extract_symbols_from_group(match.group(2)):
+                    if (path_norm, sym) not in seen:
+                        seen.add((path_norm, sym))
+                        refs.append((path_norm, sym))
+
+        return refs
+
+    @staticmethod
+    def _collect_assign_targets(target: ast.expr, symbols: set[str]) -> None:
+        if isinstance(target, ast.Name):
+            symbols.add(target.id)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for elt in target.elts:
+                SpecDriftChecker._collect_assign_targets(elt, symbols)
+
+    @staticmethod
+    def _collect_all_literals(value: ast.expr | None, symbols: set[str]) -> None:
+        if isinstance(value, (ast.List, ast.Tuple)):
+            for elt in value.elts:
+                if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                    symbols.add(elt.value)
+
+    @classmethod
+    def _extract_python_symbols(cls, seam_path: Path, seam_rel: str) -> set[str]:
+        source = seam_path.read_bytes().decode("utf-8")
+        tree = ast.parse(source, filename=seam_rel)
+        symbols: set[str] = set()
+
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                symbols.add(node.name)
+            elif isinstance(node, ast.ClassDef):
+                symbols.add(node.name)
+                for child in node.body:
+                    if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        symbols.add(f"{node.name}.{child.name}")
+                    elif isinstance(child, ast.Assign):
+                        for t in child.targets:
+                            if isinstance(t, ast.Name):
+                                symbols.add(f"{node.name}.{t.id}")
+                    elif isinstance(child, ast.AnnAssign) and isinstance(child.target, ast.Name):
+                        symbols.add(f"{node.name}.{child.target.id}")
+            elif isinstance(node, ast.Assign):
+                for t in node.targets:
+                    cls._collect_assign_targets(t, symbols)
+                    if isinstance(t, ast.Name) and t.id == "__all__":
+                        cls._collect_all_literals(node.value, symbols)
+            elif isinstance(node, ast.AugAssign):
+                if isinstance(node.target, ast.Name) and node.target.id == "__all__":
+                    cls._collect_all_literals(node.value, symbols)
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                symbols.add(node.target.id)
+                if node.target.id == "__all__":
+                    cls._collect_all_literals(node.value, symbols)
+
+        return symbols
+
+    @classmethod
+    def _extract_ts_js_exported_symbols(cls, seam_path: Path) -> set[str]:
+        source = seam_path.read_bytes().decode("utf-8")
+        symbols: set[str] = set()
+
+        for match in cls._TS_EXPORT_DECL_RE.finditer(source):
+            symbols.add(match.group(1))
+
+        for match in cls._TS_EXPORT_BRACE_RE.finditer(source):
+            for part in match.group(1).split(","):
+                cleaned = cls._WHITESPACE_RE.sub(" ", part).strip()
+                if not cleaned:
+                    continue
+                if cleaned.startswith("type "):
+                    cleaned = cleaned[5:].strip()
+                as_match = cls._TS_EXPORT_ALIAS_RE.match(cleaned)
+                if as_match:
+                    symbols.add(as_match.group(2))
+                elif cls._TS_IDENT_RE.match(cleaned):
+                    symbols.add(cleaned)
+
+        return symbols
+
+    def _load_seam_symbols(
+        self,
+        seam_rel: str,
+        root: Path,
+        cache: dict[str, set[str]],
+        errors: list[str],
+    ) -> set[str] | None:
+        if seam_rel in cache:
+            return cache[seam_rel]
+
+        try:
+            seam_abs = _confine_workspace_target(seam_rel, root)
+        except ValueError:
+            return None
+
+        if not seam_abs.is_file():
+            return None
+
+        try:
+            if seam_rel.endswith(".py"):
+                symbols = self._extract_python_symbols(seam_abs, seam_rel)
+            else:
+                symbols = self._extract_ts_js_exported_symbols(seam_abs)
+        except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+            errors.append(f"Failed to inspect seam '{seam_rel}': {exc}")
+            return None
+
+        cache[seam_rel] = symbols
+        return symbols
+
+    def _scan_spec_content(
+        self,
+        spec_rel: str,
+        content: str,
+        root: Path,
+        symbol_cache: dict[str, set[str]],
+        findings: list[DriftFinding],
+        errors: list[str],
+    ) -> None:
+        fences_masked = _mask_markdown_exemptions(content, mask_inline_code=False)
+        fully_masked = _mask_markdown_exemptions(content, mask_inline_code=True)
+        fence_lines = fences_masked.splitlines()
+        tag_lines = fully_masked.splitlines()
+
+        in_testing_seams = False
+        current_req = ""
+        in_scenario = False
+
+        for line_no, line in enumerate(fence_lines, start=1):
+            stripped = line.strip()
+
+            m_sec = SpecASTParser.SECTION_HEADING_RE.match(stripped)
+            if m_sec:
+                sec_upper = m_sec.group(1).strip().upper()
+                in_testing_seams = "TESTING SEAM" in sec_upper
+                current_req = ""
+                in_scenario = False
+            else:
+                m_req = SpecASTParser.REQUIREMENT_HEADING_RE.match(stripped)
+                if m_req:
+                    current_req = m_req.group(1).strip()
+                    in_scenario = False
+                elif SpecASTParser.SCENARIO_HEADING_RE.match(stripped):
+                    in_scenario = True
+                elif (
+                    (in_testing_seams or (bool(current_req) and not in_scenario) or bool(self._DECLARED_SEAM_LINE_RE.match(line)))
+                    and not _GREENFIELD_CONTRACT_RE.search(line)
+                ):
+                    for candidate in self._extract_path_candidates(line):
+                        try:
+                            resolved_candidate = _confine_workspace_target(candidate, root)
+                            exists = resolved_candidate.exists()
+                        except ValueError:
+                            exists = False
+                        if not exists:
+                            findings.append(
+                                {
+                                    "spec_file": spec_rel,
+                                    "category": "missing_path",
+                                    "requirement": current_req,
+                                    "target": candidate,
+                                    "line": line_no,
+                                    "message": f"Referenced path '{candidate}' does not exist in workspace.",
+                                }
+                            )
+
+                    for seam_rel, symbol in self._extract_symbol_refs(line):
+                        symbols = self._load_seam_symbols(seam_rel, root, symbol_cache, errors)
+                        if symbols is None:
+                            continue
+                        if symbol not in symbols:
+                            findings.append(
+                                {
+                                    "spec_file": spec_rel,
+                                    "category": "missing_symbol",
+                                    "requirement": current_req,
+                                    "target": f"{seam_rel}#{symbol}",
+                                    "line": line_no,
+                                    "message": f"Symbol '{symbol}' not found in '{seam_rel}'.",
+                                }
+                            )
+
+            tag_line = tag_lines[line_no - 1] if line_no - 1 < len(tag_lines) else ""
+            for tag_match in self._ASSUMPTION_TAG_RE.finditer(tag_line):
+                tag_text = tag_match.group(0)
+                findings.append(
+                    {
+                        "spec_file": spec_rel,
+                        "category": "lingering_assumption_tag",
+                        "requirement": current_req,
+                        "target": tag_text,
+                        "line": line_no,
+                        "message": f"Bare active assumption tag '{tag_text}' remains in Living Spec.",
+                    }
+                )
+
+    def _resolve_single_spec(
+        self, spec_path: Path | str, root: Path
+    ) -> tuple[str, Path]:
+        if isinstance(spec_path, Path) and spec_path.is_absolute():
+            resolved = spec_path.resolve()
+            if resolved == root or not resolved.is_relative_to(root):
+                raise ValueError(
+                    f"Target specification path escapes workspace root '{root}': {str(spec_path)!r}"
+                )
+            rel_posix = resolved.relative_to(root).as_posix()
+            confined = _confine_workspace_target(rel_posix, root)
+        else:
+            raw = str(spec_path)
+            confined = _confine_workspace_target(raw, root)
+            rel_posix = confined.relative_to(root).as_posix()
+
+        if confined.is_dir():
+            candidate = confined / "spec.md"
+            confined = _confine_workspace_target(candidate.relative_to(root).as_posix(), root)
+            rel_posix = confined.relative_to(root).as_posix()
+
+        if not confined.is_file():
+            raise FileNotFoundError(f"Specification file not found: {rel_posix}")
+        return rel_posix, confined
+
+    def check_spec_file(
+        self, spec_path: Path | str, workspace_root: Path | str | None = None
+    ) -> SpecDriftReport:
+        root = self._resolve_root(workspace_root)
+        checked_specs: list[str] = []
+        findings: list[DriftFinding] = []
+        errors: list[str] = []
+
+        try:
+            rel_posix, confined = self._resolve_single_spec(spec_path, root)
+        except (OSError, ValueError) as exc:
+            errors.append(str(exc))
+            return self._build_report(checked_specs, findings, errors)
+
+        checked_specs.append(rel_posix)
+        try:
+            content = confined.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            errors.append(f"Unable to read specification '{rel_posix}': {exc}")
+            return self._build_report(checked_specs, findings, errors)
+
+        symbol_cache: dict[str, set[str]] = {}
+        self._scan_spec_content(rel_posix, content, root, symbol_cache, findings, errors)
+        return self._build_report(checked_specs, findings, errors)
+
+    def check_all(self, workspace_root: Path | str | None = None) -> SpecDriftReport:
+        root = self._resolve_root(workspace_root)
+        specs_dir = root / "docs" / "specs"
+        if not specs_dir.exists():
+            return self._build_report(
+                [], [], ["No living specifications found: 'docs/specs' directory does not exist."]
+            )
+        resolved_specs_dir = specs_dir.resolve()
+        if resolved_specs_dir == root or not resolved_specs_dir.is_relative_to(root):
+            return self._build_report(
+                [], [], [f"Directory 'docs/specs' escapes workspace root '{root}'."]
+            )
+
+        candidates = sorted(specs_dir.glob("*/spec.md"), key=lambda p: p.as_posix())
+        if not candidates:
+            return self._build_report(
+                [], [], ["No living specifications found under 'docs/specs/*/spec.md'."]
+            )
+
+        checked_specs: list[str] = []
+        findings: list[DriftFinding] = []
+        errors: list[str] = []
+        symbol_cache: dict[str, set[str]] = {}
+
+        for candidate in candidates:
+            rel_raw = candidate.relative_to(root).as_posix()
+            try:
+                confined = _confine_workspace_target(rel_raw, root)
+                rel_posix = confined.relative_to(root).as_posix()
+                checked_specs.append(rel_posix)
+                content = confined.read_bytes().decode("utf-8")
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                errors.append(f"Unable to read specification '{rel_raw}': {exc}")
+                continue
+            self._scan_spec_content(rel_posix, content, root, symbol_cache, findings, errors)
+
+        return self._build_report(checked_specs, findings, errors)
+
+    def check_target(
+        self,
+        target: str | None = None,
+        *,
+        check_all: bool = False,
+        workspace_root: Path | str | None = None,
+    ) -> SpecDriftReport:
+        if check_all and target is not None:
+            return self._build_report(
+                [], [], ["Usage error: specify either a target or --all, not both."]
+            )
+        if not check_all and target is None:
+            return self._build_report(
+                [], [], ["Usage error: provide a domain/path target or --all."]
+            )
+        if check_all:
+            return self.check_all(workspace_root=workspace_root)
+
+        assert target is not None
+        root = self._resolve_root(workspace_root)
+        cleaned = target.strip()
+        if any(tok in target for tok in self._TARGET_PATH_TRIGGER_CHARS) or cleaned.endswith(".md"):
+            return self.check_spec_file(target, workspace_root=root)
+
+        if not _SLUG_RE.match(cleaned):
+            return self._build_report(
+                [],
+                [],
+                [
+                    f"Invalid domain slug {target!r}: expected lowercase kebab-case matching '^[a-z0-9]+(-[a-z0-9]+)*$'."
+                ],
+            )
+
+        try:
+            resolved_domain_spec = _resolve_workspace_domain_target(cleaned, root)
+        except ValueError as exc:
+            return self._build_report([], [], [str(exc)])
+
+        return self.check_spec_file(resolved_domain_spec, workspace_root=root)
 
 
 def auto_discover_spec_and_issues(
@@ -1722,6 +2414,12 @@ def build_spec_parser() -> argparse.ArgumentParser:
     p_seam.add_argument("--strict", action="store_true", help="Fail if zero testing seams verified")
     p_seam.add_argument("--json", action="store_true", help="Output structured JSON report")
 
+    p_drift = subparsers.add_parser("drift", help="Check Tier 3 Living Specifications for mechanical drift")
+    p_drift.add_argument("target", nargs="?", default=None, help="Domain slug or workspace-relative spec path")
+    p_drift.add_argument("--all", dest="all_specs", action="store_true", help="Scan all docs/specs/*/spec.md files")
+    p_drift.add_argument("--root", default=None, help="Workspace root directory")
+    p_drift.add_argument("--json", action="store_true", help="Emit structured JSON drift report")
+
     return parser
 
 
@@ -1733,6 +2431,7 @@ def parse_spec_cli_args(argv: Sequence[str]) -> argparse.Namespace:
         "--check-coverage": "check-coverage",
         "--diff-check": "diff-check",
         "--verify-seams": "verify-seams",
+        "--drift": "drift",
     }
     normalized = [flag_to_cmd.get(arg, arg) for arg in argv]
     return build_spec_parser().parse_args(normalized)
@@ -1748,10 +2447,34 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.print_help(sys.stdout)
         return 0
 
-    try:
-        args = parse_spec_cli_args(arg_list)
-    except SystemExit as exc:
-        return exc.code if isinstance(exc.code, int) else 2
+    is_drift = arg_list[0] in ("drift", "--drift")
+    if is_drift:
+        err_buf = io.StringIO()
+        try:
+            with redirect_stderr(err_buf):
+                args = parse_spec_cli_args(arg_list)
+        except SystemExit as exc:
+            if exc.code == 0:
+                return 0
+            err_msg = err_buf.getvalue().strip() or "Invalid usage for 'agy-matt spec drift'."
+            if "--json" in arg_list:
+                err_report: SpecDriftReport = {
+                    "status": "ERROR",
+                    "exit_code": 1,
+                    "checked_specs": [],
+                    "drift_count": 0,
+                    "findings": [],
+                    "errors": [err_msg],
+                }
+                sys.stdout.write(json.dumps(err_report, indent=2) + "\n")
+            else:
+                sys.stderr.write(f"{err_msg}\n")
+            return 1
+    else:
+        try:
+            args = parse_spec_cli_args(arg_list)
+        except SystemExit as exc:
+            return exc.code if isinstance(exc.code, int) else 2
 
     cmd = str(getattr(args, "command", "") or "")
 
@@ -1985,6 +2708,34 @@ def main(argv: Sequence[str] | None = None) -> int:
             else:
                 sys.stderr.write(f"Error during seam verification: {exc}\n")
             return 1
+
+    if cmd == "drift":
+        drift_checker = SpecDriftChecker()
+        drift_report = drift_checker.check_target(
+            getattr(args, "target", None),
+            check_all=bool(getattr(args, "all_specs", False)),
+            workspace_root=getattr(args, "root", None),
+        )
+        if getattr(args, "json", False):
+            sys.stdout.write(json.dumps(drift_report, indent=2) + "\n")
+        elif drift_report["status"] == "CLEAN":
+            sys.stdout.write(
+                f"✓ Spec Drift Check CLEAN: {len(drift_report['checked_specs'])} spec(s) checked, 0 drift findings.\n"
+            )
+        elif drift_report["status"] == "DRIFT_DETECTED":
+            sys.stderr.write(
+                f"✗ Spec Drift Detected ({drift_report['drift_count']} finding(s)):\n"
+            )
+            for finding in drift_report["findings"]:
+                req_label = finding["requirement"] or "spec"
+                sys.stderr.write(
+                    f"  - [{finding['category']}] {finding['spec_file']}:{finding['line']} ({req_label}): {finding['message']}\n"
+                )
+        else:
+            sys.stderr.write("✗ Spec Drift Check Error:\n")
+            for err in drift_report["errors"]:
+                sys.stderr.write(f"  - {err}\n")
+        return drift_report["exit_code"]
 
     parser.print_help(sys.stderr)
     return 1

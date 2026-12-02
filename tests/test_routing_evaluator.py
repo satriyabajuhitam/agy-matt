@@ -230,17 +230,30 @@ class TestRoutingEvaluatorCLI(unittest.TestCase):
 
 
 class TestEvalsCasesIntegrity(unittest.TestCase):
-    """Verifies schema validity and full catalog coverage for all 25 skill evaluation cases."""
+    """Verifies schema validity and dynamic 1:1 catalog coverage across all skills (ADR 0059)."""
 
-    def test_all_25_skills_have_evaluation_cases(self) -> None:
-        """Verifies every skill directory under skills/ has a corresponding evals/cases/<slug>.json."""
+    def test_all_discovered_skills_have_evaluation_cases(self) -> None:
+        """Verifies every discovered skill under skills/*/SKILL.md has 1:1 evals/cases/<slug>.json parity."""
         skills_dir = REPO_ROOT / "skills"
         evals_dir = REPO_ROOT / "evals" / "cases"
 
         skill_slugs = {p.name for p in skills_dir.iterdir() if p.is_dir() and (p / "SKILL.md").exists()}
-        self.assertEqual(len(skill_slugs), 25)
+        eval_slugs = {p.stem for p in evals_dir.glob("*.json") if p.is_file()}
 
-        for slug in skill_slugs:
+        self.assertGreaterEqual(
+            len(skill_slugs),
+            27,
+            f"Expected >= 27 skills under ADR 0059 flexible catalog (including lite & spec-drift), found {len(skill_slugs)}",
+        )
+        self.assertIn("lite", skill_slugs)
+        self.assertIn("spec-drift", skill_slugs)
+        self.assertEqual(
+            eval_slugs,
+            skill_slugs,
+            f"1:1 skill-to-eval parity mismatch; missing_evals={sorted(skill_slugs - eval_slugs)}, orphan_evals={sorted(eval_slugs - skill_slugs)}",
+        )
+
+        for slug in sorted(skill_slugs):
             case_path = evals_dir / f"{slug}.json"
             self.assertTrue(case_path.exists(), f"Missing evaluation case JSON for skill: {slug}")
 

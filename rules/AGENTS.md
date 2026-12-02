@@ -23,6 +23,8 @@ Always-on behavioral, architectural, and verification invariants for `agy-matt`.
 - **Anti-Scenario-Loss**: Delta specs (`## MODIFIED Requirements`) must remain additive—never silently omit baseline scenarios; place explicit removals under `## REMOVED Requirements` and reconcile via `agy-matt spec --reconcile`.
 - **Single-Ticket & PR Airgap**: `/implement <ticket>` bounds strictly to the assigned ticket (never drain the frontier autonomously). Evaluation phases must not draft PR bodies or run `gh pr create` (reserved for `/pr`, which terminates the Main Flow).
 - **Subagent Hygiene**: Prefer `Model: "inherit"` unless explicitly overridden, pass context via sparse file pointers, honor `Must Not Touch` boundaries, and report stage completion without intermediate `git commit` or premature ticket resolution when running as a subagent.
+- **Failed-Reviewer Guard (`NOT_RUN != PASS`)**: Failed or timed-out review subagents (`NOT_RUN`) never count as `PASS`; never emit or accept `PASS` when any axis or reviewer status is `NOT_RUN`.
+- **Assumption Lifecycle Tagging**: Tag unverified external contracts `[⚠️ UNVERIFIED]` during shaping and specs; verify empirically or downgrade to `[⏳ ACK]` with a scheduled empirical test before implementation or review clearance.
 
 ---
 
