@@ -67,8 +67,12 @@ _SCHEDULED_TEST_COMMITMENT_RE = re.compile(
 )
 
 
+_LINE_BREAK_CHARS = frozenset("\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
+
+
 def _mask_preserving_newlines(segment: str) -> str:
-    return "".join(ch if ch in ("\n", "\r") else " " for ch in segment)
+    # Preserve every str.splitlines() boundary so masked and unmasked line indices stay aligned.
+    return "".join(ch if ch in _LINE_BREAK_CHARS else " " for ch in segment)
 
 
 def _mask_fenced_blocks(content: str) -> str:
@@ -83,10 +87,8 @@ def _mask_fenced_blocks(content: str) -> str:
         body = line
         if line.endswith("\r\n"):
             body, eol = line[:-2], "\r\n"
-        elif line.endswith("\n"):
-            body, eol = line[:-1], "\n"
-        elif line.endswith("\r"):
-            body, eol = line[:-1], "\r"
+        elif line and line[-1] in _LINE_BREAK_CHARS:
+            body, eol = line[:-1], line[-1]
 
         if not in_fence:
             m_open = _FENCE_OPEN_RE.match(body)
@@ -109,8 +111,13 @@ def _mask_fenced_blocks(content: str) -> str:
     return "".join(out)
 
 
-def _mask_markdown_exemptions(content: str, *, mask_inline_code: bool = True) -> str:
-    """Mask fenced code blocks, HTML comments, and optionally inline code spans while preserving newlines."""
+def _mask_markdown_exemptions(
+    content: str,
+    *,
+    mask_inline_code: bool = True,
+    mask_html_comments: bool = True,
+) -> str:
+    """Mask fenced code blocks, optional HTML comments, and optional inline code spans while preserving newlines."""
     text = _mask_fenced_blocks(content)
     out: list[str] = []
     n = len(text)
@@ -153,7 +160,8 @@ def _mask_markdown_exemptions(content: str, *, mask_inline_code: bool = True) ->
             end_comment = text.find("-->", i + 4)
             if end_comment != -1:
                 end_pos = end_comment + 3
-                out.append(_mask_preserving_newlines(text[i:end_pos]))
+                comment = text[i:end_pos]
+                out.append(_mask_preserving_newlines(comment) if mask_html_comments else comment)
                 i = end_pos
                 continue
 
@@ -1549,8 +1557,12 @@ class SpecSeamVerifier:
 class SpecDriftChecker:
     """Deterministic mechanical drift checker for Tier 3 Living Specifications."""
 
+    MAX_SPEC_BYTES: int = 2 * 1024 * 1024
+    MAX_SEAM_SOURCE_BYTES: int = 5 * 1024 * 1024
+
     _CODE_SEAM_EXTS = (".py", ".ts", ".tsx", ".js", ".jsx")
-    _EPHEMERAL_PREFIXES = (".scratch/", ".worktrees/", ".agents/")
+    _EPHEMERAL_SEGMENTS = frozenset({".scratch", ".worktrees", ".agents"})
+    _DRIFT_IGNORE_RE = re.compile(r"<!--\s*drift-ignore\s*-->", re.IGNORECASE)
     _DECLARED_SEAM_LINE_RE = re.compile(
         r"^\s*(?:[-*]\s*)?(?:\*\*)?(?:(?:Physical|Primary|Target|Testing)\s+)*Seam(?:s)?(?:\*\*)?\s*:(?:\*\*)?",
         re.IGNORECASE,
@@ -1643,17 +1655,19 @@ class SpecDriftChecker:
     @classmethod
     def _normalize_candidate_path(cls, raw_candidate: str) -> str:
         cleaned = SpecSeamVerifier._clean_seam_path(raw_candidate)
-        if cleaned.startswith("./"):
-            cleaned = cleaned[2:]
-        if not cleaned or "/" not in cleaned or cleaned.startswith("/"):
+        if not cleaned or cleaned.startswith("/"):
             return ""
-        if ".." in Path(cleaned).parts:
+        parts = Path(cleaned).parts
+        if ".." in parts:
             return ""
         if any(ch in cleaned for ch in ("<", ">", "*", "{", "}")):
             return ""
-        if cleaned.startswith(cls._EPHEMERAL_PREFIXES):
+        if any(part in cls._EPHEMERAL_SEGMENTS for part in parts):
             return ""
-        return cleaned
+        normalized = Path(cleaned).as_posix()
+        if not normalized or "/" not in normalized or normalized.startswith("/"):
+            return ""
+        return normalized
 
     @classmethod
     def _extract_path_candidates(cls, line: str) -> list[str]:
@@ -1748,8 +1762,33 @@ class SpecDriftChecker:
                     symbols.add(elt.value)
 
     @classmethod
+    def _read_bounded_utf8(
+        cls,
+        file_path: Path,
+        display_path: str,
+        max_bytes: int,
+        label: str,
+    ) -> str:
+        size = file_path.stat().st_size
+        if size > max_bytes:
+            raise ValueError(
+                f"{label} '{display_path}' exceeds maximum allowed size "
+                f"({size} bytes > {max_bytes} bytes limit)."
+            )
+        with file_path.open("rb") as fh:
+            raw = fh.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            raise ValueError(
+                f"{label} '{display_path}' exceeds maximum allowed size "
+                f"(>{max_bytes} bytes limit)."
+            )
+        return raw.decode("utf-8")
+
+    @classmethod
     def _extract_python_symbols(cls, seam_path: Path, seam_rel: str) -> set[str]:
-        source = seam_path.read_bytes().decode("utf-8")
+        source = cls._read_bounded_utf8(
+            seam_path, seam_rel, cls.MAX_SEAM_SOURCE_BYTES, "Seam source"
+        )
         tree = ast.parse(source, filename=seam_rel)
         symbols: set[str] = set()
 
@@ -1783,8 +1822,15 @@ class SpecDriftChecker:
         return symbols
 
     @classmethod
-    def _extract_ts_js_exported_symbols(cls, seam_path: Path) -> set[str]:
-        source = seam_path.read_bytes().decode("utf-8")
+    def _extract_ts_js_exported_symbols(
+        cls, seam_path: Path, seam_rel: str | None = None
+    ) -> set[str]:
+        source = cls._read_bounded_utf8(
+            seam_path,
+            seam_rel or seam_path.name,
+            cls.MAX_SEAM_SOURCE_BYTES,
+            "Seam source",
+        )
         symbols: set[str] = set()
 
         for match in cls._TS_EXPORT_DECL_RE.finditer(source):
@@ -1809,7 +1855,7 @@ class SpecDriftChecker:
         self,
         seam_rel: str,
         root: Path,
-        cache: dict[str, set[str]],
+        cache: dict[str, set[str] | None],
         errors: list[str],
     ) -> set[str] | None:
         if seam_rel in cache:
@@ -1827,9 +1873,10 @@ class SpecDriftChecker:
             if seam_rel.endswith(".py"):
                 symbols = self._extract_python_symbols(seam_abs, seam_rel)
             else:
-                symbols = self._extract_ts_js_exported_symbols(seam_abs)
-        except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+                symbols = self._extract_ts_js_exported_symbols(seam_abs, seam_rel)
+        except (OSError, UnicodeDecodeError, SyntaxError, ValueError) as exc:
             errors.append(f"Failed to inspect seam '{seam_rel}': {exc}")
+            cache[seam_rel] = None
             return None
 
         cache[seam_rel] = symbols
@@ -1840,14 +1887,18 @@ class SpecDriftChecker:
         spec_rel: str,
         content: str,
         root: Path,
-        symbol_cache: dict[str, set[str]],
+        symbol_cache: dict[str, set[str] | None],
         findings: list[DriftFinding],
         errors: list[str],
     ) -> None:
         fences_masked = _mask_markdown_exemptions(content, mask_inline_code=False)
         fully_masked = _mask_markdown_exemptions(content, mask_inline_code=True)
+        directive_masked = _mask_markdown_exemptions(
+            content, mask_inline_code=True, mask_html_comments=False
+        )
         fence_lines = fences_masked.splitlines()
         tag_lines = fully_masked.splitlines()
+        directive_lines = directive_masked.splitlines()
 
         in_testing_seams = False
         current_req = ""
@@ -1855,6 +1906,10 @@ class SpecDriftChecker:
 
         for line_no, line in enumerate(fence_lines, start=1):
             stripped = line.strip()
+            directive_line = (
+                directive_lines[line_no - 1] if line_no - 1 < len(directive_lines) else ""
+            )
+            is_drift_ignored = bool(self._DRIFT_IGNORE_RE.search(directive_line))
 
             m_sec = SpecASTParser.SECTION_HEADING_RE.match(stripped)
             if m_sec:
@@ -1872,6 +1927,7 @@ class SpecDriftChecker:
                 elif (
                     (in_testing_seams or (bool(current_req) and not in_scenario) or bool(self._DECLARED_SEAM_LINE_RE.match(line)))
                     and not _GREENFIELD_CONTRACT_RE.search(line)
+                    and not is_drift_ignored
                 ):
                     for candidate in self._extract_path_candidates(line):
                         try:
@@ -1960,14 +2016,16 @@ class SpecDriftChecker:
             errors.append(str(exc))
             return self._build_report(checked_specs, findings, errors)
 
-        checked_specs.append(rel_posix)
         try:
-            content = confined.read_bytes().decode("utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
+            content = self._read_bounded_utf8(
+                confined, rel_posix, self.MAX_SPEC_BYTES, "Specification"
+            )
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
             errors.append(f"Unable to read specification '{rel_posix}': {exc}")
             return self._build_report(checked_specs, findings, errors)
 
-        symbol_cache: dict[str, set[str]] = {}
+        checked_specs.append(rel_posix)
+        symbol_cache: dict[str, set[str] | None] = {}
         self._scan_spec_content(rel_posix, content, root, symbol_cache, findings, errors)
         return self._build_report(checked_specs, findings, errors)
 
@@ -1993,18 +2051,20 @@ class SpecDriftChecker:
         checked_specs: list[str] = []
         findings: list[DriftFinding] = []
         errors: list[str] = []
-        symbol_cache: dict[str, set[str]] = {}
+        symbol_cache: dict[str, set[str] | None] = {}
 
         for candidate in candidates:
             rel_raw = candidate.relative_to(root).as_posix()
             try:
                 confined = _confine_workspace_target(rel_raw, root)
                 rel_posix = confined.relative_to(root).as_posix()
-                checked_specs.append(rel_posix)
-                content = confined.read_bytes().decode("utf-8")
+                content = self._read_bounded_utf8(
+                    confined, rel_posix, self.MAX_SPEC_BYTES, "Specification"
+                )
             except (OSError, UnicodeDecodeError, ValueError) as exc:
                 errors.append(f"Unable to read specification '{rel_raw}': {exc}")
                 continue
+            checked_specs.append(rel_posix)
             self._scan_spec_content(rel_posix, content, root, symbol_cache, findings, errors)
 
         return self._build_report(checked_specs, findings, errors)
