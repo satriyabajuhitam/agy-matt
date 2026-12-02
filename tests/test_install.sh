@@ -30,8 +30,13 @@ fail() {
 
 TEST_TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/install-test-XXXXXX")
 MOCK_SERVER_PID=""
+PROBE_SERVER_PID=""
 
 cleanup() {
+  if [[ -n "${PROBE_SERVER_PID}" ]] && kill -0 "${PROBE_SERVER_PID}" 2>/dev/null; then
+    kill "${PROBE_SERVER_PID}" 2>/dev/null || true
+    wait "${PROBE_SERVER_PID}" 2>/dev/null || true
+  fi
   if [[ -n "${MOCK_SERVER_PID}" ]] && kill -0 "${MOCK_SERVER_PID}" 2>/dev/null; then
     kill "${MOCK_SERVER_PID}" 2>/dev/null || true
     wait "${MOCK_SERVER_PID}" 2>/dev/null || true
@@ -140,12 +145,245 @@ echo "dev state" > "${MOCK_BRANCH_DIR}/agy-matt-main/PROJECT_STATE.md"
 BRANCH_TARBALL="${MOCK_DIST}/main.tar.gz"
 tar -czf "$BRANCH_TARBALL" -C "$MOCK_BRANCH_DIR" agy-matt-main
 
-# Start Python mock HTTP server
+# Dual-mode HTTP transport: loopback Python server when permitted, validating curl shim in sandbox/forced mode
 MOCK_PORT_FILE="${TEST_TMP_DIR}/mock_port.txt"
 MOCK_REQ_LOG="${TEST_TMP_DIR}/mock_requests.log"
+SHIM_BIN_DIR="${TEST_TMP_DIR}/shim_bin"
+mkdir -p "${SHIM_BIN_DIR}"
 : > "$MOCK_REQ_LOG"
-python3 -c '
+
+cat << 'EOF' > "${SHIM_BIN_DIR}/curl"
+#!/usr/bin/env bash
+set -euo pipefail
+
+proto_val=""
+proto_redir_val=""
+has_output_flag=false
+output_file=""
+target_url=""
+parsing_opts=true
+
+while [[ $# -gt 0 ]]; do
+  if [[ "$parsing_opts" == "true" ]]; then
+    case "$1" in
+      --)
+        parsing_opts=false
+        shift
+        continue
+        ;;
+      --proto)
+        [[ $# -ge 2 ]] || { echo "curl shim: --proto requires a value" >&2; exit 2; }
+        [[ "$2" == "=http,https" ]] || { echo "curl shim: invalid --proto '$2'" >&2; exit 2; }
+        proto_val="$2"
+        shift 2
+        continue
+        ;;
+      --proto=*)
+        val="${1#--proto=}"
+        [[ "$val" == "=http,https" ]] || { echo "curl shim: invalid --proto '$val'" >&2; exit 2; }
+        proto_val="$val"
+        shift
+        continue
+        ;;
+      --proto-redir)
+        [[ $# -ge 2 ]] || { echo "curl shim: --proto-redir requires a value" >&2; exit 2; }
+        [[ "$2" == "=http,https" ]] || { echo "curl shim: invalid --proto-redir '$2'" >&2; exit 2; }
+        proto_redir_val="$2"
+        shift 2
+        continue
+        ;;
+      --proto-redir=*)
+        val="${1#--proto-redir=}"
+        [[ "$val" == "=http,https" ]] || { echo "curl shim: invalid --proto-redir '$val'" >&2; exit 2; }
+        proto_redir_val="$val"
+        shift
+        continue
+        ;;
+      -o|--output)
+        [[ $# -ge 2 ]] || { echo "curl shim: $1 requires a file path" >&2; exit 2; }
+        has_output_flag=true
+        output_file="$2"
+        shift 2
+        continue
+        ;;
+      --output=*)
+        has_output_flag=true
+        output_file="${1#--output=}"
+        shift
+        continue
+        ;;
+      -o*)
+        has_output_flag=true
+        output_file="${1#-o}"
+        shift
+        continue
+        ;;
+      --connect-timeout|--max-time)
+        [[ $# -ge 2 ]] || { echo "curl shim: $1 requires a value" >&2; exit 2; }
+        shift 2
+        continue
+        ;;
+      --connect-timeout=*|--max-time=*)
+        shift
+        continue
+        ;;
+      -*)
+        shift
+        continue
+        ;;
+    esac
+  fi
+
+  if [[ -z "$target_url" ]]; then
+    target_url="$1"
+    shift
+  else
+    echo "curl shim: unexpected extra argument '$1'" >&2
+    exit 2
+  fi
+done
+
+if [[ "$proto_val" != "=http,https" ]]; then
+  echo "curl shim: missing or invalid --proto '=http,https' (got '${proto_val}')" >&2
+  exit 2
+fi
+if [[ "$proto_redir_val" != "=http,https" ]]; then
+  echo "curl shim: missing or invalid --proto-redir '=http,https' (got '${proto_redir_val}')" >&2
+  exit 2
+fi
+if [[ "$has_output_flag" == "true" && -z "$output_file" ]]; then
+  echo "curl shim: -o/--output requires a non-empty path" >&2
+  exit 2
+fi
+if [[ -z "$target_url" || ! "$target_url" =~ ^https?://[^[:space:]/]+(/[^[:space:]]*)?$ ]]; then
+  echo "curl shim: disallowed or malformed URL '${target_url}'" >&2
+  exit 3
+fi
+
+url_no_scheme="${target_url#*://}"
+if [[ "$url_no_scheme" == */* ]]; then
+  raw_path="/${url_no_scheme#*/}"
+else
+  raw_path="/"
+fi
+raw_path="${raw_path%%\?*}"
+raw_path="${raw_path%%#*}"
+rel_path="${raw_path#/}"
+
+lower_path="$(printf '%s' "${raw_path}" | tr '[:upper:]' '[:lower:]')"
+if [[ -z "${rel_path}" || "${rel_path}" == /* || "${rel_path}" == *"//"* || "${rel_path}" == *".."* || "${lower_path}" == *"%2e"* || "${lower_path}" == *"%2f"* || "${lower_path}" == *"%5c"* || "${raw_path}" == *"\\"* ]]; then
+  echo "curl shim: path traversal rejected in URL '${target_url}'" >&2
+  exit 3
+fi
+
+if [[ -n "${MOCK_REQ_LOG:-}" ]]; then
+  printf '/%s\n' "${rel_path}" >> "${MOCK_REQ_LOG}"
+fi
+
+if [[ -z "${MOCK_DIST:-}" || ! -d "${MOCK_DIST}" ]]; then
+  echo "curl shim: MOCK_DIST is unset or not a directory" >&2
+  exit 22
+fi
+
+dist_real="$(cd -P "${MOCK_DIST}" && pwd)"
+fixture_file="${MOCK_DIST}/${rel_path}"
+if [[ -f "${fixture_file}" && ! -L "${fixture_file}" ]]; then
+  fixture_parent_real="$(cd -P "$(dirname "${fixture_file}")" && pwd)"
+  if [[ "${fixture_parent_real}" != "${dist_real}" && "${fixture_parent_real}" != "${dist_real}/"* ]]; then
+    echo "curl shim: resolved fixture escapes MOCK_DIST" >&2
+    exit 3
+  fi
+  if [[ "$has_output_flag" == "true" ]]; then
+    cp "${fixture_file}" "${output_file}"
+  else
+    cat "${fixture_file}"
+  fi
+  exit 0
+fi
+
+exit 22
+EOF
+chmod 0755 "${SHIM_BIN_DIR}/curl"
+
+probe_loopback_http() {
+  if [[ "${AGY_TEST_FORCE_SANDBOX_TRANSPORT:-0}" == "1" ]]; then
+    return 1
+  fi
+  if ! command -v curl >/dev/null 2>&1; then
+    return 1
+  fi
+  local probe_port_file="${TEST_TMP_DIR}/probe_port.txt"
+  rm -f "${probe_port_file}" "${probe_port_file}.tmp"
+  python3 -c '
+import http.server, os, socket, socketserver, sys
+
+port_file = sys.argv[1]
+try:
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.bind(("127.0.0.1", 0))
+    s.listen(1)
+    p = s.getsockname()[1]
+    c = socket.create_connection(("127.0.0.1", p), timeout=1.0)
+    conn, _ = s.accept()
+    conn.close()
+    c.close()
+    s.close()
+except OSError:
+    sys.exit(1)
+
+class ProbeHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"OK")
+    def log_message(self, format, *args):
+        pass
+
+with socketserver.TCPServer(("127.0.0.1", 0), ProbeHandler) as httpd:
+    tmp_file = port_file + ".tmp"
+    with open(tmp_file, "w", encoding="utf-8") as f:
+        f.write(str(httpd.server_address[1]))
+    os.replace(tmp_file, port_file)
+    httpd.timeout = 3.0
+    httpd.handle_request()
+' "${probe_port_file}" 2>/dev/null &
+  PROBE_SERVER_PID=$!
+
+  local probe_ok=1
+  for _ in {1..30}; do
+    if [[ -s "${probe_port_file}" ]]; then
+      break
+    fi
+    if ! kill -0 "${PROBE_SERVER_PID}" 2>/dev/null; then
+      break
+    fi
+    sleep 0.05
+  done
+
+  if [[ -s "${probe_port_file}" ]]; then
+    local probe_port
+    probe_port="$(cat "${probe_port_file}")"
+    local probe_body=""
+    if probe_body="$(curl -fsSL --proto '=http,https' --proto-redir '=http,https' --connect-timeout 2 --max-time 3 -- "http://127.0.0.1:${probe_port}/__probe__" 2>/dev/null)" && [[ "${probe_body}" == "OK" ]]; then
+      probe_ok=0
+    fi
+  fi
+
+  if kill -0 "${PROBE_SERVER_PID}" 2>/dev/null; then
+    kill "${PROBE_SERVER_PID}" 2>/dev/null || true
+  fi
+  wait "${PROBE_SERVER_PID}" 2>/dev/null || true
+  PROBE_SERVER_PID=""
+  rm -f "${probe_port_file}" "${probe_port_file}.tmp"
+  return "${probe_ok}"
+}
+
+TRANSPORT_MODE="loopback"
+if probe_loopback_http; then
+  python3 -c '
 import http.server
+import os
 import socketserver
 import sys
 
@@ -161,31 +399,42 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
             lf.write(self.path + "\n")
         super().do_GET()
     def log_message(self, format, *args):
-        pass  # Quiet
+        pass
 
 with socketserver.TCPServer(("127.0.0.1", 0), CustomHandler) as httpd:
     port = httpd.server_address[1]
-    with open(port_file, "w") as f:
+    tmp_file = port_file + ".tmp"
+    with open(tmp_file, "w", encoding="utf-8") as f:
         f.write(str(port))
+    os.replace(tmp_file, port_file)
     httpd.serve_forever()
 ' "$MOCK_DIST" "$MOCK_PORT_FILE" "$MOCK_REQ_LOG" &
-MOCK_SERVER_PID=$!
+  MOCK_SERVER_PID=$!
 
-# Wait for mock server to bind port
-for _ in {1..30}; do
-  if [[ -f "$MOCK_PORT_FILE" ]]; then
-    break
+  for _ in {1..30}; do
+    if [[ -s "$MOCK_PORT_FILE" ]]; then
+      break
+    fi
+    if ! kill -0 "${MOCK_SERVER_PID}" 2>/dev/null; then
+      break
+    fi
+    sleep 0.1
+  done
+
+  if [[ ! -s "$MOCK_PORT_FILE" ]]; then
+    fail "Failed to start mock HTTP server"
+    exit 1
   fi
-  sleep 0.1
-done
 
-if [[ ! -f "$MOCK_PORT_FILE" ]]; then
-  fail "Failed to start mock HTTP server"
-  exit 1
+  MOCK_PORT=$(cat "$MOCK_PORT_FILE")
+  BASE_MOCK_URL="http://127.0.0.1:${MOCK_PORT}"
+else
+  TRANSPORT_MODE="curl-shim"
+  BASE_MOCK_URL="http://127.0.0.1:18080"
+  export MOCK_DIST MOCK_REQ_LOG
+  export PATH="${SHIM_BIN_DIR}:${PATH}"
 fi
-
-MOCK_PORT=$(cat "$MOCK_PORT_FILE")
-BASE_MOCK_URL="http://127.0.0.1:${MOCK_PORT}"
+echo "Transport Mode: ${TRANSPORT_MODE}"
 
 # Test 4: Reject non-existent target directory
 echo "Test 4: Reject non-existent target directory"
@@ -761,6 +1010,71 @@ if [[ ! -e "${EDGE_P03_PLUG}/hooks" && ! -e "${EDGE_P03_PLUG}/schemas" && -f "${
   pass "[EDGE-PARITY-03] scripts/install.sh stripped legacy hooks/ and schemas/ while preserving live state"
 else
   fail "[EDGE-PARITY-03] scripts/install.sh retained legacy hooks/ or schemas/"
+fi
+
+# Test 24: [ERR-TRANS-01] & [EDGE-TRANS-01] Validating curl shim security checks and request log verification
+echo "Test 24: [ERR-TRANS-01] & [EDGE-TRANS-01] Validating curl shim security invariants and request log parity"
+SHIM_NEG_OUT="${TEST_TMP_DIR}/shim_neg_out.bin"
+SHIM_NEG_LOG="${TEST_TMP_DIR}/shim_neg.log"
+: > "${SHIM_NEG_LOG}"
+SHIM_NEG_OK=true
+
+if MOCK_DIST="${MOCK_DIST}" MOCK_REQ_LOG="${SHIM_NEG_LOG}" "${SHIM_BIN_DIR}/curl" -fsSL --proto-redir '=http,https' -o "${SHIM_NEG_OUT}" -- "http://127.0.0.1:18080/agy-matt.tar.gz" >/dev/null 2>&1; then
+  fail "[ERR-TRANS-01] curl shim accepted invocation missing --proto '=http,https'"
+  SHIM_NEG_OK=false
+fi
+if MOCK_DIST="${MOCK_DIST}" MOCK_REQ_LOG="${SHIM_NEG_LOG}" "${SHIM_BIN_DIR}/curl" -fsSL --proto '=http,https' -o "${SHIM_NEG_OUT}" -- "http://127.0.0.1:18080/agy-matt.tar.gz" >/dev/null 2>&1; then
+  fail "[ERR-TRANS-01] curl shim accepted invocation missing --proto-redir '=http,https'"
+  SHIM_NEG_OK=false
+fi
+if MOCK_DIST="${MOCK_DIST}" MOCK_REQ_LOG="${SHIM_NEG_LOG}" "${SHIM_BIN_DIR}/curl" -fsSL --proto '=file' --proto '=http,https' --proto-redir '=http,https' -o "${SHIM_NEG_OUT}" -- "http://127.0.0.1:18080/agy-matt.tar.gz" >/dev/null 2>&1; then
+  fail "[ERR-TRANS-01] curl shim accepted conflicting --proto '=file'"
+  SHIM_NEG_OK=false
+fi
+if MOCK_DIST="${MOCK_DIST}" MOCK_REQ_LOG="${SHIM_NEG_LOG}" "${SHIM_BIN_DIR}/curl" -fsSL --proto '=http,https' --proto-redir '=file,http,https' -o "${SHIM_NEG_OUT}" -- "http://127.0.0.1:18080/agy-matt.tar.gz" >/dev/null 2>&1; then
+  fail "[ERR-TRANS-01] curl shim accepted permissive --proto-redir '=file,http,https'"
+  SHIM_NEG_OK=false
+fi
+if MOCK_DIST="${MOCK_DIST}" MOCK_REQ_LOG="${SHIM_NEG_LOG}" "${SHIM_BIN_DIR}/curl" -fsSL --proto '=http,https' --proto-redir '=http,https' -o "" -- "http://127.0.0.1:18080/agy-matt.tar.gz" >/dev/null 2>&1; then
+  fail "[ERR-TRANS-01] curl shim accepted empty -o path"
+  SHIM_NEG_OK=false
+fi
+if MOCK_DIST="${MOCK_DIST}" MOCK_REQ_LOG="${SHIM_NEG_LOG}" "${SHIM_BIN_DIR}/curl" -fsSL --proto '=http,https' --proto-redir '=http,https' -o "${SHIM_NEG_OUT}" -- "file:///etc/passwd" >/dev/null 2>&1; then
+  fail "[ERR-TRANS-01] curl shim accepted file:// URL"
+  SHIM_NEG_OK=false
+fi
+if MOCK_DIST="${MOCK_DIST}" MOCK_REQ_LOG="${SHIM_NEG_LOG}" "${SHIM_BIN_DIR}/curl" -fsSL --proto '=http,https' --proto-redir '=http,https' -o "${SHIM_NEG_OUT}" -- "http://127.0.0.1:18080/../etc/passwd" >/dev/null 2>&1; then
+  fail "[ERR-TRANS-01] curl shim accepted '..' path traversal URL"
+  SHIM_NEG_OK=false
+fi
+if MOCK_DIST="${MOCK_DIST}" MOCK_REQ_LOG="${SHIM_NEG_LOG}" "${SHIM_BIN_DIR}/curl" -fsSL --proto '=http,https' --proto-redir '=http,https' -o "${SHIM_NEG_OUT}" -- "http://127.0.0.1:18080/%2e%2e/etc/passwd" >/dev/null 2>&1; then
+  fail "[ERR-TRANS-01] curl shim accepted percent-encoded traversal URL"
+  SHIM_NEG_OK=false
+fi
+if MOCK_DIST="${MOCK_DIST}" MOCK_REQ_LOG="${SHIM_NEG_LOG}" "${SHIM_BIN_DIR}/curl" -fsSL --proto '=http,https' --proto-redir '=http,https' -o "${SHIM_NEG_OUT}" -- "http://127.0.0.1:18080//etc/passwd" >/dev/null 2>&1; then
+  fail "[ERR-TRANS-01] curl shim accepted double-slash URL"
+  SHIM_NEG_OK=false
+fi
+if [[ -s "${SHIM_NEG_LOG}" ]]; then
+  fail "[ERR-TRANS-01] curl shim logged rejected requests: $(cat "${SHIM_NEG_LOG}")"
+  SHIM_NEG_OK=false
+fi
+set +e
+MOCK_DIST="${MOCK_DIST}" MOCK_REQ_LOG="" "${SHIM_BIN_DIR}/curl" -fsSL --proto '=http,https' --proto-redir '=http,https' -o "${SHIM_NEG_OUT}" -- "http://127.0.0.1:18080/missing-404.tar.gz" >/dev/null 2>&1
+SHIM_404_RC=$?
+set -e
+if [[ "${SHIM_404_RC}" -ne 22 ]]; then
+  fail "[ERR-TRANS-01] curl shim expected exit 22 on 404 miss, got ${SHIM_404_RC}"
+  SHIM_NEG_OK=false
+fi
+if [[ "${SHIM_NEG_OK}" == "true" ]]; then
+  pass "[ERR-TRANS-01] Validating curl shim rejected missing/invalid --proto flags, empty -o, file://, traversal/double-slash URLs with zero log entries, and returned exit 22 on 404"
+fi
+
+if grep -Fxq "/agy-matt.tar.gz" "${MOCK_REQ_LOG}" && grep -Fxq "/non-existent-release.tar.gz" "${MOCK_REQ_LOG}" && grep -Fxq "/main.tar.gz" "${MOCK_REQ_LOG}" && [[ "${SHIM_BIN_DIR}" == "${TEST_TMP_DIR}/"* ]]; then
+  pass "[EDGE-TRANS-01] Request log captured expected 200/404 paths and shim directory is confined to TEST_TMP_DIR"
+else
+  fail "[EDGE-TRANS-01] Request log missing expected entries (log: $(cat "${MOCK_REQ_LOG}" 2>/dev/null || true))"
 fi
 
 echo "============================================================"

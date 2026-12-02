@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -1440,6 +1441,78 @@ def _extract_ticket_title(ticket_path: Path) -> str:
     return ""
 
 
+@dataclass(frozen=True, slots=True)
+class _SpawnExecutionMode:
+    is_live_test_dry_run: bool
+    should_spawn: bool
+
+
+def _resolve_agentapi_executable(
+    executable: str | Sequence[str] | None,
+    active_env: Mapping[str, str],
+) -> tuple[str | Sequence[str], bool]:
+    """
+    Resolve agentapi command in strict precedence order:
+    executable -> AGENTAPI_PATH -> AGENTAPI_BIN -> shutil.which("agentapi", path=PATH) -> "agentapi".
+    Returns `(resolved_exec, is_live_host_agentapi)`.
+    """
+    if executable is not None:
+        if isinstance(executable, str):
+            if executable.strip():
+                return executable.strip(), False
+        elif len(executable) > 0:
+            return executable, False
+
+    env_path_bin = (active_env.get("AGENTAPI_PATH") or "").strip()
+    if env_path_bin:
+        return env_path_bin, False
+
+    env_bin = (active_env.get("AGENTAPI_BIN") or "").strip()
+    if env_bin:
+        return env_bin, False
+
+    discovered = shutil.which("agentapi", path=active_env.get("PATH", ""))
+    return (discovered or "agentapi"), True
+
+
+def _resolve_spawn_execution_mode(
+    active_env: Mapping[str, str],
+    *,
+    is_live_host_agentapi: bool,
+) -> _SpawnExecutionMode:
+    """
+    Evaluate the 4-mode spawn execution precedence matrix consistently across
+    `spawn_main()` and `spawn_conversation_tab()`.
+    """
+    spawn_tabs = active_env.get("AGY_SPAWN_TABS")
+    if spawn_tabs == "0":
+        return _SpawnExecutionMode(is_live_test_dry_run=False, should_spawn=False)
+    if spawn_tabs == "1":
+        return _SpawnExecutionMode(is_live_test_dry_run=False, should_spawn=True)
+    if active_env.get("AGY_TEST_MODE") == "1" and is_live_host_agentapi:
+        return _SpawnExecutionMode(is_live_test_dry_run=True, should_spawn=False)
+    return _SpawnExecutionMode(is_live_test_dry_run=False, should_spawn=True)
+
+
+def _format_spawn_failure(res: SpawnTabResult) -> str:
+    if res.fallback_command and res.fallback_command not in res.diagnostic:
+        return f"{res.diagnostic}\n{res.fallback_command}"
+    return res.diagnostic
+
+
+def _resolve_watch_concurrency(
+    *,
+    allow_shared_tree: bool,
+    limit: int | None,
+    force: bool,
+) -> int:
+    if not allow_shared_tree:
+        return DEFAULT_SAFE_CONCURRENCY
+    if limit is not None and limit > 0:
+        return int(limit) if force else min(int(limit), DEFAULT_MAX_CONCURRENCY)
+    return DEFAULT_MAX_CONCURRENCY
+
+
 def spawn_conversation_tab(
     ticket_id: str,
     *,
@@ -1463,15 +1536,9 @@ def spawn_conversation_tab(
     title_val = f"Tiket-{tid}: {raw_title}" if raw_title else f"Tiket-{tid}"
 
     active_env = dict(os.environ) if env is None else dict(env)
-    active_exec = executable or active_env.get("AGENTAPI_PATH") or active_env.get("AGENTAPI_BIN") or "agentapi"
-    is_live_host_agentapi = (
-        executable is None
-        and not active_env.get("AGENTAPI_PATH")
-        and not active_env.get("AGENTAPI_BIN")
-    )
-    if active_env.get("AGY_SPAWN_TABS") == "0" or (
-        active_env.get("AGY_TEST_MODE") == "1" and is_live_host_agentapi
-    ):
+    active_exec, is_live_host_agentapi = _resolve_agentapi_executable(executable, active_env)
+    mode = _resolve_spawn_execution_mode(active_env, is_live_host_agentapi=is_live_host_agentapi)
+    if not mode.should_spawn:
         fallback_block = f"````bash\n{prompt_val}\n````"
         return SpawnTabResult(
             success=False,
@@ -1498,12 +1565,13 @@ def spawn_conversation_tab(
         )
 
     base_cmd: list[str]
-    if isinstance(active_exec, (list, tuple)):
-        base_cmd = [str(part) for part in active_exec]
-    elif " " in str(active_exec):
-        base_cmd = shlex.split(str(active_exec))
+    if isinstance(active_exec, str):
+        if " " in active_exec and not Path(active_exec).is_file():
+            base_cmd = shlex.split(active_exec)
+        else:
+            base_cmd = [active_exec]
     else:
-        base_cmd = [str(active_exec)]
+        base_cmd = [str(part) for part in active_exec]
 
     model_flags = [f"--model={resolved_model}"] if resolved_model != "inherit" else []
     cmd = base_cmd + ["new-conversation", f"--title={title_val}"] + model_flags + [prompt_val]
@@ -1564,7 +1632,12 @@ def spawn_conversation_tab(
         )
 
 
-def _bootstrap_spawn_state(feature_dir: Path, workspace_root: Path) -> FeatureState:
+def _bootstrap_spawn_state(
+    feature_dir: Path,
+    workspace_root: Path,
+    *,
+    persist: bool = True,
+) -> FeatureState:
     try:
         return load_state(feature_dir)
     except FileNotFoundError:
@@ -1631,7 +1704,8 @@ def _bootstrap_spawn_state(feature_dir: Path, workspace_root: Path) -> FeatureSt
         tickets=tickets,
         reviewedCommits=[],
     )
-    save_state(feature_dir, state)
+    if persist:
+        save_state(feature_dir, state)
     return state
 
 
@@ -1722,6 +1796,14 @@ def spawn_main(
         )
         return 1
 
+    has_explicit_timeout = any(a == "--timeout" or a.startswith("--timeout=") for a in arg_list)
+    if has_explicit_timeout and args.timeout <= 0:
+        sys.stderr.write(
+            f"🛑 [ERR-CONFIG-FAILED] Invalid --timeout value ({args.timeout}): "
+            "must be greater than 0 seconds.\n"
+        )
+        return 1
+
     try:
         ws_root = resolve_workspace_root(args.root)
         feature_dir = resolve_feature_dir(
@@ -1771,20 +1853,20 @@ def spawn_main(
             sys.stderr.write(f"🛑 [ERR-UNCLAIM-FAILED] {exc}\n")
             return 1
 
-    is_live_host_agentapi = (
-        executable is None
-        and not active_env.get("AGENTAPI_PATH")
-        and not active_env.get("AGENTAPI_BIN")
+    if not is_frontier and not explicit_targets and not args.watch:
+        sys.stderr.write("🛑 [ERR-PARSE-EMPTY] Unable to resolve target ticket from arguments.\n")
+        return 1
+
+    _, is_live_host_agentapi = _resolve_agentapi_executable(executable, active_env)
+    exec_mode = _resolve_spawn_execution_mode(
+        active_env,
+        is_live_host_agentapi=is_live_host_agentapi,
     )
-    is_live_test_dry_run = bool(
-        is_frontier
-        and active_env.get("AGY_TEST_MODE") == "1"
-        and is_live_host_agentapi
-        and active_env.get("AGY_SPAWN_TABS") not in ("0", "1")
-    )
+    is_live_test_dry_run = exec_mode.is_live_test_dry_run
+    should_spawn = exec_mode.should_spawn
 
     try:
-        state = _bootstrap_spawn_state(feature_dir, ws_root)
+        state = _bootstrap_spawn_state(feature_dir, ws_root, persist=not is_live_test_dry_run)
         if not is_live_test_dry_run:
             summary = reconcile_feature(feature_dir, repo_dir=ws_root, render=True)
             state = summary.state
@@ -1799,12 +1881,11 @@ def spawn_main(
         return 1
 
     if args.watch and not is_frontier and not explicit_targets:
-        has_explicit_timeout = any(a == "--timeout" or a.startswith("--timeout=") for a in arg_list)
         max_wall = float(args.timeout) if has_explicit_timeout else None
-        max_conc = (
-            int(args.limit)
-            if allow_shared_tree and args.limit and args.limit > 0
-            else (DEFAULT_MAX_CONCURRENCY if allow_shared_tree else DEFAULT_SAFE_CONCURRENCY)
+        max_conc = _resolve_watch_concurrency(
+            allow_shared_tree=allow_shared_tree,
+            limit=args.limit,
+            force=bool(args.force),
         )
         outcome = run_multi_wave_loop(
             feature_dir,
@@ -1888,20 +1969,11 @@ def spawn_main(
             sys.stderr.write(f"🛑 [ERR-CLAIM-FAILED] {exc}\n")
             return 1
 
-    should_spawn = False
-    if active_env.get("AGY_SPAWN_TABS") == "0":
-        should_spawn = False
-    elif active_env.get("AGY_SPAWN_TABS") == "1":
-        should_spawn = True
-    elif active_env.get("AGY_TEST_MODE") == "1":
-        should_spawn = not is_live_host_agentapi
-    else:
-        should_spawn = not is_live_host_agentapi
-
     spawned_convs: dict[str, str] = {}
     if should_spawn and target_tickets:
         failed_tids: list[str] = []
-        diags: list[str] = []
+        success_diags: list[str] = []
+        error_diags: list[str] = []
         for tid in target_tickets:
             res = spawn_conversation_tab(
                 tid,
@@ -1913,30 +1985,32 @@ def spawn_main(
             )
             if res.success and res.conversation_id:
                 spawned_convs[tid] = res.conversation_id
-                diags.append(res.diagnostic)
+                success_diags.append(res.diagnostic)
             else:
                 failed_tids.append(tid)
-                diags.append(res.diagnostic)
+                error_diags.append(_format_spawn_failure(res))
         if failed_tids:
             _rollback_claims(feature_dir, failed_tids)
+        if error_diags:
+            sys.stderr.write("\n".join(error_diags) + "\n")
+            sys.stderr.flush()
         if not spawned_convs:
-            sys.stderr.write("\n".join(diags) + "\n")
             return 1
 
-        if args.native_watch or args.watch:
-            for line in advisories + diags:
+        if args.auto or args.native_watch or args.watch:
+            for line in advisories + success_diags:
                 sys.stdout.write(line + "\n")
             sys.stdout.flush()
-            has_explicit_timeout = any(a == "--timeout" or a.startswith("--timeout=") for a in arg_list)
             max_wall = float(args.timeout) if has_explicit_timeout else None
-            max_conc = (
-                int(args.limit)
-                if allow_shared_tree and args.limit and args.limit > 0
-                else (DEFAULT_MAX_CONCURRENCY if allow_shared_tree else DEFAULT_SAFE_CONCURRENCY)
+            max_conc = _resolve_watch_concurrency(
+                allow_shared_tree=allow_shared_tree,
+                limit=args.limit,
+                force=bool(args.force),
             )
 
             def _spawn_wave(wave_tids: list[str]) -> dict[str, str]:
                 wave_convs: dict[str, str] = {}
+                wave_errors: list[str] = []
                 for w_tid in wave_tids:
                     w_res = spawn_conversation_tab(
                         w_tid,
@@ -1948,15 +2022,20 @@ def spawn_main(
                     )
                     if w_res.success and w_res.conversation_id:
                         wave_convs[w_tid] = w_res.conversation_id
+                    else:
+                        wave_errors.append(_format_spawn_failure(w_res))
+                if wave_errors:
+                    sys.stderr.write("\n".join(wave_errors) + "\n")
+                    sys.stderr.flush()
                 if not wave_convs:
-                    raise RuntimeError("Failed spawning wave conversation tab(s)")
+                    raise RuntimeError(wave_errors[0] if wave_errors else "Failed spawning wave conversation tab(s)")
                 return wave_convs
 
             outcome = run_multi_wave_loop(
                 feature_dir,
                 spawn_wave_fn=_spawn_wave if is_frontier else None,
                 stall_timeout=float(args.stall_timeout),
-                single_wave=bool(args.single_wave),
+                single_wave=bool(args.single_wave) or (not is_frontier),
                 allow_shared_tree=allow_shared_tree,
                 max_concurrency=max_conc,
                 max_wall_timeout=max_wall,
@@ -1966,8 +2045,9 @@ def spawn_main(
             )
             return outcome.exit_code
 
-        for line in advisories + diags:
+        for line in advisories + success_diags:
             sys.stdout.write(line + "\n")
+        sys.stdout.flush()
         return 0
 
     if is_frontier and not target_tickets:

@@ -14,6 +14,7 @@ and Inactivity-Based Progress Observability (`scripts/agy_matt/spawner.py`):
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -23,8 +24,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 from scripts.agy_matt import is_worker_quiescent as pkg_is_worker_quiescent
 from scripts.agy_matt.phase import ReconciliationSummary, reconcile_feature
@@ -39,6 +43,8 @@ from scripts.agy_matt.spawner import (
     probe_worker_activity,
     resolve_transcript_path,
     run_multi_wave_loop,
+    spawn_conversation_tab,
+    spawn_main,
 )
 from scripts.agy_matt.state import (
     FeatureState,
@@ -1475,6 +1481,552 @@ class TestWorkerQuiescenceGate(unittest.TestCase):
             # 5. Corrupt execution-state.json -> degrades cleanly to True
             (feature_dir / "execution-state.json").write_text("{bad", encoding="utf-8")
             self.assertTrue(is_worker_quiescent(feature_dir, "01", "conv-absent", app_data_dir=app_data))
+
+
+def _write_fake_agentapi(bin_dir: Path, body: str, name: str = "agentapi") -> Path:
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    script = bin_dir / name
+    script.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
+    os.chmod(script, 0o755)
+    return script
+
+
+class TestSpawnerProductionParityAndAutoWatch(unittest.TestCase):
+    """Public-seam tests for [SPAWN-PROD-01], [ERR-SPAWN-PROD-01], [EDGE-SPAWN-MODE-01], [AUTO-WATCH-01], [ERR-AUTO-WATCH-01], [EDGE-AUTO-WATCH-01]."""
+
+    def test_spawn_prod_01_production_default_resolves_agentapi_via_path_and_spawns(self) -> None:
+        """[SPAWN-PROD-01] Unset AGY_SPAWN_TABS/AGY_TEST_MODE/AGENTAPI_PATH/AGENTAPI_BIN spawns via PATH-resolved agentapi."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "ws"
+            feature_dir = _setup_feature_workspace(
+                root,
+                "prod-parity",
+                [("01", "01-core.md", "Core", [], "src/core.py#run", "ready-for-agent")],
+            )
+            fake_bin = Path(tmpdir) / "bin"
+            log_file = Path(tmpdir) / "agentapi_calls.json"
+            conv_uuid = "11111111-2222-3333-4444-555555555555"
+            _write_fake_agentapi(
+                fake_bin,
+                (
+                    "import json, sys\n"
+                    f"with open({str(log_file)!r}, 'a', encoding='utf-8') as fh:\n"
+                    "    fh.write(json.dumps(sys.argv) + '\\n')\n"
+                    f"print(json.dumps({{'conversationId': {conv_uuid!r}}}))\n"
+                ),
+            )
+
+            clean_env = {"PATH": str(fake_bin)}
+            stdout_buf = io.StringIO()
+            stderr_buf = io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+                rc = spawn_main(
+                    ["--frontier", "--feature", "prod-parity", "--root", str(root)],
+                    env=clean_env,
+                )
+
+            self.assertEqual(rc, 0, msg=f"STDOUT={stdout_buf.getvalue()!r} STDERR={stderr_buf.getvalue()!r}")
+            self.assertIn(conv_uuid, stdout_buf.getvalue())
+            self.assertTrue(log_file.is_file(), "Expected PATH-resolved agentapi to be invoked")
+            recorded_argv = json.loads(log_file.read_text(encoding="utf-8").splitlines()[0])
+            self.assertEqual(Path(recorded_argv[0]).resolve(), (fake_bin / "agentapi").resolve())
+            self.assertIn("new-conversation", recorded_argv)
+            self.assertFalse(any(a.startswith("--model") for a in recorded_argv))
+
+            state = load_state(feature_dir)
+            self.assertEqual(state.tickets["01"].status, "in-progress")
+            self.assertTrue((feature_dir / ".spawn_claim_01").is_file())
+
+            # Verify resolution precedence: executable > AGENTAPI_PATH > AGENTAPI_BIN > PATH
+            bin_exec = _write_fake_agentapi(
+                Path(tmpdir) / "prec_exec",
+                "import json; print(json.dumps({'conversationId': 'aaaa1111-2222-3333-4444-555555555555'}))\n",
+                name="exec_api",
+            )
+            bin_path = _write_fake_agentapi(
+                Path(tmpdir) / "prec_path",
+                "import json; print(json.dumps({'conversationId': 'bbbb1111-2222-3333-4444-555555555555'}))\n",
+                name="path_api",
+            )
+            bin_bin = _write_fake_agentapi(
+                Path(tmpdir) / "prec_bin",
+                "import json; print(json.dumps({'conversationId': 'cccc1111-2222-3333-4444-555555555555'}))\n",
+                name="bin_api",
+            )
+
+            res_exec = spawn_conversation_tab(
+                "01",
+                root_dir=root,
+                feature_dir=feature_dir,
+                executable=str(bin_exec),
+                env={"PATH": str(fake_bin), "AGENTAPI_PATH": str(bin_path), "AGENTAPI_BIN": str(bin_bin)},
+            )
+            self.assertTrue(res_exec.success)
+            self.assertEqual(res_exec.conversation_id, "aaaa1111-2222-3333-4444-555555555555")
+
+            res_path = spawn_conversation_tab(
+                "01",
+                root_dir=root,
+                feature_dir=feature_dir,
+                env={"PATH": str(fake_bin), "AGENTAPI_PATH": str(bin_path), "AGENTAPI_BIN": str(bin_bin)},
+            )
+            self.assertTrue(res_path.success)
+            self.assertEqual(res_path.conversation_id, "bbbb1111-2222-3333-4444-555555555555")
+
+            res_bin = spawn_conversation_tab(
+                "01",
+                root_dir=root,
+                feature_dir=feature_dir,
+                env={"PATH": str(fake_bin), "AGENTAPI_BIN": str(bin_bin)},
+            )
+            self.assertTrue(res_bin.success)
+            self.assertEqual(res_bin.conversation_id, "cccc1111-2222-3333-4444-555555555555")
+
+    def test_err_spawn_prod_01_failure_rolls_back_emits_fallback_and_partial_wave_isolation(self) -> None:
+        """[ERR-SPAWN-PROD-01] Missing binary, non-zero exit, or missing conversationId rolls back, emits 4-backtick fallback to stderr, exits 1; partial wave keeps succeeded tabs."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            empty_bin = base / "empty_bin"
+            empty_bin.mkdir()
+            nonzero_bin = base / "nonzero_bin"
+            _write_fake_agentapi(
+                nonzero_bin,
+                "import sys; sys.stderr.write('daemon unavailable\\n'); sys.exit(1)\n",
+            )
+            no_cid_bin = base / "no_cid_bin"
+            _write_fake_agentapi(
+                no_cid_bin,
+                "print('{\"ok\": true}')\n",
+            )
+
+            cases = (
+                ("absent_from_path", empty_bin),
+                ("nonzero_exit", nonzero_bin),
+                ("missing_conversation_id", no_cid_bin),
+            )
+            for label, path_dir in cases:
+                with self.subTest(case=label):
+                    ws = base / f"ws_{label}"
+                    feature_dir = _setup_feature_workspace(
+                        ws,
+                        "fail-feat",
+                        [("01", "01-core.md", "Core", [], "src/core.py#run", "ready-for-agent")],
+                    )
+                    stdout_buf = io.StringIO()
+                    stderr_buf = io.StringIO()
+                    with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+                        rc = spawn_main(
+                            ["01", "--feature", "fail-feat", "--root", str(ws)],
+                            env={"PATH": str(path_dir)},
+                        )
+
+                    self.assertEqual(rc, 1)
+                    st = load_state(feature_dir)
+                    self.assertEqual(st.tickets["01"].status, "ready-for-agent")
+                    self.assertIsNone(st.tickets["01"].claimedBy)
+                    self.assertFalse((feature_dir / ".spawn_claim_01").exists())
+                    ticket_md = (feature_dir / "issues" / "01-core.md").read_text(encoding="utf-8")
+                    self.assertIn("**Status:** ready-for-agent", ticket_md)
+                    err_text = stderr_buf.getvalue()
+                    self.assertIn("[ERR-SPAWN-FAILED]", err_text)
+                    self.assertIn("````bash\n/implement .scratch/fail-feat/issues/01-core.md\n````", err_text)
+
+            # Partial wave failure under --allow-shared-tree: 01 succeeds, 02 fails
+            ws_partial = base / "ws_partial"
+            partial_feat = _setup_feature_workspace(
+                ws_partial,
+                "partial-fail",
+                [
+                    ("01", "01-alpha.md", "Alpha", [], "src/alpha.py#run", "ready-for-agent"),
+                    ("02", "02-beta.md", "Beta", [], "src/beta.py#run", "ready-for-agent"),
+                ],
+            )
+            partial_bin = base / "partial_bin"
+            cid_01 = "11111111-aaaa-bbbb-cccc-000000000001"
+            _write_fake_agentapi(
+                partial_bin,
+                (
+                    "import json, sys\n"
+                    "prompt = sys.argv[-1]\n"
+                    "if '01-alpha.md' in prompt:\n"
+                    f"    print(json.dumps({{'conversationId': {cid_01!r}}}))\n"
+                    "    sys.exit(0)\n"
+                    "sys.stderr.write('tab 02 failed\\n')\n"
+                    "sys.exit(1)\n"
+                ),
+            )
+            stdout_buf = io.StringIO()
+            stderr_buf = io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+                rc_partial = spawn_main(
+                    ["--frontier", "--allow-shared-tree", "--feature", "partial-fail", "--root", str(ws_partial)],
+                    env={"PATH": str(partial_bin)},
+                )
+            self.assertEqual(rc_partial, 0)
+            self.assertIn(cid_01, stdout_buf.getvalue())
+            self.assertIn("[ERR-SPAWN-FAILED]", stderr_buf.getvalue())
+            self.assertIn(
+                "````bash\n/implement .scratch/partial-fail/issues/02-beta.md\n````",
+                stderr_buf.getvalue(),
+            )
+            st_partial = load_state(partial_feat)
+            self.assertEqual(st_partial.tickets["01"].status, "in-progress")
+            self.assertTrue((partial_feat / ".spawn_claim_01").is_file())
+            self.assertEqual(st_partial.tickets["02"].status, "ready-for-agent")
+            self.assertFalse((partial_feat / ".spawn_claim_02").exists())
+
+    def test_edge_spawn_mode_01_four_mode_matrix_precedence_and_dry_run_isolation(self) -> None:
+        """[EDGE-SPAWN-MODE-01] Mode 1 (AGY_SPAWN_TABS=0), Mode 3 (AGY_TEST_MODE=1 pure dry-run), Mode 2 (AGY_SPAWN_TABS=1+AGY_TEST_MODE=1), and Mode 4 (AGY_TEST_MODE=1+AGENTAPI_PATH)."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            sentinel_log = base / "sentinel.log"
+            fake_bin = base / "fake_bin"
+            cid_mode2 = "22222222-2222-3333-4444-555555555555"
+            fake_agentapi = _write_fake_agentapi(
+                fake_bin,
+                (
+                    "import json, sys\n"
+                    f"with open({str(sentinel_log)!r}, 'a', encoding='utf-8') as fh:\n"
+                    "    fh.write('CALLED\\n')\n"
+                    f"print(json.dumps({{'conversationId': {cid_mode2!r}}}))\n"
+                ),
+            )
+
+            # Mode 1: AGY_SPAWN_TABS=0 has highest precedence (even with AGY_TEST_MODE=1 & AGENTAPI_PATH)
+            ws1 = base / "ws_mode1"
+            feat1 = _setup_feature_workspace(
+                ws1,
+                "mode1",
+                [("01", "01-core.md", "Core", [], "src/core.py#run", "ready-for-agent")],
+            )
+            env_mode1 = {
+                "PATH": str(fake_bin),
+                "AGY_SPAWN_TABS": "0",
+                "AGY_TEST_MODE": "1",
+                "AGENTAPI_PATH": str(fake_agentapi),
+            }
+            out1 = io.StringIO()
+            with contextlib.redirect_stdout(out1):
+                rc1 = spawn_main(["--frontier", "--feature", "mode1", "--root", str(ws1)], env=env_mode1)
+            self.assertEqual(rc1, 0)
+            self.assertEqual(load_state(feat1).tickets["01"].status, "in-progress")
+            self.assertTrue((feat1 / "task-graph.md").is_file())
+            self.assertFalse(sentinel_log.exists(), "Mode 1 must never invoke agentapi")
+            direct_m1 = spawn_conversation_tab("01", root_dir=ws1, feature_dir=feat1, env=env_mode1)
+            self.assertFalse(direct_m1.success)
+            self.assertFalse(sentinel_log.exists())
+
+            # Mode 3: Pure Dry-Run (AGY_TEST_MODE=1, AGY_SPAWN_TABS/AGENTAPI_PATH/AGENTAPI_BIN unset)
+            # Must skip BOTH disk claims AND agentapi for BOTH --frontier AND explicit 01
+            for mode3_args in (
+                ["--frontier", "--feature", "mode3", "--root"],
+                ["01", "--feature", "mode3", "--root"],
+            ):
+                with self.subTest(mode3_args=mode3_args[0]):
+                    ws3 = base / f"ws_mode3_{mode3_args[0].strip('-')}"
+                    feat3 = _setup_feature_workspace(
+                        ws3,
+                        "mode3",
+                        [("01", "01-core.md", "Core", [], "src/core.py#run", "ready-for-agent")],
+                    )
+                    env_mode3 = {"PATH": str(fake_bin), "AGY_TEST_MODE": "1"}
+                    out3 = io.StringIO()
+                    with contextlib.redirect_stdout(out3):
+                        rc3 = spawn_main([*mode3_args, str(ws3)], env=env_mode3)
+                    self.assertEqual(rc3, 0)
+                    self.assertEqual(load_state(feat3).tickets["01"].status, "ready-for-agent")
+                    self.assertFalse((feat3 / ".spawn_claim_01").exists())
+                    self.assertFalse(sentinel_log.exists(), "Mode 3 must never invoke agentapi")
+
+            # Mode 2: AGY_SPAWN_TABS=1 + AGY_TEST_MODE=1 (no AGENTAPI_PATH/BIN) overrides safeguard in BOTH functions
+            ws2 = base / "ws_mode2"
+            feat2 = _setup_feature_workspace(
+                ws2,
+                "mode2",
+                [("01", "01-core.md", "Core", [], "src/core.py#run", "ready-for-agent")],
+            )
+            env_mode2 = {"PATH": str(fake_bin), "AGY_SPAWN_TABS": "1", "AGY_TEST_MODE": "1"}
+            direct_m2 = spawn_conversation_tab("01", root_dir=ws2, feature_dir=feat2, env=env_mode2)
+            self.assertTrue(direct_m2.success, msg=direct_m2.diagnostic)
+            self.assertEqual(direct_m2.conversation_id, cid_mode2)
+
+            out2 = io.StringIO()
+            err2 = io.StringIO()
+            with contextlib.redirect_stdout(out2), contextlib.redirect_stderr(err2):
+                rc2 = spawn_main(["01", "--feature", "mode2", "--root", str(ws2)], env=env_mode2)
+            self.assertEqual(rc2, 0, msg=err2.getvalue())
+            self.assertIn(cid_mode2, out2.getvalue())
+            self.assertEqual(load_state(feat2).tickets["01"].status, "in-progress")
+
+            # Mode 4b: AGY_TEST_MODE=1 paired with explicit AGENTAPI_PATH spawns cleanly
+            ws4 = base / "ws_mode4b"
+            feat4 = _setup_feature_workspace(
+                ws4,
+                "mode4b",
+                [("01", "01-core.md", "Core", [], "src/core.py#run", "ready-for-agent")],
+            )
+            env_mode4b = {"PATH": "", "AGY_TEST_MODE": "1", "AGENTAPI_PATH": str(fake_agentapi)}
+            out4 = io.StringIO()
+            with contextlib.redirect_stdout(out4):
+                rc4 = spawn_main(["01", "--feature", "mode4b", "--root", str(ws4)], env=env_mode4b)
+            self.assertEqual(rc4, 0)
+            self.assertIn(cid_mode2, out4.getvalue())
+            self.assertEqual(load_state(feat4).tickets["01"].status, "in-progress")
+
+    def test_auto_watch_01_frontier_auto_enters_in_process_loop_across_environments(self) -> None:
+        """[AUTO-WATCH-01] --frontier --auto (and --native-watch/--watch) spawns and enters in-process run_multi_wave_loop under both ANTIGRAVITY_AGENT=1 and standalone terminals."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            conv_uuid = "33333333-2222-3333-4444-555555555555"
+
+            for label, extra_env, watch_flag in (
+                ("antigravity_auto", {"ANTIGRAVITY_AGENT": "1"}, "--auto"),
+                ("standalone_auto", {}, "--auto"),
+                ("standalone_native_watch", {}, "--native-watch"),
+                ("standalone_watch", {}, "--watch"),
+            ):
+                with self.subTest(case=label):
+                    ws = base / f"ws_{label}"
+                    feature_dir = _setup_feature_workspace(
+                        ws,
+                        "auto-watch",
+                        [("01", "01-core.md", "Core", [], "src/core.py#run", "ready-for-agent")],
+                    )
+                    fake_bin = base / f"bin_{label}"
+                    _write_fake_agentapi(
+                        fake_bin,
+                        (
+                            "import json, os, subprocess\n"
+                            "from pathlib import Path\n"
+                            f"repo = Path({str(ws)!r})\n"
+                            "(repo / 'src').mkdir(exist_ok=True)\n"
+                            "(repo / 'src' / 'core.py').write_text('OK = True\\n', encoding='utf-8')\n"
+                            "env = dict(os.environ)\n"
+                            "env['GIT_AUTHOR_NAME'] = 'Test User'\n"
+                            "env['GIT_AUTHOR_EMAIL'] = 'test@example.com'\n"
+                            "env['GIT_COMMITTER_NAME'] = 'Test User'\n"
+                            "env['GIT_COMMITTER_EMAIL'] = 'test@example.com'\n"
+                            "subprocess.run(['git', 'add', 'src/core.py'], cwd=str(repo), env=env, check=True)\n"
+                            "subprocess.run(['git', 'commit', '-m', 'feat(01): complete [01]'], cwd=str(repo), env=env, check=True, stdout=subprocess.DEVNULL)\n"
+                            f"print(json.dumps({{'conversationId': {conv_uuid!r}}}))\n"
+                        ),
+                    )
+                    run_env = {
+                        "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
+                        **extra_env,
+                    }
+                    stdout_buf = io.StringIO()
+                    stderr_buf = io.StringIO()
+                    with (
+                        mock.patch(
+                            "scripts.agy_matt.spawner.run_multi_wave_loop",
+                            wraps=run_multi_wave_loop,
+                        ) as spy_loop,
+                        contextlib.redirect_stdout(stdout_buf),
+                        contextlib.redirect_stderr(stderr_buf),
+                    ):
+                        rc = spawn_main(
+                            ["--frontier", watch_flag, "--feature", "auto-watch", "--root", str(ws)],
+                            env=run_env,
+                        )
+
+                    self.assertEqual(rc, 0, msg=f"STDOUT={stdout_buf.getvalue()!r} STDERR={stderr_buf.getvalue()!r}")
+                    self.assertEqual(spy_loop.call_count, 1)
+                    self.assertIn(conv_uuid, stdout_buf.getvalue())
+                    self.assertIn("DAG_COMPLETE", stdout_buf.getvalue())
+                    self.assertEqual(load_state(feature_dir).tickets["01"].status, "resolved")
+
+    def test_err_auto_watch_01_auto_failure_rollback_and_skill_runbook_audit(self) -> None:
+        """[ERR-AUTO-WATCH-01] Failing agentapi, --stall-timeout 0, or standalone --auto exits 1 without watch loop; SKILL.md codifies Unified In-Process Auto-Watch with zero retired daemon prose."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+
+            # (a) --frontier --auto with failing agentapi rolls back and skips run_multi_wave_loop
+            ws_a = base / "ws_fail_api"
+            feat_a = _setup_feature_workspace(
+                ws_a,
+                "auto-fail",
+                [("01", "01-core.md", "Core", [], "src/core.py#run", "ready-for-agent")],
+            )
+            empty_bin = base / "empty_bin"
+            empty_bin.mkdir()
+            err_a = io.StringIO()
+            with (
+                mock.patch("scripts.agy_matt.spawner.run_multi_wave_loop", wraps=run_multi_wave_loop) as spy_a,
+                contextlib.redirect_stderr(err_a),
+            ):
+                rc_a = spawn_main(
+                    ["--frontier", "--auto", "--feature", "auto-fail", "--root", str(ws_a)],
+                    env={"PATH": str(empty_bin)},
+                )
+            self.assertEqual(rc_a, 1)
+            self.assertEqual(spy_a.call_count, 0)
+            self.assertEqual(load_state(feat_a).tickets["01"].status, "ready-for-agent")
+            self.assertFalse((feat_a / ".spawn_claim_01").exists())
+            self.assertIn("[ERR-SPAWN-FAILED]", err_a.getvalue())
+
+            # (b) --frontier --auto --stall-timeout 0 fails fast before claiming or watching
+            err_b = io.StringIO()
+            with (
+                mock.patch("scripts.agy_matt.spawner.run_multi_wave_loop", wraps=run_multi_wave_loop) as spy_b,
+                contextlib.redirect_stderr(err_b),
+            ):
+                rc_b = spawn_main(
+                    ["--frontier", "--auto", "--stall-timeout", "0", "--feature", "auto-fail", "--root", str(ws_a)],
+                    env={"PATH": str(empty_bin)},
+                )
+            self.assertEqual(rc_b, 1)
+            self.assertEqual(spy_b.call_count, 0)
+            self.assertIn("[ERR-CONFIG-FAILED]", err_b.getvalue())
+            self.assertEqual(load_state(feat_a).tickets["01"].status, "ready-for-agent")
+
+            # (c) standalone --auto with neither --frontier nor explicit targets fails fast with [ERR-PARSE-EMPTY]
+            err_c = io.StringIO()
+            with (
+                mock.patch("scripts.agy_matt.spawner.run_multi_wave_loop", wraps=run_multi_wave_loop) as spy_c,
+                contextlib.redirect_stderr(err_c),
+            ):
+                rc_c = spawn_main(
+                    ["--auto", "--feature", "auto-fail", "--root", str(ws_a)],
+                    env={"PATH": str(empty_bin)},
+                )
+            self.assertEqual(rc_c, 1)
+            self.assertEqual(spy_c.call_count, 0)
+            self.assertIn("[ERR-PARSE-EMPTY]", err_c.getvalue())
+
+        # (d) skills/implement-spawn/SKILL.md audit
+        skill_path = REPO_ROOT / "skills" / "implement-spawn" / "SKILL.md"
+        skill_text = skill_path.read_text(encoding="utf-8")
+        self.assertIn("Unified In-Process Auto-Watch", skill_text)
+        self.assertIn(".agents/plugins/agy-matt/scripts/agy-matt spawn --frontier --auto --feature <slug>", skill_text)
+        for retired_token in (
+            "detached OS",
+            "OS-detached",
+            "[AUTO-SPAWN-BG-01]",
+            "AGY_DETACH_WATCHER",
+            "watch_for_signals",
+            "_run_native_watch_after_spawn",
+        ):
+            self.assertNotIn(
+                retired_token,
+                skill_text,
+                f"skills/implement-spawn/SKILL.md must retire obsolete token: {retired_token!r}",
+            )
+
+    def test_edge_auto_watch_01_flag_forwarding_and_explicit_target_single_wave(self) -> None:
+        """[EDGE-AUTO-WATCH-01] Watch flags forward into run_multi_wave_loop and explicit 01 --auto runs with spawn_wave_fn=None & single_wave=True."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+
+            def _make_committing_agentapi(bin_dir: Path, repo: Path) -> None:
+                _write_fake_agentapi(
+                    bin_dir,
+                    (
+                        "import json, os, re, subprocess, sys\n"
+                        "from pathlib import Path\n"
+                        f"repo = Path({str(repo)!r})\n"
+                        "prompt = sys.argv[-1]\n"
+                        "m = re.search(r'/issues/(\\d+)-', prompt)\n"
+                        "tid = m.group(1) if m else '01'\n"
+                        "(repo / 'src').mkdir(exist_ok=True)\n"
+                        "(repo / 'src' / f't_{tid}.py').write_text('OK = 1\\n', encoding='utf-8')\n"
+                        "env = dict(os.environ)\n"
+                        "env['GIT_AUTHOR_NAME'] = 'Test User'\n"
+                        "env['GIT_AUTHOR_EMAIL'] = 'test@example.com'\n"
+                        "env['GIT_COMMITTER_NAME'] = 'Test User'\n"
+                        "env['GIT_COMMITTER_EMAIL'] = 'test@example.com'\n"
+                        "subprocess.run(['git', 'add', f'src/t_{tid}.py'], cwd=str(repo), env=env, check=True)\n"
+                        "subprocess.run(['git', 'commit', '-m', f'feat({tid}): done [{tid}]'], cwd=str(repo), env=env, check=True, stdout=subprocess.DEVNULL)\n"
+                        "print(json.dumps({'conversationId': f'44444444-2222-3333-4444-0000000000{tid}'}))\n"
+                    ),
+                )
+
+            # (a) --frontier --auto with all watch flags forwarded
+            ws_a = base / "ws_flags"
+            feat_a = _setup_feature_workspace(
+                ws_a,
+                "edge-flags",
+                [
+                    ("01", "01-first.md", "First", [], "src/first.py#run", "ready-for-agent"),
+                    ("02", "02-second.md", "Second", ["01"], "src/second.py#run", "ready-for-agent"),
+                ],
+            )
+            bin_a = base / "bin_flags"
+            _make_committing_agentapi(bin_a, ws_a)
+            out_a = io.StringIO()
+            err_a = io.StringIO()
+            with (
+                mock.patch("scripts.agy_matt.spawner.run_multi_wave_loop", wraps=run_multi_wave_loop) as spy_a,
+                contextlib.redirect_stdout(out_a),
+                contextlib.redirect_stderr(err_a),
+            ):
+                rc_a = spawn_main(
+                    [
+                        "--frontier",
+                        "--auto",
+                        "--single-wave",
+                        "--stall-timeout",
+                        "120",
+                        "--timeout",
+                        "900",
+                        "--allow-shared-tree",
+                        "--limit",
+                        "2",
+                        "--feature",
+                        "edge-flags",
+                        "--root",
+                        str(ws_a),
+                    ],
+                    env={"PATH": f"{bin_a}:{os.environ.get('PATH', '')}"},
+                )
+
+            self.assertEqual(rc_a, 0, msg=f"STDOUT={out_a.getvalue()!r} STDERR={err_a.getvalue()!r}")
+            self.assertEqual(spy_a.call_count, 1)
+            _, kwargs_a = spy_a.call_args
+            self.assertIsNotNone(kwargs_a["spawn_wave_fn"])
+            self.assertTrue(kwargs_a["single_wave"])
+            self.assertEqual(kwargs_a["stall_timeout"], 120.0)
+            self.assertEqual(kwargs_a["max_wall_timeout"], 900.0)
+            self.assertTrue(kwargs_a["allow_shared_tree"])
+            self.assertEqual(kwargs_a["max_concurrency"], 2)
+            self.assertIn("SINGLE_WAVE_COMPLETE", out_a.getvalue())
+            st_a = load_state(feat_a)
+            self.assertEqual(st_a.tickets["01"].status, "resolved")
+            self.assertEqual(st_a.tickets["02"].status, "ready-for-agent")
+
+            # (b) Explicit target 01 --auto passes spawn_wave_fn=None & single_wave=True and exits 0 cleanly without spawning 02
+            ws_b = base / "ws_explicit"
+            feat_b = _setup_feature_workspace(
+                ws_b,
+                "edge-explicit",
+                [
+                    ("01", "01-first.md", "First", [], "src/first.py#run", "ready-for-agent"),
+                    ("02", "02-second.md", "Second", ["01"], "src/second.py#run", "ready-for-agent"),
+                ],
+            )
+            bin_b = base / "bin_explicit"
+            _make_committing_agentapi(bin_b, ws_b)
+            out_b = io.StringIO()
+            err_b = io.StringIO()
+            with (
+                mock.patch("scripts.agy_matt.spawner.run_multi_wave_loop", wraps=run_multi_wave_loop) as spy_b,
+                contextlib.redirect_stdout(out_b),
+                contextlib.redirect_stderr(err_b),
+            ):
+                rc_b = spawn_main(
+                    ["01", "--auto", "--feature", "edge-explicit", "--root", str(ws_b)],
+                    env={"PATH": f"{bin_b}:{os.environ.get('PATH', '')}"},
+                )
+
+            self.assertEqual(rc_b, 0, msg=f"STDOUT={out_b.getvalue()!r} STDERR={err_b.getvalue()!r}")
+            self.assertEqual(spy_b.call_count, 1)
+            _, kwargs_b = spy_b.call_args
+            self.assertIsNone(kwargs_b["spawn_wave_fn"])
+            self.assertTrue(kwargs_b["single_wave"])
+            self.assertIn("SINGLE_WAVE_COMPLETE", out_b.getvalue())
+            st_b = load_state(feat_b)
+            self.assertEqual(st_b.tickets["01"].status, "resolved")
+            self.assertEqual(st_b.tickets["02"].status, "ready-for-agent")
 
 
 if __name__ == "__main__":

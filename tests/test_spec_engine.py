@@ -1710,6 +1710,367 @@ class TestSpecDriftChecker(unittest.TestCase):
             self.assertTrue(all_rep["errors"])
             self.assertTrue(all_rep["findings"])
 
+    def test_drift_03_nested_ephemeral_paths_and_drift_ignore_directive(self) -> None:
+        """[DRIFT-03] Nested ephemeral path segments and active <!-- drift-ignore --> lines exempt path/symbol checks only."""
+        # Verify _mask_markdown_exemptions supports mask_html_comments=False while preserving default=True
+        comment_md = "before `<!-- drift-ignore -->` <!-- drift-ignore -->\n"
+        self.assertNotIn("drift-ignore", _mask_markdown_exemptions(comment_md))
+        preserved = _mask_markdown_exemptions(
+            comment_md, mask_inline_code=True, mask_html_comments=False
+        )
+        self.assertEqual(preserved.count("\n"), comment_md.count("\n"))
+        self.assertEqual(preserved.count("drift-ignore"), 1)
+        self.assertIn("<!-- drift-ignore -->", preserved)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            (ws / "scripts" / "core").mkdir(parents=True)
+            (ws / "scripts" / "core" / "mod.py").write_text(
+                "def real_sym() -> None:\n    pass\n",
+                encoding="utf-8",
+            )
+            (ws / "docs" / "specs" / "ephem").mkdir(parents=True)
+            spec_lines = [
+                "# Spec: Ephemeral And Ignore",
+                "Domain: ephem",
+                "",
+                "## Requirements",
+                "### Requirement: Drift Exemptions",
+                "Nested ephemeral refs `docs/.scratch/missing.md`, `pkg/.agents/tmp.md`, and `a/b/.worktrees/w1/foo.py` are ignored.",
+                "Illustrative prose mentions `src/app.ts` and `scripts/core/mod.py#NonExistentSym` <!-- drift-ignore -->",
+                "Case-insensitive ignore mentions `src/legacy.ts` <!--   DRIFT-IGNORE  -->",
+                "Adjacent non-annotated line references `src/real_missing.ts` and `docs/.scratchpad/still_missing.md`.",
+                "Non-annotated symbol seam: `scripts/core/mod.py#AlsoMissing`",
+            ]
+            (ws / "docs" / "specs" / "ephem" / "spec.md").write_text(
+                "\n".join(spec_lines) + "\n", encoding="utf-8"
+            )
+
+            report = SpecDriftChecker().check_spec_file(
+                "docs/specs/ephem/spec.md", workspace_root=ws
+            )
+            self.assertEqual(report["status"], "DRIFT_DETECTED")
+            self.assertEqual(report["exit_code"], 2)
+            self.assertEqual(report["errors"], [])
+
+            observed = {(f["category"], f["target"], f["line"]) for f in report["findings"]}
+            self.assertEqual(
+                observed,
+                {
+                    ("missing_path", "src/real_missing.ts", 9),
+                    ("missing_path", "docs/.scratchpad/still_missing.md", 9),
+                    ("missing_symbol", "scripts/core/mod.py#AlsoMissing", 10),
+                },
+            )
+
+        # (c) Reconciled live agy-matt living spec exits 0 CLEAN with drift_count 0
+        proc_live = self._run_cli(
+            ["spec", "drift", "agy-matt", "--root", str(REPO_ROOT), "--json"]
+        )
+        self.assertEqual(
+            proc_live.returncode, 0, f"STDOUT: {proc_live.stdout}\nSTDERR: {proc_live.stderr}"
+        )
+        live_payload = json.loads(proc_live.stdout)
+        self.assertEqual(live_payload["status"], "CLEAN")
+        self.assertEqual(live_payload["exit_code"], 0)
+        self.assertEqual(live_payload["drift_count"], 0)
+        self.assertEqual(live_payload["checked_specs"], ["docs/specs/agy-matt/spec.md"])
+        self.assertEqual(live_payload["findings"], [])
+        self.assertEqual(live_payload["errors"], [])
+
+    def test_edge_drift_02_drift_ignore_security_and_boundaries(self) -> None:
+        """[EDGE-DRIFT-02] drift-ignore never suppresses lingering assumption tags and never triggers from fences or inline backticks."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            (ws / "docs" / "specs" / "edge").mkdir(parents=True)
+            spec_lines = [
+                "# Spec: Edge Boundaries",
+                "Domain: edge",
+                "",
+                "## Requirements",
+                "### Requirement: Directive Security",
+                "Line with `src/fake.py` and bare [⚠️ UNVERIFIED] tag <!-- drift-ignore -->",
+                "Line with `src/fake2.py` and bare [⏳ ACK] tag <!-- drift-ignore -->",
+                "```markdown",
+                "<!-- drift-ignore -->",
+                "```",
+                "Prose after fence referencing `src/also_missing.py`.",
+                "Prose documenting `<!-- drift-ignore -->` alongside real missing `src/unexempted.py`.",
+                "Prose documenting `` `<!-- drift-ignore -->` `` alongside real missing `src/unexempted2.py`.",
+            ]
+            (ws / "docs" / "specs" / "edge" / "spec.md").write_text(
+                "\n".join(spec_lines) + "\n", encoding="utf-8"
+            )
+
+            report = SpecDriftChecker().check_spec_file(
+                "docs/specs/edge/spec.md", workspace_root=ws
+            )
+            self.assertEqual(report["status"], "DRIFT_DETECTED")
+            self.assertEqual(report["exit_code"], 2)
+            self.assertEqual(report["errors"], [])
+
+            observed = {(f["category"], f["target"], f["line"]) for f in report["findings"]}
+            self.assertEqual(
+                observed,
+                {
+                    ("lingering_assumption_tag", "[⚠️ UNVERIFIED]", 6),
+                    ("lingering_assumption_tag", "[⏳ ACK]", 7),
+                    ("missing_path", "src/also_missing.py", 11),
+                    ("missing_path", "src/unexempted.py", 12),
+                    ("missing_path", "src/unexempted2.py", 13),
+                },
+            )
+
+    def test_err_drift_03_bounded_inspection_and_checked_specs(self) -> None:
+        """[ERR-DRIFT-03] Enforces exact 2 MiB spec / 5 MiB seam pre-read ceilings, deduplicated errors, and excludes failed reads from checked_specs."""
+        self.assertEqual(SpecDriftChecker.MAX_SPEC_BYTES, 2 * 1024 * 1024)
+        self.assertEqual(SpecDriftChecker.MAX_SEAM_SOURCE_BYTES, 5 * 1024 * 1024)
+
+        checker = SpecDriftChecker()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            (ws / "scripts" / "seams").mkdir(parents=True)
+            (ws / "src" / "seams").mkdir(parents=True)
+
+            # (a) Living Spec exact MAX_SPEC_BYTES (accepted) vs MAX_SPEC_BYTES + 1 (rejected pre-read)
+            spec_header = (
+                b"# Spec: Exact Size\nDomain: exact\n\n## Requirements\n"
+                b"### Requirement: Exact\nClean.\n"
+            )
+            exact_spec = ws / "docs" / "specs" / "exact" / "spec.md"
+            exact_spec.parent.mkdir(parents=True)
+            exact_spec.write_bytes(
+                spec_header + b" " * (SpecDriftChecker.MAX_SPEC_BYTES - len(spec_header))
+            )
+            self.assertEqual(exact_spec.stat().st_size, SpecDriftChecker.MAX_SPEC_BYTES)
+
+            rep_exact = checker.check_spec_file("docs/specs/exact/spec.md", workspace_root=ws)
+            self.assertEqual(rep_exact["status"], "CLEAN", rep_exact)
+            self.assertEqual(rep_exact["exit_code"], 0)
+            self.assertEqual(rep_exact["checked_specs"], ["docs/specs/exact/spec.md"])
+            self.assertEqual(rep_exact["errors"], [])
+
+            # Oversized spec containing invalid UTF-8 bytes must fail on size limit BEFORE read_bytes()/decode()
+            big_spec = ws / "docs" / "specs" / "oversized" / "spec.md"
+            big_spec.parent.mkdir(parents=True)
+            big_spec.write_bytes(b"\xff" * (SpecDriftChecker.MAX_SPEC_BYTES + 1))
+            self.assertEqual(big_spec.stat().st_size, SpecDriftChecker.MAX_SPEC_BYTES + 1)
+
+            rep_big = checker.check_spec_file("docs/specs/oversized/spec.md", workspace_root=ws)
+            self.assertEqual(rep_big["status"], "ERROR")
+            self.assertEqual(rep_big["exit_code"], 1)
+            self.assertEqual(rep_big["checked_specs"], [])
+            self.assertEqual(len(rep_big["errors"]), 1)
+            self.assertIn("2097152", rep_big["errors"][0])
+            self.assertNotIn("utf-8", rep_big["errors"][0].lower())
+
+            proc_big = self._run_cli(
+                ["spec", "drift", "oversized", "--root", str(ws), "--json"]
+            )
+            self.assertEqual(proc_big.returncode, 1, proc_big.stdout + proc_big.stderr)
+            big_payload = json.loads(proc_big.stdout)
+            self.assertEqual(big_payload["status"], "ERROR")
+            self.assertEqual(big_payload["exit_code"], 1)
+            self.assertEqual(big_payload["checked_specs"], [])
+            self.assertEqual(len(big_payload["errors"]), 1)
+
+            # (b) .py and .ts seam sources at exact MAX_SEAM_SOURCE_BYTES (accepted) vs +1 (rejected once when referenced twice)
+            py_exact = ws / "scripts" / "seams" / "exact_mod.py"
+            py_prefix = b"def exact_py_fn() -> None:\n    pass\n#"
+            py_exact.write_bytes(
+                py_prefix + b"a" * (SpecDriftChecker.MAX_SEAM_SOURCE_BYTES - len(py_prefix))
+            )
+            self.assertEqual(py_exact.stat().st_size, SpecDriftChecker.MAX_SEAM_SOURCE_BYTES)
+
+            ts_exact = ws / "src" / "seams" / "exact_mod.ts"
+            ts_prefix = b"export function exactTsFn(): void {}\n//"
+            ts_exact.write_bytes(
+                ts_prefix + b"a" * (SpecDriftChecker.MAX_SEAM_SOURCE_BYTES - len(ts_prefix))
+            )
+            self.assertEqual(ts_exact.stat().st_size, SpecDriftChecker.MAX_SEAM_SOURCE_BYTES)
+
+            seam_ok_spec = ws / "docs" / "specs" / "seam-ok" / "spec.md"
+            seam_ok_spec.parent.mkdir(parents=True)
+            seam_ok_spec.write_text(
+                "# Spec: Seam Exact\nDomain: seam-ok\n\n## Requirements\n"
+                "### Requirement: Exact Seams\n"
+                "Physical Testing Seam: `scripts/seams/exact_mod.py` (`exact_py_fn`) and `src/seams/exact_mod.ts` (`exactTsFn`)\n",
+                encoding="utf-8",
+            )
+            rep_seam_ok = checker.check_spec_file("docs/specs/seam-ok/spec.md", workspace_root=ws)
+            self.assertEqual(rep_seam_ok["status"], "CLEAN", rep_seam_ok)
+            self.assertEqual(rep_seam_ok["exit_code"], 0)
+            self.assertEqual(rep_seam_ok["errors"], [])
+
+            # Oversized .py seam with invalid syntax referenced TWICE must fail on size limit once (pre-read / pre-ast.parse)
+            py_big = ws / "scripts" / "seams" / "huge_mod.py"
+            py_bad_prefix = b"def invalid_syntax(:\n    pass\n#"
+            py_big.write_bytes(
+                py_bad_prefix
+                + b"a" * (SpecDriftChecker.MAX_SEAM_SOURCE_BYTES + 1 - len(py_bad_prefix))
+            )
+            self.assertEqual(py_big.stat().st_size, SpecDriftChecker.MAX_SEAM_SOURCE_BYTES + 1)
+
+            ts_big = ws / "src" / "seams" / "huge_mod.ts"
+            ts_big.write_bytes(b"\xff" * (SpecDriftChecker.MAX_SEAM_SOURCE_BYTES + 1))
+            self.assertEqual(ts_big.stat().st_size, SpecDriftChecker.MAX_SEAM_SOURCE_BYTES + 1)
+
+            seam_big_spec = ws / "docs" / "specs" / "seam-big" / "spec.md"
+            seam_big_spec.parent.mkdir(parents=True)
+            seam_big_spec.write_text(
+                "# Spec: Seam Huge\nDomain: seam-big\n\n## Requirements\n"
+                "### Requirement: Oversized Py Seam\n"
+                "First ref: `scripts/seams/huge_mod.py` (`sym_one`)\n"
+                "Second ref: `scripts/seams/huge_mod.py#sym_two`\n",
+                encoding="utf-8",
+            )
+            rep_py_big = checker.check_spec_file("docs/specs/seam-big/spec.md", workspace_root=ws)
+            self.assertEqual(rep_py_big["status"], "ERROR")
+            self.assertEqual(rep_py_big["exit_code"], 1)
+            self.assertEqual(rep_py_big["findings"], [])
+            self.assertEqual(len(rep_py_big["errors"]), 1, rep_py_big["errors"])
+            self.assertIn("5242880", rep_py_big["errors"][0])
+            self.assertNotIn("syntax", rep_py_big["errors"][0].lower())
+
+            seam_ts_big_spec = ws / "docs" / "specs" / "seam-ts-big" / "spec.md"
+            seam_ts_big_spec.parent.mkdir(parents=True)
+            seam_ts_big_spec.write_text(
+                "# Spec: Seam Huge TS\nDomain: seam-ts-big\n\n## Requirements\n"
+                "### Requirement: Oversized TS Seam\n"
+                "First ref: `src/seams/huge_mod.ts` (`symOne`)\n"
+                "Second ref: `src/seams/huge_mod.ts#symTwo`\n",
+                encoding="utf-8",
+            )
+            rep_ts_big = checker.check_spec_file(
+                "docs/specs/seam-ts-big/spec.md", workspace_root=ws
+            )
+            self.assertEqual(rep_ts_big["status"], "ERROR")
+            self.assertEqual(rep_ts_big["exit_code"], 1)
+            self.assertEqual(rep_ts_big["findings"], [])
+            self.assertEqual(len(rep_ts_big["errors"]), 1, rep_ts_big["errors"])
+            self.assertIn("5242880", rep_ts_big["errors"][0])
+            self.assertNotIn("utf-8", rep_ts_big["errors"][0].lower())
+
+            # (c) Unreadable (chmod 000) and non-UTF-8 specs excluded from checked_specs in both check_spec_file() and check_all()
+            ws_all = Path(tmpdir) / "ws_all"
+            (ws_all / "docs" / "specs" / "alpha").mkdir(parents=True)
+            (ws_all / "docs" / "specs" / "alpha" / "spec.md").write_text(
+                "# Spec: Alpha\nDomain: alpha\n\n## Requirements\n### Requirement: Ok\nClean.\n",
+                encoding="utf-8",
+            )
+            (ws_all / "docs" / "specs" / "bad-utf8").mkdir(parents=True)
+            (ws_all / "docs" / "specs" / "bad-utf8" / "spec.md").write_bytes(b"\xff\xfe\x00bad")
+            (ws_all / "docs" / "specs" / "too-big").mkdir(parents=True)
+            (ws_all / "docs" / "specs" / "too-big" / "spec.md").write_bytes(
+                b"x" * (SpecDriftChecker.MAX_SPEC_BYTES + 1)
+            )
+
+            rep_utf8 = checker.check_spec_file("docs/specs/bad-utf8/spec.md", workspace_root=ws_all)
+            self.assertEqual(rep_utf8["status"], "ERROR")
+            self.assertEqual(rep_utf8["exit_code"], 1)
+            self.assertEqual(rep_utf8["checked_specs"], [])
+
+            locked_spec: Path | None = None
+            expected_err_count = 2
+            if os.geteuid() != 0:
+                (ws_all / "docs" / "specs" / "locked").mkdir(parents=True)
+                locked_spec = ws_all / "docs" / "specs" / "locked" / "spec.md"
+                locked_spec.write_text("# Spec: Locked\nDomain: locked\n", encoding="utf-8")
+                locked_spec.chmod(0o000)
+                expected_err_count = 3
+
+            try:
+                if locked_spec is not None:
+                    rep_locked = checker.check_spec_file(
+                        "docs/specs/locked/spec.md", workspace_root=ws_all
+                    )
+                    self.assertEqual(rep_locked["status"], "ERROR")
+                    self.assertEqual(rep_locked["exit_code"], 1)
+                    self.assertEqual(rep_locked["checked_specs"], [])
+
+                rep_all = checker.check_all(workspace_root=ws_all)
+                self.assertEqual(rep_all["status"], "ERROR")
+                self.assertEqual(rep_all["exit_code"], 1)
+                self.assertEqual(rep_all["checked_specs"], ["docs/specs/alpha/spec.md"])
+                self.assertEqual(len(rep_all["errors"]), expected_err_count)
+            finally:
+                if locked_spec is not None:
+                    locked_spec.chmod(0o644)
+
+    def test_drift_03_and_sec_01_adversarial_regressions(self) -> None:
+        """Adversarial regressions: line-break alignment, path canonicalization, paren seam ignore, tilde/multi-tick masks, and seam error dedup."""
+        checker = SpecDriftChecker()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            (ws / "scripts" / "core").mkdir(parents=True)
+            (ws / "scripts" / "core" / "mod.py").write_text(
+                "def real_sym() -> None:\n    pass\n", encoding="utf-8"
+            )
+            (ws / "scripts" / "core" / "broken.py").write_text(
+                "def broken(:\n    pass\n", encoding="utf-8"
+            )
+            (ws / "scripts" / "seams").mkdir(parents=True)
+            (ws / "scripts" / "seams" / "huge.py").write_bytes(
+                b"#" * (SpecDriftChecker.MAX_SEAM_SOURCE_BYTES + 1)
+            )
+            (ws / "docs" / "specs" / "adv").mkdir(parents=True)
+
+            spec_lines = [
+                "# Spec: Adversarial Drift",
+                "Domain: adv",
+                "",
+                "## Requirements",
+                "### Requirement: Adversarial",
+                "Physical Testing Seam: `scripts/core/mod.py` (`real_sym`, `MissingParen`) <!-- drift-ignore -->",
+                "Physical Testing Seam: `scripts/core/mod.py` (`MissingParen2`) and [⚠️ UNVERIFIED] <!-- drift-ignore -->",
+                "Bare repeated dot-slash `././foo.py` is ignored; lookalikes `docs/my.scratchpad/foo.py`, `src/agents_helper.py`, `src/.agents_backup/foo.py` are checked.",
+                "Multi-tick ``<!-- drift-ignore -->`` and ```<!-- drift-ignore -->``` do not exempt `src/miss_ticks.py`.",
+                "~~~markdown",
+                "<!-- drift-ignore -->",
+                "~~~",
+                "Line after tilde fence references `src/miss_tilde.py`.",
+                "Non-ignore comment <!-- note --> does not exempt `src/miss_comment.py`.",
+                "Paired comments <!-- note --> <!-- DRIFT-IGNORE --> exempt `src/exempt_paired.py`.",
+                "Inline formfeed `a\x0cb` must not shift subsequent lines.",
+                "After formfeed: `src/exempt_after_ff.py` <!-- drift-ignore -->",
+                "After formfeed unexempted: `src/miss_after_ff.py` and [⏳ ACK]",
+                "Duplicate broken seam refs: `scripts/core/broken.py#a` and `scripts/core/./broken.py#b`",
+                "Duplicate oversized seam refs: `scripts/seams/huge.py#x` and `scripts/seams/./huge.py#y`",
+            ]
+            content = "\n".join(spec_lines) + "\n"
+            self.assertEqual(
+                len(_mask_markdown_exemptions(content, mask_inline_code=False).splitlines()),
+                len(_mask_markdown_exemptions(content, mask_inline_code=True, mask_html_comments=False).splitlines()),
+            )
+            (ws / "docs" / "specs" / "adv" / "spec.md").write_text(content, encoding="utf-8")
+
+            report = checker.check_spec_file("docs/specs/adv/spec.md", workspace_root=ws)
+            self.assertEqual(report["status"], "ERROR")
+            self.assertEqual(report["exit_code"], 1)
+            self.assertEqual(report["checked_specs"], ["docs/specs/adv/spec.md"])
+            self.assertEqual(len(report["errors"]), 2, report["errors"])
+            self.assertTrue(any("scripts/core/broken.py" in e for e in report["errors"]))
+            self.assertTrue(any("scripts/seams/huge.py" in e for e in report["errors"]))
+
+            observed = {(f["category"], f["target"], f["line"]) for f in report["findings"]}
+            # Line 16 contains \x0c inside inline code, so str.splitlines() splits it across lines 16-17.
+            self.assertEqual(
+                observed,
+                {
+                    ("lingering_assumption_tag", "[⚠️ UNVERIFIED]", 7),
+                    ("missing_path", "docs/my.scratchpad/foo.py", 8),
+                    ("missing_path", "src/agents_helper.py", 8),
+                    ("missing_path", "src/.agents_backup/foo.py", 8),
+                    ("missing_path", "src/miss_ticks.py", 9),
+                    ("missing_path", "src/miss_tilde.py", 13),
+                    ("missing_path", "src/miss_comment.py", 14),
+                    ("missing_path", "src/miss_after_ff.py", 19),
+                    ("lingering_assumption_tag", "[⏳ ACK]", 19),
+                },
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
