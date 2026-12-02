@@ -28,11 +28,11 @@
 
 ## Active Track
 
-- **Track 67 (`egm-adversarial-hardening`)**: EGM-Inspired Adversarial Hardening, Hybrid Spec Drift Audit, and Fast-Track Lite Execution ([ADR 0060](./docs/adr/0060-egm-adversarial-hardening-spec-drift-and-lite-mode.md), `6/6` tickets resolved, Code Review & Security Audit `PASS`, ready for PR).
+*No active track — Track 67 completed and merged to `main` via [PR #65](https://github.com/satriyabajuhitam/agy-matt/pull/65) (`d93faab`).*
 
 ---
 
-## Recent Completed Milestones (Tracks 47–66)
+## Recent Completed Milestones (Tracks 47–67)
 
 | Track | Scope | Governing ADR / PR | Status |
 | :--- | :--- | :--- | :--- |
@@ -54,3 +54,4 @@
 | **64** | `/retro` Consumer Guard & Three-Stage Main Flow | [ADR 0057](./docs/adr/0057-retro-consumer-boundary-guard-and-three-stage-main-flow.md) (PR #62) | Completed |
 | **65** | Workspace-Scoped GitHub Distribution & `agy-matt update` | [ADR 0058](./docs/adr/0058-strict-workspace-scoped-github-distribution-and-isolated-self-hosting.md) (PR #63) | Completed |
 | **66** | Repository Audit & Remediation (`333` files, 9-asset parity, native rules/hooks, anti-bloat, polyglot `/codemod` & `/scenario`, root docs compaction) | [ADR 0059](./docs/adr/0059-native-first-alignment-anti-bloat-and-structural-validation.md) ([PR #64](https://github.com/satriyabajuhitam/agy-matt/pull/64), `8/8` tickets) | Completed |
+| **67** | EGM Adversarial Hardening, Hybrid Spec Drift (`agy-matt spec drift` + `/spec-drift`), `/lite` Fast-Track, `NOT_RUN` & `[⚠️ UNVERIFIED]` Gates, Opt-In TRIZ Lens (`27` skills) | [ADR 0060](./docs/adr/0060-egm-adversarial-hardening-spec-drift-and-lite-mode.md) ([PR #65](https://github.com/satriyabajuhitam/agy-matt/pull/65), `6/6` tickets) | Completed |

@@ -38,7 +38,7 @@ flowchart TD
     Bundle --> Templates["templates/ (CONSTRAINTS, matt-gate, HTML/CSS, handoff)"]
 
     CLI --> State["state.json + issues/*.md -> task-graph.md"]
-    CLI --> SpecEngine["spec.py (validate, --preflight, --reconcile)"]
+    CLI --> SpecEngine["spec.py (validate, --preflight, --reconcile, drift)"]
     CLI --> Updater["updater.py (GitHub 9-asset atomic self-update)"]
     CLI --> Spawner["spawner.py (tab spawner & --watch quiescence)"]
 ```
@@ -49,6 +49,7 @@ flowchart TD
 
 ### 4.1 Orchestration & Subagent Swarms
 - **Single-Ticket Execution ([`/implement`](./skills/implement/SKILL.md))**: Pipeline Coordinator dispatches [`agents/spec-implementer.md`](./agents/spec-implementer.md) in `Workspace: "share"` (worktree isolation), optionally runs a Stage 2 improvement worker, enforces the Double-Verification Gate, commits on HEAD, and resolves via `agy-matt resolve`.
+- **Fast-Track Lite Execution ([`/lite`](./skills/lite/SKILL.md))**: Guarded 5-phase single-session workflow (*Critique Pause* -> *Checklist* -> *Exec* -> *Fresh Diff Review* -> *Triage & Close*) for scoped 1–3 file fixes and local refactors without overloading `/implement`.
 - **Multi-Ticket Execution**: Uses native `/swarm` (`workspace: "share"`) for parallel waves or [`/implement-spawn`](./skills/implement-spawn/SKILL.md) (`agy-matt spawn --watch`) for isolated sidebar tabs with claim authorization tokens and worker quiescence detection.
 - **Worktree Utilities**: [`scripts/prune-worktrees.sh`](./scripts/prune-worktrees.sh) and [`scripts/setup-worktree-env.sh`](./scripts/setup-worktree-env.sh) keep isolated worktrees clean and provisioned.
 
@@ -60,7 +61,7 @@ flowchart TD
 ### 4.3 Review, Security & Living Specs
 - **Two-Axis Review ([`/code-review`](./skills/code-review/SKILL.md))**: Dispatches [`agents/code-reviewer.md`](./agents/code-reviewer.md) across Standards (Fowler smells & typing) and Spec conformance, writing `.scratch/<feature-slug>/code-review.md`.
 - **Semantic Security Audit ([`/security-audit`](./skills/security-audit/SKILL.md))**: Dispatches [`agents/security-auditor.md`](./agents/security-auditor.md) across 5 threat vectors (BOLA/IDOR, unauthenticated endpoints, boundary validation, mass assignment, secret exposure), writing `.scratch/<feature-slug>/security-audit.md`.
-- **Living Spec Engine (`scripts/agy_matt/spec.py`)**: Validates `.scratch/<slug>/spec.md`, runs `--preflight` branch/cleanliness checks, and performs idempotent additive delta reconciliation into `docs/specs/<domain>/spec.md` during [`/pr`](./skills/pr/SKILL.md).
+- **Living Spec Engine (`scripts/agy_matt/spec.py` & [`/spec-drift`](./skills/spec-drift/SKILL.md))**: Validates `.scratch/<slug>/spec.md` (gating unresolved `[⚠️ UNVERIFIED]` assumptions under `--strict`), runs `--preflight` branch/cleanliness checks, performs idempotent additive delta reconciliation into `docs/specs/<domain>/spec.md` during [`/pr`](./skills/pr/SKILL.md), and detects mechanical + semantic spec drift via `agy-matt spec drift` and read-only `/spec-drift`.
 
 ---
 
