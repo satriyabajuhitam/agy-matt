@@ -413,14 +413,19 @@ def _scan_issues_frontmatter(issues_dir: Path) -> dict[str, TicketMarkdownMetada
     return records
 
 
+def _normalize_single_line(value: str) -> str:
+    """[SEC-02] Collapse line breaks, Unicode separators, and whitespace runs into single ASCII spaces."""
+    return " ".join(value.split())
+
+
 def format_stop_turn_banner(phase: str, verdict: str = "") -> str:
     """
-    [REPT-01] [SNTZ-02] [BIFUR-02] Format the conspicuous STOP TURN banner directing
+    [REPT-01] [SNTZ-02] [BIFUR-02] [SEC-02] Format the conspicuous STOP TURN banner directing
     return to the Command Center session with Recommend-and-Stop.
     """
     border = "=" * 80
-    clean_phase = phase.strip().lstrip("/").strip().lower() or "evaluation"
-    clean_verdict = verdict.strip().upper() or "COMPLETE"
+    clean_phase = _normalize_single_line(phase).lstrip("/").strip().lower() or "evaluation"
+    clean_verdict = _normalize_single_line(verdict).upper() or "COMPLETE"
     return (
         f"{border}\n"
         f"🛑 STOP TURN: Phase evaluation complete.\n"
@@ -445,16 +450,18 @@ def format_phase_signal(
     commits: str = "",
     reviewer_status: str = "",
 ) -> str:
-    """Format standardized machine-readable evaluation result payload."""
-    clean_phase = phase.strip().lstrip("/").strip().lower()
-    clean_verdict = verdict.strip().upper()
-    clean_commits = " ".join(commits.strip().split()) if commits else ""
-    clean_reviewer_status = reviewer_status.strip().upper() if reviewer_status else ""
+    """Format standardized machine-readable evaluation result payload with SEC-02 single-line hygiene."""
+    clean_phase = _normalize_single_line(phase).lstrip("/").strip().lower()
+    clean_verdict = _normalize_single_line(verdict).upper()
+    clean_findings = _normalize_single_line(findings)
+    clean_summary = _normalize_single_line(summary)
+    clean_commits = _normalize_single_line(commits)
+    clean_reviewer_status = _normalize_single_line(reviewer_status).upper()
 
     if clean_phase == "security-audit":
         f_text = (
-            findings.strip()
-            or summary.strip()
+            clean_findings
+            or clean_summary
             or ("none" if clean_verdict == "PASS" else "Security vulnerabilities detected")
         )
         c_count = critical_findings if critical_findings is not None else (0 if clean_verdict == "PASS" else 1)
@@ -466,16 +473,10 @@ def format_phase_signal(
             f"high_findings: {h_count}",
             f"findings: {f_text}",
         ]
-        if clean_reviewer_status:
-            lines.append(f"reviewer_status: {clean_reviewer_status}")
-        if clean_commits:
-            lines.append(f"commits_reviewed: {clean_commits}")
-        return "\n".join(lines)
-
-    if clean_phase == "pr":
+    elif clean_phase == "pr":
         f_text = (
-            findings.strip()
-            or summary.strip()
+            clean_findings
+            or clean_summary
             or ("none" if clean_verdict == "PASS" else "PR checks failed")
         )
         lines = [
@@ -483,26 +484,22 @@ def format_phase_signal(
             f"verdict: {clean_verdict}",
             f"findings: {f_text}",
         ]
-        if clean_reviewer_status:
-            lines.append(f"reviewer_status: {clean_reviewer_status}")
-        if clean_commits:
-            lines.append(f"commits_reviewed: {clean_commits}")
-        return "\n".join(lines)
+    else:
+        std_axis = _normalize_single_line(axis_standards).upper() or clean_verdict
+        spec_axis = _normalize_single_line(axis_spec).upper() or clean_verdict
+        f_text = (
+            clean_findings
+            or clean_summary
+            or ("none" if clean_verdict == "PASS" else "Review findings identified")
+        )
+        lines = [
+            "CODE_REVIEW_RESULT",
+            f"verdict: {clean_verdict}",
+            f"axis_standards: {std_axis}",
+            f"axis_spec: {spec_axis}",
+            f"findings: {f_text}",
+        ]
 
-    std_axis = axis_standards.strip().upper() or clean_verdict
-    spec_axis = axis_spec.strip().upper() or clean_verdict
-    f_text = (
-        findings.strip()
-        or summary.strip()
-        or ("none" if clean_verdict == "PASS" else "Review findings identified")
-    )
-    lines = [
-        "CODE_REVIEW_RESULT",
-        f"verdict: {clean_verdict}",
-        f"axis_standards: {std_axis}",
-        f"axis_spec: {spec_axis}",
-        f"findings: {f_text}",
-    ]
     if clean_reviewer_status:
         lines.append(f"reviewer_status: {clean_reviewer_status}")
     if clean_commits:
