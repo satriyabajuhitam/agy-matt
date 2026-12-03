@@ -248,13 +248,13 @@ _Avoid_: Passive diff reviewer, read-only auditor
 The standardized reporting contract requiring worker subagents to explicitly document a Skepticism Disclaimer and categorize verification depth into a 3-tier Verification Record (Deep Verification vs Shallow Verification vs Unverified Hunks), preventing false-green completions.
 _Avoid_: Generic completion message, unverified success declaration
 
-**Milestone Notification**:
-A sparse, single-line progress message emitted by the primary orchestrator upon subagent phase transitions, providing developer visibility while preserving context window hygiene.
-_Avoid_: Verbose log streaming, silent blocking without feedback
+**Milestone Notification** *(Retired under ADR 0063)*:
+A legacy manual markdown blockquote (`> 🚀 **Stage 1 ...**`, `> 🔍 **Stage 2 ...**`, `> 🛡️ **Stage 3 ...**`, `> 📝 **Stage 1 ...**`) previously emitted by orchestrators upon subagent dispatch or phase transitions; retired under ADR 0063 in favor of **Native Progress Telemetry** (`update_steps`, `update_focus`, and Antigravity's native subagent cards).
+_Avoid_: Verbose log streaming, redundant chat progress blockquotes
 
-**Single-Notification Stream Invariant**:
-The UX orchestration discipline requiring the primary orchestrator to invoke `invoke_subagent` silently without pre-call chat announcements, emitting exactly one concise, single-line blockquote notification post-dispatch once the subagent ID is confirmed, preventing duplicate notification bubbles.
-_Avoid_: Pre-call announcement, duplicate stage notification, double dispatch messaging, conversational preamble
+**Single-Notification Stream Invariant** *(Superseded by Native Progress Telemetry under ADR 0063)*:
+A legacy Antigravity 1.x UX discipline (ADR 0017) pairing silent `invoke_subagent` calls with a manual Turn-2 markdown blockquote; superseded under ADR 0063 because Antigravity 2.x natively renders subagent execution pills (`Started <Role>`), live checklists (`update_steps`), and status summaries (`update_focus`).
+_Avoid_: Pre-call announcement, duplicate stage notification, manual Turn-2 progress blockquote
 
 **Ticket-Centric Metadata**:
 The architectural convention where technical execution contracts (`Context:`, `Seam:`, `Verification:`, `Guardrails:`) are stored exclusively as first-class Markdown key-values within the ticket file as the single source of truth, rather than duplicated across prompts or artifacts.
@@ -945,6 +945,10 @@ _Avoid_: Manual `activePhase: "pr"` edits, implicit Phase 6 skipping, premature 
 **Stale-Bypass Trigger H Guard**:
 The `/pr` clearance consumption invariant that honors a recorded Phase 6 `⏭️ bypassed (<reason>)` state in `.scratch/<feature-slug>/state.json` (rendering `- **Security Audit:** BYPASSED (<reason>)` in `## Ship Decision` without invoking standalone `/ship` `security-auditor` fallback), while re-activating Trigger H if and only if commits beyond `state.reviewedCommits` introduce Domain A or Domain B attack-surface changes.
 _Avoid_: Treating bypassed Phase 6 as missing standalone report, blindly skipping security review after post-bypass attack-surface commits
+
+**Native Progress Telemetry**:
+The Antigravity 2.x Native-First orchestration UX discipline (ADR 0063) that delegates all in-flight progress, subagent dispatch visibility, and stage tracking exclusively to Antigravity's native UI primitives (`update_steps` with plain imperative titles free of `"Stage 1"`/`"Stage 2"` plan prefixes, `update_focus`, and silent `invoke_subagent` calls rendered as native `Started <Role>` cards), banning manual cosmetic progress blockquotes in chat while retaining functional decision logs and risk advisories.
+_Avoid_: Manual `> 🚀 **Stage 1 ...**` / `> 🔍 **Stage 2 ...**` progress blockquotes, redundant "Standing by for completion..." chat bubbles, `"Stage N"` prefixes in `update_steps` titles
 
 
 
