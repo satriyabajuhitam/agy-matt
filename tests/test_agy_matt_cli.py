@@ -2244,6 +2244,149 @@ class TestStrictPhase6GateAndBypassCli(unittest.TestCase):
                 finally:
                     os.chmod(feat_dir, 0o755)
 
+    def test_edge_ccbyp_01_end_to_end_command_center_and_lean_bypass_to_pr_start(self) -> None:
+        """[EDGE-CCBYP-01] Fresh-tab /pr precondition gate and report pr --start pass after Command Center or Lean Bypass."""
+        for mode in ("command-center-bypass", "lean-bypass-after-start"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmpdir:
+                repo = Path(tmpdir) / "ws"
+                repo.mkdir()
+                slug = "demo-feature"
+                feat_dir, sha1 = self._seed_cleared_p4_cli_repo(repo, slug=slug)
+
+                self.assertEqual(
+                    self._run_cli(repo, "report", "code-review", "--start", "--root", str(repo), "--feature", slug).returncode,
+                    0,
+                )
+                self.assertEqual(
+                    self._run_cli(repo, "report", "code-review", "PASS", "--root", str(repo), "--feature", slug).returncode,
+                    0,
+                )
+
+                if mode == "lean-bypass-after-start":
+                    p_sa_start = self._run_cli(
+                        repo, "report", "security-audit", "--start", "--root", str(repo), "--feature", slug
+                    )
+                    self.assertEqual(p_sa_start.returncode, 0, msg=p_sa_start.stderr)
+                    # While in-progress, fresh-tab /pr gate must block
+                    p_blocked = self._run_cli(
+                        repo, "resolve", "--validate-phase-prerequisites", "pr", "--root", str(repo), "--feature", slug
+                    )
+                    self.assertEqual(p_blocked.returncode, 1)
+
+                p_bypass = self._run_cli(
+                    repo,
+                    "report",
+                    "security-audit",
+                    "PASS",
+                    "--bypassed",
+                    "--bypass-reason",
+                    "0 attack surface files detected",
+                    "--active-phase",
+                    "pr",
+                    "--commits",
+                    sha1[:7],
+                    "--root",
+                    str(repo),
+                    "--feature",
+                    slug,
+                )
+                self.assertEqual(p_bypass.returncode, 0, msg=p_bypass.stderr)
+
+                p_val = self._run_cli(
+                    repo, "resolve", "--validate-phase-prerequisites", "pr", "--root", str(repo), "--feature", slug
+                )
+                self.assertEqual(p_val.returncode, 0, msg=p_val.stdout + p_val.stderr)
+                self.assertNotIn("[ERR-EXCL-02]", p_val.stderr)
+
+                p_pr_start = self._run_cli(
+                    repo, "report", "pr", "--start", "--root", str(repo), "--feature", slug
+                )
+                self.assertEqual(p_pr_start.returncode, 0, msg=p_pr_start.stdout + p_pr_start.stderr)
+                state = json.loads((feat_dir / "state.json").read_text(encoding="utf-8"))
+                self.assertEqual(state["phases"]["6"]["status"], "⏭️ bypassed (0 attack surface files detected)")
+                self.assertEqual(state["phases"]["7"]["status"], "🟡 in-progress")
+                self.assertEqual(state["activePhase"], "pr")
+
+    def test_ccbyp_01_02_prbyp_01_02_and_err_skill_bypass_and_stale_guard_contracts(self) -> None:
+        """[CCBYP-01], [CCBYP-02], [ERR-CCBYP-01], [PRBYP-01], [PRBYP-02], [ERR-PRBYP-01], [EDGE-PRBYP-01] Skill contracts."""
+        bypass_cmd = (
+            '.agents/plugins/agy-matt/scripts/agy-matt report security-audit PASS '
+            '--bypassed --bypass-reason "0 attack surface files detected" --active-phase pr --feature <feature-slug>'
+        )
+        to_tickets_skill = REPO_ROOT / "skills" / "to-tickets" / "SKILL.md"
+        cc_ref = REPO_ROOT / "skills" / "to-tickets" / "references" / "command-center-routing-and-cockpit.md"
+        sec_skill = REPO_ROOT / "skills" / "security-audit" / "SKILL.md"
+        pr_skill = REPO_ROOT / "skills" / "pr" / "SKILL.md"
+        pr_ref = REPO_ROOT / "skills" / "pr" / "references" / "pr-template-and-publishing.md"
+
+        for skill_path in (to_tickets_skill, sec_skill, pr_skill):
+            self.assertLessEqual(len(skill_path.read_bytes()), 24000, msg=f"{skill_path} exceeds 24,000 bytes")
+
+        to_tickets_txt = to_tickets_skill.read_text(encoding="utf-8")
+        cc_ref_txt = cc_ref.read_text(encoding="utf-8")
+        sec_txt = sec_skill.read_text(encoding="utf-8")
+        pr_txt = pr_skill.read_text(encoding="utf-8")
+        pr_ref_txt = pr_ref.read_text(encoding="utf-8")
+
+        # [CCBYP-01] & [ERR-CCBYP-01]: Command Center & to-tickets
+        for label, doc in (("to-tickets/SKILL.md", to_tickets_txt), ("command-center-routing-and-cockpit.md", cc_ref_txt)):
+            self.assertIn(bypass_cmd, doc, msg=f"{label} missing canonical atomic bypass command")
+            self.assertIn("Security Gate: Bypassed", doc, msg=f"{label} missing Security Gate: Bypassed blockquote")
+            self.assertIn('activePhase: "pr"', doc, msg=f"{label} must explicitly forbid manual activePhase: \"pr\" edits")
+            for token in ("audit_required: true", "--audit", "--force-audit", "*.sh", "hooks.json"):
+                self.assertIn(token, doc, msg=f"{label} must preserve override/Domain B token {token!r}")
+            for line in doc.splitlines():
+                if "agy-matt report security-audit PASS --bypassed" in line:
+                    for chain in ("&&", "||", ";", "|"):
+                        self.assertNotIn(chain, line, msg=f"{label} chained bypass command: {line}")
+
+        # [CCBYP-02] & [ERR-CCBYP-01]: security-audit Step 1.4 Lean Bypass
+        self.assertIn(bypass_cmd, sec_txt)
+        bypass_idx = sec_txt.index(bypass_cmd)
+        skip_msg = "No public attack surface modifications detected; audit skipped."
+        self.assertIn(skip_msg, sec_txt)
+        self.assertLess(bypass_idx, sec_txt.index(skip_msg))
+        for token in ("--all", "audit_required: true", "--audit", "--force-audit", "subprocess", "sqlite3", "tempfile", "hooks.json"):
+            self.assertIn(token, sec_txt)
+        for line in sec_txt.splitlines():
+            if "agy-matt report security-audit PASS --bypassed" in line:
+                for chain in ("&&", "||", ";", "|"):
+                    self.assertNotIn(chain, line, msg=f"security-audit chained bypass command: {line}")
+
+        # [PRBYP-01] & [PRBYP-02]: PR skill and template bypass consumption
+        self.assertIn("state.json", pr_txt)
+        self.assertIn("⏭️ bypassed", pr_txt)
+        self.assertIn("security-audit.md", pr_txt)
+        self.assertIn("BYPASSED (<reason from state.json>)", pr_txt)
+        self.assertIn("0 attack surface files detected", pr_txt)
+        self.assertIn("BYPASSED (<reason from state.json>)", pr_ref_txt)
+        for vector in (
+            "IDOR / Tenancy",
+            "Server Actions Authentication",
+            "Boundary Input Validation",
+            "Mass Assignment Prevention",
+            "Client Secret Exposure",
+        ):
+            self.assertIn(vector, pr_txt)
+            self.assertIn(vector, pr_ref_txt)
+
+        # [ERR-PRBYP-01] & [EDGE-PRBYP-01]: Stale-Bypass Trigger H Guard
+        for token in (
+            "Stale-Bypass Trigger H Guard",
+            "reviewedCommits",
+            "git merge-base --is-ancestor",
+            "git merge-base",
+            "origin/main",
+            "origin/master",
+            "scripts/**/*.sh",
+            "scripts/**/*.py",
+            "os.system",
+            "hooks.json",
+            "hooks/**/*.sh",
+            "security-auditor",
+        ):
+            self.assertIn(token, pr_txt, msg=f"skills/pr/SKILL.md missing Stale-Bypass Guard token {token!r}")
+
 
 if __name__ == "__main__":
     unittest.main()

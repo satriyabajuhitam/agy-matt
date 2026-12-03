@@ -30,7 +30,7 @@ Complete canonical Pull Request Markdown template, empirical evidence formatting
 - **Code Review:** PASS | FAIL
   - Axis A (Standards): <clean | findings summary>
   - Axis B (Spec Conformance): <100% conformant | gaps summary>
-- **Security Audit:** PASS | FAIL
+- **Security Audit:** PASS | FAIL | BYPASSED (<reason from state.json>)
   - IDOR / Tenancy: <PASS | FAIL>
   - Server Actions Authentication: <PASS | FAIL>
   - Boundary Input Validation: <PASS | FAIL>
@@ -53,6 +53,8 @@ Complete canonical Pull Request Markdown template, empirical evidence formatting
 
 <potential ramifications of merge across consumers, performance, or data>
 ```
+
+> **Security Audit `BYPASSED` Formatting Rule (`[PRBYP-02]`)**: When Phase 6 clearance comes from a recorded `⏭️ bypassed` / `bypassed` status in `.scratch/<feature-slug>/state.json` (and is not stale under Trigger H), render `- **Security Audit:** BYPASSED (<reason from state.json>)` (defaulting bare `⏭️ bypassed` to `"0 attack surface files detected"`) and **omit** all 5 vector sub-bullets (`IDOR / Tenancy`, `Server Actions Authentication`, `Boundary Input Validation`, `Mass Assignment Prevention`, `Client Secret Exposure`) so zero fabricated vector verdicts appear in the PR body.
 
 ---
 

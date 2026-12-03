@@ -71,10 +71,14 @@ flowchart TD
    ```
    Validates Phase 5 (`code-review`) cleared `PASS`, updates `.scratch/<feature-slug>/task-graph.md` to `🟡 in-progress`, and sets `activePhase: "security-audit"` in `state.json`.
 3. **Determine Target Scope ([AUTO-02], [DUDO-01])**: Without arguments on a feature branch, diff against `git merge-base main HEAD` (or working tree on `main`); otherwise honor `--staged`, `--branch <base>`, `--range <range>`, or `--all` (details in [Audit Runbook Details](./references/audit-runbook-details.md)).
-4. **Dual-Domain Scoping & Lean Bypass**:
-   - Inspect changed files against Domain A (`**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/*.action.ts`, `**/middleware.ts`, `**/auth/**`, `'use server'`) and Domain B (`*.sh`, `*.py` with `subprocess`/`sqlite3`/`tempfile`, `hooks.json`).
-   - **Absence of Web Routes Exemption**: CLI/plugin repos modifying Domain B automation MUST NOT be skipped for lacking web routes.
-   - **Lean Bypass**: If zero Domain A or Domain B attack surfaces are touched and `--all` was omitted, emit `"No public attack surface modifications detected; audit skipped."` and conclude cleanly.
+4. **Dual-Domain Scoping & Lean Bypass (`[CCBYP-02]`, `[ERR-CCBYP-01]`)**:
+   - Inspect changed files against Domain A (`**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/*.action.ts`, `**/middleware.ts`, `**/auth/**`, `'use server'`) and Domain B (`*.sh`, `scripts/**/*.sh`, `scripts/**/*.py` with `subprocess`/`os.system`/`sqlite3`/`tempfile`, `hooks.json`, `hooks/**/*.sh`).
+   - **Absence of Web Routes Exemption & Non-Bypassable Overrides**: CLI/plugin repos modifying Domain B automation and runs carrying manual overrides (`audit_required: true`, `--audit`, `--force-audit`, or `--all`) MUST NOT be skipped.
+   - **Lean Bypass Persistence**: Because Step 1.2 already transitioned Phase 6 to `🟡 in-progress`, when zero Domain A or Domain B attack surfaces are touched and `--all` (and all manual overrides `audit_required: true`, `--audit`, `--force-audit`) was omitted, first persist Phase 6 bypass clearance via the standalone atomic command (zero `&&`, `||`, `;`, `|` shell chaining):
+     ```bash
+     .agents/plugins/agy-matt/scripts/agy-matt report security-audit PASS --bypassed --bypass-reason "0 attack surface files detected" --active-phase pr --feature <feature-slug>
+     ```
+     Then emit `"No public attack surface modifications detected; audit skipped."` and conclude cleanly with **Recommend-and-Stop** so Phase 6 never stalls at `🟡 in-progress`. (Outside a feature workspace without `.scratch/<feature-slug>/state.json`, emit the message directly.)
 
 ### Step 2: Dispatch Dedicated `security-auditor` Subagent ([EVLP-01], [DUDO-01], [ERR-TRIAGE-01])
 Spawn [`agents/security-auditor.md`](../../agents/security-auditor.md) via `invoke_subagent` in read-only mode (`Workspace: "inherit"`), enforcing the Three-Tag Contract (`<original_task>`, `<context_pointers>`, `<instructions>`) and `<strict_guardrails>` (`[SANDBOX-01]`, `[EDGE-SANDBOX-01]`). Full JSON payload: [Audit Runbook Details](./references/audit-runbook-details.md).

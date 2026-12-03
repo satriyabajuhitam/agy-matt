@@ -44,11 +44,19 @@ Generated deterministically by `.agents/plugins/agy-matt/scripts/agy-matt render
 
 ## Post-Review Phase Routing, Security Gate & Fix-Loop Circuit Breaker
 
-### Dual-Domain Attack Surface Routing (`[ROUTE-01]`, `[ROUTE-03]`, `[ROUTE-04]`)
-- **Manual / Payload Override**: `audit_required: true`, `--audit`, or `--force-audit` unconditionally triggers `/security-audit`.
-- **Domain A (Web & App)**: `**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/*.action.ts`, `**/middleware.ts`, `**/auth/**`, `'use server'`.
-- **Domain B (CLI, Tooling & Platform)**: `scripts/**/*.sh`, `scripts/internal/**/*.py`, `subprocess`/`os.system`, `sqlite3`, `hooks.json`, `hooks/**/*.sh`.
-- Emit single-line audit trail (`> 🛡️ Security Gate: Bypassed ...` or `> 🛡️ Security Gate: Trigger H Activated ...`), update `activePhase` (`"security-audit"` or `"pr"`) in `state.json`, and emit a 1-line 4-backtick bash command (`/security-audit --fix` or `/pr`).
+### Dual-Domain Attack Surface Routing (`[ROUTE-01]`, `[ROUTE-03]`, `[ROUTE-04]`, `[CCBYP-01]`, `[ERR-CCBYP-01]`)
+- **Manual / Payload Override (Non-Bypassable)**: `audit_required: true`, `--audit`, `--force-audit`, or `--all` unconditionally triggers `/security-audit`.
+- **Domain A (Web & App, Non-Bypassable)**: `**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/*.action.ts`, `**/middleware.ts`, `**/auth/**`, `'use server'`.
+- **Domain B (CLI, Tooling & Platform, Non-Bypassable)**: `*.sh`, `scripts/**/*.sh`, `scripts/**/*.py` (including `scripts/internal/**/*.py`) with `subprocess`/`os.system`/`sqlite3`/`tempfile`, `hooks.json`, `hooks/**/*.sh`.
+- **Zero-Attack-Surface Bypass Path (`[CCBYP-01]`)**: When zero Domain A or Domain B attack surfaces are touched and no manual override is active:
+  1. Emit the single-line blockquote `> 🛡️ Security Gate: Bypassed (0 attack surface files detected)`.
+  2. Persist Phase 6 bypass clearance via the standalone atomic invocation (zero `&&`, `||`, `;`, `|` shell chaining):
+     ```bash
+     .agents/plugins/agy-matt/scripts/agy-matt report security-audit PASS --bypassed --bypass-reason "0 attack surface files detected" --active-phase pr --feature <feature-slug>
+     ```
+     **Strict Prohibition**: Never edit `activePhase: "pr"` directly in `.scratch/<feature-slug>/state.json` without persisting the Phase 6 bypass through `agy-matt report`.
+  3. Only after `agy-matt report` exits `0`, emit the 1-line 4-backtick `/pr` starter command.
+- **Attack-Surface / Override Path**: Emit `> 🛡️ Security Gate: Trigger H Activated ...`, run `.agents/plugins/agy-matt/scripts/agy-matt report security-audit --start --feature <feature-slug>` (or set `activePhase: "security-audit"`), and emit `/security-audit --fix` in a 1-line 4-backtick bash block.
 
 ### Fallback Verdict Parser & Fix-Loop Circuit Breaker (`[ROUTE-02]`, `[FIX-01]`, `[FIX-02]`)
 - If an inbound report deviates from key-value formatting, run regex fallback for `PASS` / `FAIL` tokens or present 1-click `[Confirm PASS]` / `[Confirm FAIL]` confirmation.

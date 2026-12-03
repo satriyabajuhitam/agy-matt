@@ -80,6 +80,11 @@ Read `spec.md` / issue / conversation. Identify Ticket 01 `[PRUNE]` (from `## RE
    - If all frontier tickets are `in-progress`, emit standby notice instead of `/implement` commands.
 3. **Report-Back, Phase Routing & Dual-Engine Execution**:
    - When operators report completed tickets, Command Center refreshes `task-graph.md` via `rescan_and_refresh_dashboard` / `agy-matt render`, emits the Lean 3-Line Summary (`[SUMM-01]`, `[SUMM-02]`), updates `activePhase` in `.scratch/<feature-slug>/state.json` (`[SYNC-01]`), and drives post-implementation routing (`/code-review --fix` $\to$ Dual-Domain Security Gate $\to$ `/security-audit --fix` or `/pr`, with `fixLoopCount > 2` circuit breaker).
+   - **Dual-Domain Security Gate Bypass Persistence (`[CCBYP-01]`, `[ERR-CCBYP-01]`)**: Never bypass when manual overrides (`audit_required: true`, `--audit`, `--force-audit`, `--all`) or Domain A / Domain B (`*.sh`, `scripts/**/*.py` with `subprocess`/`sqlite3`/`tempfile`, `hooks.json`) attack surfaces are modified. When zero Domain A/B matches exist and no manual override is active, emit the single-line `> 🛡️ Security Gate: Bypassed (0 attack surface files detected)` blockquote AND execute the standalone atomic CLI command (zero `&&`, `||`, `;`, `|` shell chaining) before emitting the `/pr` starter command:
+     ```bash
+     .agents/plugins/agy-matt/scripts/agy-matt report security-audit PASS --bypassed --bypass-reason "0 attack surface files detected" --active-phase pr --feature <feature-slug>
+     ```
+     Never edit `activePhase: "pr"` directly in `state.json` without persisting the Phase 6 bypass through `agy-matt report`.
    - For multi-ticket parallel waves (`>= 2` orthogonal tickets), route to **Native `/swarm`** (`workspace: "share"`, Lazy Verifier Activation) or [`/implement-spawn`](../implement-spawn/SKILL.md) (`.agents/plugins/agy-matt/scripts/agy-matt spawn --feature <slug> --frontier --auto`); reserve `run_workflow` strictly for read-only discovery/evaluation fan-outs.
    - Full state-machine rules, Lean 3-Line templates, and circuit-breaker alert formats are in [Command Center Routing & Cockpit](./references/command-center-routing-and-cockpit.md).
 
