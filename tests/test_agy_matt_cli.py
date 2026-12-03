@@ -1866,5 +1866,384 @@ class TestTicket04CliConsolidation(unittest.TestCase):
             self.assertEqual((feat_dir / "task-graph.md").read_text(encoding="utf-8"), sec_tg_before)
 
 
+class TestStrictPhase6GateAndBypassCli(unittest.TestCase):
+    def _run_cli(self, repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(AGY_MATT_BIN), *args],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+        )
+
+    def _seed_cleared_p4_cli_repo(self, repo: Path, slug: str = "demo-feature") -> tuple[Path, str]:
+        feat_dir, sha2 = _seed_feature_workspace(repo, slug=slug, with_git=True, with_initial_state=True)
+        (repo / "src").mkdir(parents=True, exist_ok=True)
+        (repo / "src" / "core.py").write_text("def run() -> int:\n    return 1\n", encoding="utf-8")
+        _git(repo, "add", "src/core.py")
+        _git(repo, "commit", "-m", "feat(01): core [01]")
+        sha1 = _git(repo, "rev-parse", "HEAD").stdout.strip()
+        for tid, sha in (("01", sha1), ("02", sha2)):
+            p_res = self._run_cli(repo, "resolve", tid, sha, "--root", str(repo), "--feature", slug)
+            self.assertEqual(p_res.returncode, 0, msg=p_res.stderr)
+        return feat_dir, sha1
+
+    def test_secgate_01_02_and_err_secgate_01_02_cli_pr_prerequisites_and_gate(self) -> None:
+        """[SECGATE-01], [SECGATE-02], [ERR-SECGATE-01], [ERR-SECGATE-02] Symmetric CLI Phase 6 -> Phase 7 gate."""
+        from scripts.agy_matt.renderer import write_task_graph
+        from scripts.agy_matt.state import load_state, save_state
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir) / "ws"
+            repo.mkdir()
+            slug = "demo-feature"
+            feat_dir, _ = self._seed_cleared_p4_cli_repo(repo, slug=slug)
+
+            # [SECGATE-01]: code-review --start & PASS leaves Phase 6 ready-for-audit and Phase 7 pending
+            self.assertEqual(
+                self._run_cli(repo, "report", "code-review", "--start", "--root", str(repo), "--feature", slug).returncode,
+                0,
+            )
+            p_cr = self._run_cli(repo, "report", "code-review", "PASS", "--root", str(repo), "--feature", slug)
+            self.assertEqual(p_cr.returncode, 0, msg=p_cr.stderr)
+            st = json.loads((feat_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(st["phases"]["5"]["status"], "✅ completed")
+            self.assertEqual(st["phases"]["6"]["status"], "⏳ ready-for-audit")
+            self.assertEqual(st["phases"]["7"]["status"], "⬜ pending")
+            tg_text = (feat_dir / "task-graph.md").read_text(encoding="utf-8")
+            self.assertNotIn("⏳ ready-for-pr", tg_text)
+
+            # [ERR-SECGATE-01]: All uncleared Phase 6 states (including stale verdict='PASS') block both gates
+            uncleared = [
+                ("⬜ pending", None),
+                ("⬜ pending", "PASS"),
+                ("⏳ ready-for-audit", None),
+                ("⏳ ready-for-audit", "PASS"),
+                ("🟡 in-progress", None),
+                ("🟡 in-progress", "PASS"),
+                ("🔄 fix-loop (attempt 1/2)", "FAIL"),
+                ("⚠️ escalated-to-human", "FAIL"),
+                ("✅ completed", "FAIL"),
+            ]
+            for p6_status, p6_verdict in uncleared:
+                with self.subTest(p6_status=p6_status, p6_verdict=p6_verdict):
+                    s = load_state(feat_dir)
+                    s.phases["6"].status = p6_status
+                    s.phases["6"].verdict = p6_verdict
+                    save_state(feat_dir, s)
+                    write_task_graph(feat_dir, state=s)
+                    state_before = (feat_dir / "state.json").read_bytes()
+                    tg_before = (feat_dir / "task-graph.md").read_bytes()
+
+                    p_val = self._run_cli(
+                        repo, "resolve", "--validate-phase-prerequisites", "pr", "--root", str(repo), "--feature", slug
+                    )
+                    self.assertEqual(p_val.returncode, 1, msg=p_val.stdout + p_val.stderr)
+                    self.assertIn("❌ [ERR-EXCL-02]", p_val.stderr)
+                    self.assertIn("Phase 6: Semantic Security Audit", p_val.stderr)
+                    self.assertEqual((feat_dir / "state.json").read_bytes(), state_before)
+                    self.assertEqual((feat_dir / "task-graph.md").read_bytes(), tg_before)
+
+                    p_pr_start = self._run_cli(
+                        repo, "report", "pr", "--start", "--root", str(repo), "--feature", slug
+                    )
+                    self.assertEqual(p_pr_start.returncode, 1, msg=p_pr_start.stdout + p_pr_start.stderr)
+                    self.assertEqual((feat_dir / "state.json").read_bytes(), state_before)
+                    self.assertEqual((feat_dir / "task-graph.md").read_bytes(), tg_before)
+
+            # Phase 5 uncleared/bypassed/FAIL must also be rejected symmetrically by both PR gates
+            for p5_status, p5_verdict in (
+                ("⬜ pending", None),
+                ("🟡 in-progress", "PASS"),
+                ("⏭️ bypassed (bad)", "PASS"),
+                ("✅ completed", "FAIL"),
+            ):
+                with self.subTest(p5_status=p5_status, p5_verdict=p5_verdict):
+                    s = load_state(feat_dir)
+                    s.phases["5"].status = p5_status
+                    s.phases["5"].verdict = p5_verdict
+                    s.phases["6"].status = "✅ completed"
+                    s.phases["6"].verdict = "PASS"
+                    save_state(feat_dir, s)
+                    p_p5_val = self._run_cli(
+                        repo, "resolve", "--validate-phase-prerequisites", "pr", "--root", str(repo), "--feature", slug
+                    )
+                    self.assertEqual(p_p5_val.returncode, 1)
+                    self.assertIn("Phase 5: Two-Axis Code Review", p_p5_val.stderr)
+                    self.assertEqual(
+                        self._run_cli(
+                            repo, "report", "pr", "--start", "--root", str(repo), "--feature", slug
+                        ).returncode,
+                        1,
+                    )
+
+            # Phase 4 on-disk unresolved ticket drift must also reject symmetrically
+            s = load_state(feat_dir)
+            s.phases["5"].status = "✅ completed"
+            s.phases["5"].verdict = "PASS"
+            save_state(feat_dir, s)
+            extra_ticket = feat_dir / "issues" / "03-extra.md"
+            extra_ticket.write_text("# 03: Extra\n**Status:** ready-for-agent\n", encoding="utf-8")
+            p_p4_val = self._run_cli(
+                repo, "resolve", "--validate-phase-prerequisites", "pr", "--root", str(repo), "--feature", slug
+            )
+            self.assertEqual(p_p4_val.returncode, 1)
+            self.assertIn("Phase 4: Implementation Swarm", p_p4_val.stderr)
+            self.assertEqual(
+                self._run_cli(repo, "report", "pr", "--start", "--root", str(repo), "--feature", slug).returncode,
+                1,
+            )
+            extra_ticket.unlink()
+
+            # Restore Phase 5 PASS and Phase 6 ready-for-audit, then clear via --bypassed [SECGATE-02]
+            s = load_state(feat_dir)
+            s.phases["5"].status = "✅ completed"
+            s.phases["5"].verdict = "PASS"
+            s.phases["6"].status = "⏳ ready-for-audit"
+            s.phases["6"].verdict = None
+            save_state(feat_dir, s)
+
+            p_bypass = self._run_cli(
+                repo, "report", "security-audit", "PASS", "--bypassed", "--root", str(repo), "--feature", slug
+            )
+            self.assertEqual(p_bypass.returncode, 0, msg=p_bypass.stderr)
+            self.assertEqual(
+                self._run_cli(
+                    repo, "resolve", "--validate-phase-prerequisites", "pr", "--root", str(repo), "--feature", slug
+                ).returncode,
+                0,
+            )
+
+            # Trigger-H re-audit after bypass: security-audit --start clears verdict and blocks both PR gates until PASS
+            self.assertEqual(
+                self._run_cli(
+                    repo, "report", "security-audit", "--start", "--root", str(repo), "--feature", slug
+                ).returncode,
+                0,
+            )
+            self.assertEqual(
+                self._run_cli(
+                    repo, "resolve", "--validate-phase-prerequisites", "pr", "--root", str(repo), "--feature", slug
+                ).returncode,
+                1,
+            )
+            self.assertEqual(
+                self._run_cli(repo, "report", "pr", "--start", "--root", str(repo), "--feature", slug).returncode,
+                1,
+            )
+            self.assertEqual(
+                self._run_cli(
+                    repo, "report", "security-audit", "PASS", "--root", str(repo), "--feature", slug
+                ).returncode,
+                0,
+            )
+            self.assertEqual(
+                self._run_cli(
+                    repo, "resolve", "--validate-phase-prerequisites", "pr", "--root", str(repo), "--feature", slug
+                ).returncode,
+                0,
+            )
+
+            # [ERR-SECGATE-02] (c) .git/index.lock blocks report pr --start with exit 1
+            lock_path = repo / ".git" / "index.lock"
+            lock_path.write_text("lock", encoding="utf-8")
+            state_before = (feat_dir / "state.json").read_bytes()
+            p_lock = self._run_cli(repo, "report", "pr", "--start", "--root", str(repo), "--feature", slug)
+            self.assertEqual(p_lock.returncode, 1)
+            self.assertTrue(lock_path.exists())
+            self.assertEqual((feat_dir / "state.json").read_bytes(), state_before)
+            lock_path.unlink()
+
+            # Now PR start succeeds cleanly
+            p_ok = self._run_cli(repo, "report", "pr", "--start", "--root", str(repo), "--feature", slug)
+            self.assertEqual(p_ok.returncode, 0, msg=p_ok.stderr)
+            st_ok = json.loads((feat_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(st_ok["phases"]["7"]["status"], "🟡 in-progress")
+
+            # [ERR-SECGATE-02] (b) missing feature dir fails fast non-zero
+            p_missing = self._run_cli(
+                repo, "report", "pr", "--start", "--root", str(repo), "--feature", "nonexistent-feature"
+            )
+            self.assertNotEqual(p_missing.returncode, 0)
+
+            # [ERR-SECGATE-02] (a) malformed JSON fails fast with exit 2
+            bad_bytes = b"{malformed-json"
+            (feat_dir / "state.json").write_bytes(bad_bytes)
+            p_bad = self._run_cli(repo, "report", "pr", "--start", "--root", str(repo), "--feature", slug)
+            self.assertEqual(p_bad.returncode, 2)
+            self.assertEqual((feat_dir / "state.json").read_bytes(), bad_bytes)
+
+    def test_bypass_01_02_and_edge_bypass_01_cli_defaults_overrides_and_idempotency(self) -> None:
+        """[BYPASS-01], [BYPASS-02], [EDGE-BYPASS-01] CLI canonical defaults, overrides, repeat idempotency, and restoration."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir) / "ws"
+            repo.mkdir()
+            slug = "demo-feature"
+            feat_dir, sha1 = self._seed_cleared_p4_cli_repo(repo, slug=slug)
+
+            self.assertEqual(
+                self._run_cli(repo, "report", "code-review", "--start", "--root", str(repo), "--feature", slug).returncode,
+                0,
+            )
+            self.assertEqual(
+                self._run_cli(repo, "report", "code-review", "PASS", "--root", str(repo), "--feature", slug).returncode,
+                0,
+            )
+            self.assertEqual(
+                self._run_cli(repo, "report", "security-audit", "--start", "--root", str(repo), "--feature", slug).returncode,
+                0,
+            )
+
+            # [BYPASS-01] Canonical default bypass
+            p_def = self._run_cli(
+                repo,
+                "report",
+                "security-audit",
+                "PASS",
+                "--bypassed",
+                "--commits",
+                sha1[:7],
+                "--root",
+                str(repo),
+                "--feature",
+                slug,
+            )
+            self.assertEqual(p_def.returncode, 0, msg=p_def.stderr)
+            self.assertIn("SECURITY_AUDIT_RESULT", p_def.stdout)
+            self.assertIn("verdict: PASS", p_def.stdout)
+            self.assertIn("🛑 STOP TURN", p_def.stdout)
+            st1 = json.loads((feat_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(st1["phases"]["6"]["status"], "⏭️ bypassed (0 attack surface files detected)")
+            self.assertEqual(st1["phases"]["6"]["verdict"], "PASS")
+            self.assertEqual(st1["phases"]["6"]["deliverable"], "N/A (bypassed)")
+            self.assertEqual(st1["phases"]["7"]["status"], "⏳ ready-for-pr")
+            self.assertEqual(st1["activePhase"], "pr")
+            tg1 = (feat_dir / "task-graph.md").read_text(encoding="utf-8")
+            self.assertIn("⏭️ bypassed (0 attack surface files detected)", tg1)
+            self.assertIn("N/A (bypassed)", tg1)
+            self.assertNotIn(f".scratch/{slug}/security-audit.md", tg1)
+
+            # [EDGE-BYPASS-01] Repeat bypass is idempotent
+            p_rep = self._run_cli(
+                repo,
+                "report",
+                "security-audit",
+                "PASS",
+                "--bypassed",
+                "--bypass-reason",
+                "0 attack surface files detected",
+                "--active-phase",
+                "pr",
+                "--commits",
+                sha1[:7],
+                "--root",
+                str(repo),
+                "--feature",
+                slug,
+            )
+            self.assertEqual(p_rep.returncode, 0, msg=p_rep.stderr)
+            st2 = json.loads((feat_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(st2["reviewedCommits"], st1["reviewedCommits"])
+            self.assertEqual((feat_dir / "task-graph.md").read_text(encoding="utf-8"), tg1)
+
+            # [EDGE-BYPASS-01] Subsequent non-bypassed report restores default deliverable
+            p_full = self._run_cli(
+                repo, "report", "security-audit", "PASS", "--root", str(repo), "--feature", slug
+            )
+            self.assertEqual(p_full.returncode, 0, msg=p_full.stderr)
+            st3 = json.loads((feat_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(st3["phases"]["6"]["status"], "✅ completed")
+            self.assertEqual(st3["phases"]["6"]["deliverable"], f"`.scratch/{slug}/security-audit.md`")
+
+            # [BYPASS-02] Explicit overrides + single-line whitespace normalization
+            p_ovr = self._run_cli(
+                repo,
+                "report",
+                "security-audit",
+                "PASS",
+                "--bypassed",
+                "--bypass-reason",
+                "Docs-only   change\nzero routes",
+                "--deliverable",
+                "Exempt (ADR 0062)",
+                "--active-phase",
+                "pr",
+                "--root",
+                str(repo),
+                "--feature",
+                slug,
+            )
+            self.assertEqual(p_ovr.returncode, 0, msg=p_ovr.stderr)
+            st4 = json.loads((feat_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(st4["phases"]["6"]["status"], "⏭️ bypassed (Docs-only change zero routes)")
+            self.assertEqual(st4["phases"]["6"]["deliverable"], "Exempt (ADR 0062)")
+            self.assertEqual(st4["activePhase"], "pr")
+
+    def test_err_bypass_01_and_err_bypass_02_cli_rejections_and_atomic_failures(self) -> None:
+        """[ERR-BYPASS-01] & [ERR-BYPASS-02] Invalid bypass CLI args exit 2 without mutation; git lock and read-only dir exit 1 cleanly."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir) / "ws"
+            repo.mkdir()
+            slug = "demo-feature"
+            feat_dir, _ = self._seed_cleared_p4_cli_repo(repo, slug=slug)
+            self.assertEqual(
+                self._run_cli(repo, "report", "code-review", "PASS", "--root", str(repo), "--feature", slug).returncode,
+                0,
+            )
+            state_before = (feat_dir / "state.json").read_bytes()
+            tg_before = (feat_dir / "task-graph.md").read_bytes()
+
+            bad_invocations = [
+                ["report", "security-audit", "FAIL", "--bypassed"],
+                ["report", "code-review", "PASS", "--bypassed"],
+                ["report", "5", "PASS", "--bypassed"],
+                ["report", "pr", "PASS", "--bypassed"],
+                ["report", "7", "PASS", "--bypassed"],
+                ["report", "security-audit", "--start", "--bypassed"],
+                ["report", "security-audit", "--start", "--bypass-reason", "0 files"],
+                ["report", "security-audit", "PASS", "--bypass-reason", "0 attack surface files"],
+                ["report", "security-audit", "PASS", "--bypassed", "--reviewer-status", "NOT_RUN"],
+                ["report", "security-audit", "PASS", "--bypassed", "--summary", "Audit NOT_RUN"],
+                ["report", "security-audit", "PASS", "--bypassed", "--findings", "Axis: NOT_RUN"],
+            ]
+            for argv in bad_invocations:
+                with self.subTest(argv=argv):
+                    proc = self._run_cli(repo, *argv, "--root", str(repo), "--feature", slug)
+                    self.assertEqual(proc.returncode, 2, msg=f"STDOUT: {proc.stdout}\nSTDERR: {proc.stderr}")
+                    self.assertTrue(proc.stderr.strip())
+                    self.assertNotIn("🛑 STOP TURN", proc.stdout)
+                    self.assertNotIn("🛑 STOP TURN", proc.stderr)
+                    if "NOT_RUN" in " ".join(argv):
+                        self.assertIn("[ERR-REV-NOTRUN]", proc.stderr)
+                    self.assertEqual((feat_dir / "state.json").read_bytes(), state_before)
+                    self.assertEqual((feat_dir / "task-graph.md").read_bytes(), tg_before)
+
+            # [ERR-BYPASS-02] (a) .git/index.lock -> exit 1, lock & files preserved
+            lock_path = repo / ".git" / "index.lock"
+            lock_path.write_text("lock", encoding="utf-8")
+            p_lock = self._run_cli(
+                repo, "report", "security-audit", "PASS", "--bypassed", "--root", str(repo), "--feature", slug
+            )
+            self.assertEqual(p_lock.returncode, 1)
+            self.assertTrue(lock_path.exists())
+            self.assertEqual((feat_dir / "state.json").read_bytes(), state_before)
+            self.assertEqual((feat_dir / "task-graph.md").read_bytes(), tg_before)
+            lock_path.unlink()
+
+            # [ERR-BYPASS-02] (b) Read-only feature dir (chmod 555) -> exit 1, no temp leftovers, uncorrupted files
+            if os.geteuid() != 0:
+                os.chmod(feat_dir, 0o555)
+                try:
+                    p_ro = self._run_cli(
+                        repo, "report", "security-audit", "PASS", "--bypassed", "--root", str(repo), "--feature", slug
+                    )
+                    self.assertEqual(p_ro.returncode, 1, msg=p_ro.stdout + p_ro.stderr)
+                    leftover_tmps = [p for p in feat_dir.iterdir() if p.name.endswith(".tmp")]
+                    self.assertEqual(leftover_tmps, [])
+                    self.assertEqual((feat_dir / "state.json").read_bytes(), state_before)
+                    self.assertEqual((feat_dir / "task-graph.md").read_bytes(), tg_before)
+                finally:
+                    os.chmod(feat_dir, 0o755)
+
+
 if __name__ == "__main__":
     unittest.main()

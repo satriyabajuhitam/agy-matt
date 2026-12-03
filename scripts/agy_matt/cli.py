@@ -32,7 +32,10 @@ from .dag import (
     parse_ticket_markdown,
 )
 from .phase import (
+    _is_phase_bypassed,
+    _is_phase_completed_or_passed,
     _normalize_eval_phase,
+    _validate_phase4_resolved,
     reconcile_feature,
     report_phase,
     start_phase,
@@ -51,7 +54,6 @@ from .state import (
     StateValidationError,
     TicketState,
     claim_ticket,
-    is_legacy_retro_phase,
     load_state,
     normalize_commit_sha,
     resolve_confined_path,
@@ -524,8 +526,15 @@ def _cmd_report(args: argparse.Namespace) -> int:
     axis_standards_arg = str(getattr(args, "axis_standards", "") or "")
     axis_spec_arg = str(getattr(args, "axis_spec", "") or "")
     reviewer_status_arg = str(getattr(args, "reviewer_status", "") or "")
+    bypassed_arg = bool(getattr(args, "bypassed", False))
+    bypass_reason_arg = str(getattr(args, "bypass_reason", "") or "")
 
-    if not is_start:
+    if is_start:
+        if bypassed_arg or bypass_reason_arg.strip():
+            raise StateValidationError(
+                "Cannot combine '--start' with '--bypassed' or '--bypass-reason'."
+            )
+    else:
         if not verdict_arg:
             sys.stderr.write("Error: Both <phase> and <verdict> ('PASS' or 'FAIL') are required.\n")
             return 2
@@ -536,6 +545,9 @@ def _cmd_report(args: argparse.Namespace) -> int:
             return 2
         validate_report_inputs(
             verdict_arg,
+            phase=phase_arg,
+            bypassed=bypassed_arg,
+            bypass_reason=bypass_reason_arg,
             reviewer_status=reviewer_status_arg,
             axis_standards=axis_standards_arg,
             axis_spec=axis_spec_arg,
@@ -577,8 +589,8 @@ def _cmd_report(args: argparse.Namespace) -> int:
         active_phase=getattr(args, "active_phase", None),
         remediated=bool(getattr(args, "remediated", False)),
         commit_sha=str(getattr(args, "commit_sha", "") or ""),
-        bypassed=bool(getattr(args, "bypassed", False)),
-        bypass_reason=str(getattr(args, "bypass_reason", "") or ""),
+        bypassed=bypassed_arg,
+        bypass_reason=bypass_reason_arg,
         reviewer_status=reviewer_status_arg,
         repo_dir=workspace_root,
         render=True,
@@ -588,27 +600,16 @@ def _cmd_report(args: argparse.Namespace) -> int:
 
 
 def _phase_completed(state: FeatureState, key: str) -> bool:
-    p = state.phases.get(key)
-    if p is None:
-        return False
-    st = p.status.lower()
-    return (
-        "✅" in p.status
-        or "completed" in st
-        or "bypassed" in st
-        or "⏭️" in p.status
-        or (p.verdict or "").strip().upper() == "PASS"
-    )
+    if key == "5":
+        return _is_phase_completed_or_passed(state, "5")
+    return _is_phase_completed_or_passed(state, key) or _is_phase_bypassed(state, key)
 
 
 def _cmd_validate_phase_prerequisites(args: argparse.Namespace, raw_phase: str) -> int:
-    if is_legacy_retro_phase(raw_phase):
-        sys.stderr.write(
-            "Error: /retro is an on-demand Engineering Operation outside task-graph.md. "
-            "Permitted phases: 'code-review', 'security-audit', 'pr'.\n"
-        )
-        return 2
-    clean = raw_phase.strip().lstrip("/").strip().lower().replace("_", "-") or "security-audit"
+    clean_input = raw_phase.strip() or "security-audit"
+    if clean_input.lstrip("/").strip().lower() == "ship":
+        clean_input = "pr"
+    phase_key, phase_name = _normalize_eval_phase(clean_input)
 
     workspace_root, feature_dir = _resolve_feature_context(
         root=args.root,
@@ -618,42 +619,31 @@ def _cmd_validate_phase_prerequisites(args: argparse.Namespace, raw_phase: str) 
     )
     state = _load_or_bootstrap_state(feature_dir, workspace_root)
 
-    p4_ok = bool(state.tickets) and all(_is_resolved_status(t.status) for t in state.tickets.values())
+    try:
+        _validate_phase4_resolved(state, feature_dir, phase_name)
+        p4_ok = True
+    except StateConflictError:
+        p4_ok = False
     p5_ok = _phase_completed(state, "5")
     p6_ok = _phase_completed(state, "6")
 
     missing: list[str] = []
-    if clean in ("code-review", "review"):
-        if not p4_ok:
-            missing.append("Phase 4: Implementation Swarm")
-    elif clean in ("security-audit", "security", "audit"):
-        if not p4_ok:
-            missing.append("Phase 4: Implementation Swarm")
-        if not p5_ok:
-            missing.append("Phase 5: Two-Axis Code Review")
-    elif clean in ("pr", "pull-request", "ship"):
-        if not p4_ok:
-            missing.append("Phase 4: Implementation Swarm")
-        if not p5_ok:
-            missing.append("Phase 5: Two-Axis Code Review")
-        if not p6_ok:
-            missing.append("Phase 6: Semantic Security Audit")
-    else:
-        sys.stderr.write(
-            f"Error: Unknown evaluation phase {raw_phase!r}. "
-            "Permitted phases: 'code-review', 'security-audit', 'pr'.\n"
-        )
-        return 2
+    if not p4_ok:
+        missing.append("Phase 4: Implementation Swarm")
+    if phase_key in ("6", "7") and not p5_ok:
+        missing.append("Phase 5: Two-Axis Code Review")
+    if phase_key == "7" and not p6_ok:
+        missing.append("Phase 6: Semantic Security Audit")
 
     if missing:
         sys.stderr.write(
-            f"❌ [ERR-EXCL-02] Prerequisite phase clearance missing for '/{clean}': "
+            f"❌ [ERR-EXCL-02] Prerequisite phase clearance missing for '/{phase_name}': "
             f"Prior phase completion ({', '.join(missing)}) not recorded. "
             "Out-of-sequence invocation blocked. Return to Command Center.\n"
         )
         return 1
 
-    sys.stdout.write(f"✅ Prerequisite phase clearance verified for '/{clean}'.\n")
+    sys.stdout.write(f"✅ Prerequisite phase clearance verified for '/{phase_name}'.\n")
     return 0
 
 
