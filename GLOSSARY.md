@@ -938,6 +938,15 @@ _Avoid_: Unbounded `read_bytes()`, speculative `checked_specs` logging prior to 
 The dual-mode test harness strategy for `updater.py` and `install.sh` test suites that keeps production `http://`/`https://`-only URL validation strictly intact while using in-process `urllib` mock handlers and sandbox-fallback `curl` shims (validating `--proto '=http,https'`) whenever loopback `127.0.0.1` sockets are blocked by the sandbox, seamlessly executing real loopback HTTP whenever host or CI sockets are permitted.
 _Avoid_: Allowing `file://` URLs in production updater/installer, silent test skipping (`False Green`), mandatory unsandboxed-only unit tests
 
+**Explicit Security Gate Bypass**:
+The atomic CLI state-transition contract (`agy-matt report security-audit PASS --bypassed --bypass-reason "<reason>"`) invoked by the Command Center (on zero Dual-Domain attack-surface matches) or `/security-audit` Step 1.4 (*Lean Bypass*) to record Phase 6 as `⏭️ bypassed (<reason>)` with deliverable `N/A (bypassed)`, default `activePhase` to `"pr"`, and unlock Phase 7 from `⬜ pending` to `⏳ ready-for-pr` in `.scratch/<feature-slug>/state.json`.
+_Avoid_: Manual `activePhase: "pr"` edits, implicit Phase 6 skipping, premature `ready-for-pr` during Phase 5
+
+**Stale-Bypass Trigger H Guard**:
+The `/pr` clearance consumption invariant that honors a recorded Phase 6 `⏭️ bypassed (<reason>)` state in `.scratch/<feature-slug>/state.json` (rendering `- **Security Audit:** BYPASSED (<reason>)` in `## Ship Decision` without invoking standalone `/ship` `security-auditor` fallback), while re-activating Trigger H if and only if commits beyond `state.reviewedCommits` introduce Domain A or Domain B attack-surface changes.
+_Avoid_: Treating bypassed Phase 6 as missing standalone report, blindly skipping security review after post-bypass attack-surface commits
+
+
 
 
 
