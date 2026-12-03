@@ -2577,6 +2577,47 @@ class TestCommandCenterSyncAndWaveEvents(unittest.TestCase):
             self.assertEqual(final_st.tickets["02"].status, "resolved")
             self.assertEqual(final_st.tickets["02"].conversationId, cid_2)
 
+    def test_ccsync_02_unclaim_via_spawner_clears_status_telemetry(self) -> None:
+        """[ERR-CCSYNC-01] & [CCSYNC-02] spawn_main --unclaim clears conversationId from agy-matt status telemetry."""
+        from scripts.agy_matt.cli import main as cli_main
+        from scripts.agy_matt.state import claim_ticket, load_state
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir) / "ws_unclaim"
+            feat = _setup_feature_workspace(
+                ws,
+                "unclaim-sync",
+                [("02", "02-cli.md", "02: CLI Surface", [], "scripts/agy_matt/cli.py#main", "ready-for-agent")],
+            )
+            claim_ticket(
+                feat,
+                "02",
+                claimed_by="worker-tab-02",
+                conversation_id="dead-tab-uuid",
+            )
+            self.assertEqual(load_state(feat).tickets["02"].conversationId, "dead-tab-uuid")
+
+            out_unclaim = io.StringIO()
+            with contextlib.redirect_stdout(out_unclaim):
+                rc_unclaim = spawn_main(["--unclaim", "02", "--feature", "unclaim-sync", "--root", str(ws)])
+            self.assertEqual(rc_unclaim, 0)
+
+            out_json = io.StringIO()
+            with contextlib.redirect_stdout(out_json):
+                rc_json = cli_main(["status", "--json", "--feature", "unclaim-sync", "--root", str(ws)])
+            self.assertEqual(rc_json, 0)
+            payload = json.loads(out_json.getvalue())
+            self.assertEqual(payload["inProgress"], [])
+            self.assertEqual(payload["readyFrontier"], ["02"])
+            self.assertIsNone(payload["tickets"][0]["conversationId"])
+
+            out_txt = io.StringIO()
+            with contextlib.redirect_stdout(out_txt):
+                rc_txt = cli_main(["status", "--feature", "unclaim-sync", "--root", str(ws)])
+            self.assertEqual(rc_txt, 0)
+            self.assertNotIn("dead-tab-uuid", out_txt.getvalue())
+            self.assertIn("Active In-Progress: none", out_txt.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

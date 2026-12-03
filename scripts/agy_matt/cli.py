@@ -41,7 +41,12 @@ from .phase import (
     start_phase,
     validate_report_inputs,
 )
-from .renderer import ScaffoldEmptyError, render_task_graph, write_task_graph
+from .renderer import (
+    ScaffoldEmptyError,
+    _clean_frontier_title,
+    render_task_graph,
+    write_task_graph,
+)
 from .spec import main as spec_main
 from .spawner import spawn_main
 from .state import (
@@ -400,6 +405,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
         for tid in sorted_tids
         if state.tickets[tid].status.strip().lower() in ("in-progress", "in_progress")
     ]
+    in_progress_set = set(in_progress_ids)
     dag_input: list[dict[str, object]] = [
         {
             "id": tid,
@@ -412,6 +418,36 @@ def _cmd_status(args: argparse.Namespace) -> int:
         frontier = compute_active_frontier(dag_input, exclude_in_progress=False)
     except DagCycleError:
         frontier = []
+
+    try:
+        ready_frontier = sorted(
+            (
+                tid
+                for tid in compute_active_frontier(dag_input, exclude_in_progress=True)
+                if tid not in in_progress_set
+            ),
+            key=_ticket_sort_key,
+        )
+    except DagCycleError:
+        ready_frontier = []
+
+    in_progress_entries: list[dict[str, object]] = [
+        {
+            "id": tid,
+            "title": state.tickets[tid].title,
+            "conversationId": state.tickets[tid].conversationId,
+        }
+        for tid in in_progress_ids
+    ]
+    tickets_entries: list[dict[str, object]] = [
+        {
+            "id": tid,
+            "title": state.tickets[tid].title,
+            "status": state.tickets[tid].status,
+            "conversationId": state.tickets[tid].conversationId,
+        }
+        for tid in sorted_tids
+    ]
 
     phases_summary: dict[str, dict[str, object]] = {
         k: {
@@ -436,6 +472,9 @@ def _cmd_status(args: argparse.Namespace) -> int:
             "total": len(sorted_tids),
         },
         "frontier": frontier,
+        "inProgress": in_progress_entries,
+        "readyFrontier": ready_frontier,
+        "tickets": tickets_entries,
         "phases": phases_summary,
         "reviewedCommits": list(state.reviewedCommits),
     }
@@ -445,12 +484,25 @@ def _cmd_status(args: argparse.Namespace) -> int:
         return 0
 
     frontier_str = ", ".join(frontier) if frontier else "none"
+    in_progress_parts: list[str] = []
+    for tid in in_progress_ids:
+        ticket = state.tickets[tid]
+        display_title = _clean_frontier_title(tid, ticket.title) or ticket.title
+        if ticket.conversationId:
+            in_progress_parts.append(f"{tid}: {display_title} (conversation://{ticket.conversationId})")
+        else:
+            in_progress_parts.append(f"{tid}: {display_title}")
+    in_progress_str = ", ".join(in_progress_parts) if in_progress_parts else "none"
+    ready_frontier_str = ", ".join(ready_frontier) if ready_frontier else "none"
+
     lines = [
         f"Feature: {state.feature} ({state.title})",
         f"Branch: {state.branch}",
         f"Active Phase: {state.activePhase}",
         f"Progress: {len(resolved_ids)}/{len(sorted_tids)} resolved ({len(in_progress_ids)} in-progress)",
         f"Active Frontier: {frontier_str}",
+        f"Active In-Progress: {in_progress_str}",
+        f"Ready Frontier: {ready_frontier_str}",
     ]
     sys.stdout.write("\n".join(lines) + "\n")
     return 0

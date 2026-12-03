@@ -2388,5 +2388,388 @@ class TestStrictPhase6GateAndBypassCli(unittest.TestCase):
             self.assertIn(token, pr_txt, msg=f"skills/pr/SKILL.md missing Stale-Bypass Guard token {token!r}")
 
 
+class TestLiveStatusTelemetryAndCCSync(unittest.TestCase):
+    """Public-seam behavioral tests for Ticket 06: [CCSYNC-02], [ERR-CCSYNC-01], [EDGE-CCSYNC-01]."""
+
+    def _run_cli(self, repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(AGY_MATT_BIN), *args],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+        )
+
+    def _seed_feature(
+        self,
+        repo: Path,
+        slug: str = "ccsync-demo",
+        tickets: dict[str, dict[str, object]] | None = None,
+    ) -> Path:
+        _init_git_repo(repo, branch=f"feat/{slug}")
+        feat_dir = repo / ".scratch" / slug
+        issues_dir = feat_dir / "issues"
+        issues_dir.mkdir(parents=True, exist_ok=True)
+        (feat_dir / "spec.md").write_text("# Spec: CCSync Demo\n", encoding="utf-8")
+
+        if tickets is None:
+            tickets = {
+                "01": {
+                    "file": "01-core.md",
+                    "title": "01: Core Setup",
+                    "blockers": [],
+                    "seam": "src/core.py#run",
+                    "status": "resolved",
+                    "commitSha": "a" * 40,
+                    "conversationId": "00000000-0000-4000-8000-000000000001",
+                },
+                "02": {
+                    "file": "02-cli.md",
+                    "title": "02: CLI Surface",
+                    "blockers": ["01"],
+                    "seam": "scripts/agy_matt/cli.py#main",
+                    "status": "in-progress",
+                    "claimedBy": "worker-tab-02",
+                    "claimedAt": "2026-12-03T10:00:00Z",
+                    "stage": "STAGE_1_BUILDER",
+                    "conversationId": "11111111-2222-3333-4444-555555555555",
+                },
+                "03": {
+                    "file": "03-ready.md",
+                    "title": "03: Ready Work",
+                    "blockers": ["01"],
+                    "seam": "src/ready.py#run",
+                    "status": "ready-for-agent",
+                    "conversationId": None,
+                },
+                "04": {
+                    "file": "04-blocked.md",
+                    "title": "04: Blocked Downstream",
+                    "blockers": ["02"],
+                    "seam": "src/blocked.py#run",
+                    "status": "ready-for-agent",
+                    "conversationId": None,
+                },
+            }
+
+        for tid, info in tickets.items():
+            blockers_list = info.get("blockers", [])
+            blockers_str = ", ".join(str(b) for b in blockers_list) if isinstance(blockers_list, list) and blockers_list else "None"
+            _create_ticket(
+                issues_dir,
+                str(info["file"]),
+                str(info["title"]),
+                status=str(info["status"]),
+                blocked_by=blockers_str,
+                seam=str(info.get("seam", f"src/t_{tid}.py#run")),
+            )
+
+        state_obj = {
+            "schemaVersion": 2,
+            "feature": slug,
+            "title": "CCSync Demo",
+            "mission": "Test CCSync telemetry",
+            "branch": f"feat/{slug}",
+            "createdAt": "2026-12-03T09:00:00Z",
+            "updatedAt": "2026-12-03T10:00:00Z",
+            "activePhase": "implementation",
+            "fixLoopCount": 0,
+            "reviewedCommits": [],
+            "phases": {
+                "1": {"status": "✅ completed", "deliverable": "`GLOSSARY.md`"},
+                "2": {"status": "✅ completed", "deliverable": f"`.scratch/{slug}/spec.md`"},
+                "3": {"status": "✅ completed", "deliverable": f"`.scratch/{slug}/issues/*.md`"},
+                "4": {"status": "🟡 in-progress", "deliverable": "Verified Commits on HEAD"},
+                "5": {"status": "⬜ pending", "deliverable": f"`.scratch/{slug}/code-review.md`"},
+                "6": {"status": "⬜ pending", "deliverable": f"`.scratch/{slug}/security-audit.md`"},
+                "7": {"status": "⬜ pending", "deliverable": "Draft PR"},
+            },
+            "tickets": tickets,
+        }
+        (feat_dir / "state.json").write_text(json.dumps(state_obj, indent=2) + "\n", encoding="utf-8")
+        return feat_dir
+
+    def test_ccsync_02_status_json_and_plain_text_telemetry(self) -> None:
+        """[CCSYNC-02] agy-matt status exposes inProgress, readyFrontier, tickets in JSON and Active In-Progress / Ready Frontier in plain text."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir) / "ws"
+            repo.mkdir()
+            slug = "ccsync-demo"
+            self._seed_feature(repo, slug=slug)
+
+            proc_json = self._run_cli(repo, "status", "--json", "--root", str(repo), "--feature", slug)
+            self.assertEqual(proc_json.returncode, 0, msg=proc_json.stderr)
+            payload = json.loads(proc_json.stdout)
+
+            expected_preexisting = {
+                "feature",
+                "title",
+                "branch",
+                "featureDir",
+                "workspaceRoot",
+                "activePhase",
+                "progress",
+                "frontier",
+                "phases",
+                "reviewedCommits",
+            }
+            self.assertTrue(expected_preexisting.issubset(payload.keys()))
+            self.assertEqual(payload["progress"], {"resolved": 1, "inProgress": 1, "total": 4})
+            self.assertEqual(payload["frontier"], ["02", "03"])
+            self.assertEqual(
+                payload["inProgress"],
+                [
+                    {
+                        "id": "02",
+                        "title": "02: CLI Surface",
+                        "conversationId": "11111111-2222-3333-4444-555555555555",
+                    }
+                ],
+            )
+            self.assertEqual(len(payload["inProgress"]), payload["progress"]["inProgress"])
+            self.assertEqual(payload["readyFrontier"], ["03"])
+            self.assertEqual(
+                payload["tickets"],
+                [
+                    {
+                        "id": "01",
+                        "title": "01: Core Setup",
+                        "status": "resolved",
+                        "conversationId": "00000000-0000-4000-8000-000000000001",
+                    },
+                    {
+                        "id": "02",
+                        "title": "02: CLI Surface",
+                        "status": "in-progress",
+                        "conversationId": "11111111-2222-3333-4444-555555555555",
+                    },
+                    {
+                        "id": "03",
+                        "title": "03: Ready Work",
+                        "status": "ready-for-agent",
+                        "conversationId": None,
+                    },
+                    {
+                        "id": "04",
+                        "title": "04: Blocked Downstream",
+                        "status": "ready-for-agent",
+                        "conversationId": None,
+                    },
+                ],
+            )
+
+            proc_txt = self._run_cli(repo, "status", "--root", str(repo), "--feature", slug)
+            self.assertEqual(proc_txt.returncode, 0, msg=proc_txt.stderr)
+            lines = proc_txt.stdout.splitlines()
+            self.assertEqual(lines[0], f"Feature: {slug} (CCSync Demo)")
+            self.assertEqual(lines[1], f"Branch: feat/{slug}")
+            self.assertEqual(lines[2], "Active Phase: implementation")
+            self.assertEqual(lines[3], "Progress: 1/4 resolved (1 in-progress)")
+            self.assertEqual(lines[4], "Active Frontier: 02, 03")
+            self.assertEqual(
+                lines[5],
+                "Active In-Progress: 02: CLI Surface (conversation://11111111-2222-3333-4444-555555555555)",
+            )
+            self.assertEqual(lines[6], "Ready Frontier: 03")
+            self.assertNotIn("02: 02:", lines[5])
+
+        # Edge cases: multiple in-progress (one with None conversationId, numeric sort 10 > 02) & DagCycleError -> readyFrontier == []
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo2 = Path(tmpdir) / "ws2"
+            repo2.mkdir()
+            self._seed_feature(
+                repo2,
+                slug="multi-ip",
+                tickets={
+                    "10": {
+                        "file": "10-late.md",
+                        "title": "10: Late Task",
+                        "blockers": [],
+                        "seam": "src/late.py#run",
+                        "status": "in-progress",
+                        "conversationId": None,
+                    },
+                    "02": {
+                        "file": "02-early.md",
+                        "title": "Early Task",
+                        "blockers": [],
+                        "seam": "src/early.py#run",
+                        "status": "in-progress",
+                        "conversationId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+                    },
+                },
+            )
+            p2_json = self._run_cli(repo2, "status", "--json", "--root", str(repo2), "--feature", "multi-ip")
+            self.assertEqual(p2_json.returncode, 0, msg=p2_json.stderr)
+            d2 = json.loads(p2_json.stdout)
+            self.assertEqual([x["id"] for x in d2["inProgress"]], ["02", "10"])
+            self.assertEqual(d2["readyFrontier"], [])
+
+            p2_txt = self._run_cli(repo2, "status", "--root", str(repo2), "--feature", "multi-ip")
+            self.assertEqual(p2_txt.returncode, 0, msg=p2_txt.stderr)
+            lines2 = p2_txt.stdout.splitlines()
+            self.assertEqual(
+                lines2[5],
+                "Active In-Progress: 02: Early Task (conversation://aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee), 10: Late Task",
+            )
+            self.assertEqual(lines2[6], "Ready Frontier: none")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo3 = Path(tmpdir) / "ws3"
+            repo3.mkdir()
+            self._seed_feature(
+                repo3,
+                slug="cycle-demo",
+                tickets={
+                    "01": {
+                        "file": "01-a.md",
+                        "title": "01: A",
+                        "blockers": ["02"],
+                        "seam": "src/a.py#run",
+                        "status": "ready-for-agent",
+                        "conversationId": None,
+                    },
+                    "02": {
+                        "file": "02-b.md",
+                        "title": "02: B",
+                        "blockers": ["01"],
+                        "seam": "src/b.py#run",
+                        "status": "ready-for-agent",
+                        "conversationId": None,
+                    },
+                },
+            )
+            p3_json = self._run_cli(repo3, "status", "--json", "--root", str(repo3), "--feature", "cycle-demo")
+            self.assertEqual(p3_json.returncode, 0, msg=p3_json.stderr)
+            d3 = json.loads(p3_json.stdout)
+            self.assertEqual(d3["readyFrontier"], [])
+            p3_txt = self._run_cli(repo3, "status", "--root", str(repo3), "--feature", "cycle-demo")
+            self.assertIn("Active In-Progress: none", p3_txt.stdout.splitlines())
+            self.assertIn("Ready Frontier: none", p3_txt.stdout.splitlines())
+
+    def test_err_ccsync_01_status_malformed_conversation_id_and_unclaim_cleanup(self) -> None:
+        """[ERR-CCSYNC-01] agy-matt status exits 2 on malformed non-string conversationId and hides cleared conversationId after spawn --unclaim."""
+        for bad_val in (12345, True, ["uuid"]):
+            with self.subTest(bad_val=bad_val), tempfile.TemporaryDirectory() as tmpdir:
+                repo = Path(tmpdir) / "ws"
+                repo.mkdir()
+                feat_dir = self._seed_feature(repo, slug="bad-cid")
+                state_path = feat_dir / "state.json"
+                raw = json.loads(state_path.read_text(encoding="utf-8"))
+                raw["tickets"]["02"]["conversationId"] = bad_val
+                raw_bytes = (json.dumps(raw, indent=2) + "\n").encode("utf-8")
+                state_path.write_bytes(raw_bytes)
+
+                p_txt = self._run_cli(repo, "status", "--root", str(repo), "--feature", "bad-cid")
+                p_json = self._run_cli(repo, "status", "--json", "--root", str(repo), "--feature", "bad-cid")
+                self.assertEqual(p_txt.returncode, 2, msg=p_txt.stdout + p_txt.stderr)
+                self.assertEqual(p_json.returncode, 2, msg=p_json.stdout + p_json.stderr)
+                self.assertEqual(state_path.read_bytes(), raw_bytes)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir) / "ws_unclaim"
+            repo.mkdir()
+            slug = "unclaim-demo"
+            self._seed_feature(
+                repo,
+                slug=slug,
+                tickets={
+                    "02": {
+                        "file": "02-cli.md",
+                        "title": "02: CLI Surface",
+                        "blockers": [],
+                        "seam": "scripts/agy_matt/cli.py#main",
+                        "status": "in-progress",
+                        "claimedBy": "worker-tab-02",
+                        "claimedAt": "2026-12-03T10:00:00Z",
+                        "stage": "STAGE_1_BUILDER",
+                        "conversationId": "dead-tab-uuid",
+                    },
+                },
+            )
+            p_unclaim = self._run_cli(repo, "spawn", "--unclaim", "02", "--root", str(repo), "--feature", slug)
+            self.assertEqual(p_unclaim.returncode, 0, msg=p_unclaim.stdout + p_unclaim.stderr)
+
+            p_json = self._run_cli(repo, "status", "--json", "--root", str(repo), "--feature", slug)
+            self.assertEqual(p_json.returncode, 0, msg=p_json.stderr)
+            data = json.loads(p_json.stdout)
+            self.assertEqual(data["inProgress"], [])
+            self.assertEqual(data["readyFrontier"], ["02"])
+            self.assertEqual(data["tickets"][0]["status"], "ready-for-agent")
+            self.assertIsNone(data["tickets"][0]["conversationId"])
+
+            p_txt = self._run_cli(repo, "status", "--root", str(repo), "--feature", slug)
+            self.assertEqual(p_txt.returncode, 0, msg=p_txt.stderr)
+            self.assertNotIn("dead-tab-uuid", p_txt.stdout)
+            self.assertIn("Active In-Progress: none", p_txt.stdout.splitlines())
+            self.assertIn("Ready Frontier: 02", p_txt.stdout.splitlines())
+
+    def test_ccsync_02_runbook_contracts_per_wave_sync_and_3_bullet_progress_card(self) -> None:
+        """[CCSYNC-02] & [EDGE-CCSYNC-01] implement-spawn/SKILL.md and command-center-routing-and-cockpit.md codify per-wave sync, always-live rule, and 3-bullet card."""
+        impl_spawn_path = REPO_ROOT / "skills" / "implement-spawn" / "SKILL.md"
+        cc_ref_path = REPO_ROOT / "skills" / "to-tickets" / "references" / "command-center-routing-and-cockpit.md"
+
+        impl_text = impl_spawn_path.read_text(encoding="utf-8")
+        cc_ref_text = cc_ref_path.read_text(encoding="utf-8")
+
+        parts = impl_text.split("---", 2)
+        self.assertEqual(len(parts), 3, msg="implement-spawn/SKILL.md missing YAML frontmatter delimiters")
+        body_bytes = len(parts[2].lstrip("\r\n").encode("utf-8"))
+        self.assertLessEqual(body_bytes, 24000, msg=f"implement-spawn/SKILL.md body {body_bytes} > 24000 bytes")
+        self.assertLessEqual(body_bytes, 20000, msg=f"implement-spawn/SKILL.md body {body_bytes} > 20000 byte target")
+
+        required_shared = (
+            ".agents/plugins/agy-matt/scripts/agy-matt spawn --frontier --auto --single-wave --feature <slug>",
+            ".agents/plugins/agy-matt/scripts/agy-matt status --json --feature <slug>",
+            "update_steps",
+            "update_focus",
+            "- 📊 **Progress**: `X/N resolved` · `Y in-progress`",
+            "- 🛠️ **Active**: [`<NN>: <Title>`](conversation://<uuid>)",
+            "- 📁 **Task Graph**: [`.scratch/<slug>/task-graph.md`](file:///<abs-path>/.scratch/<slug>/task-graph.md)",
+        )
+        for token in required_shared:
+            self.assertIn(token, impl_text, msg=f"implement-spawn/SKILL.md missing {token!r}")
+            self.assertIn(token, cc_ref_text, msg=f"command-center-routing-and-cockpit.md missing {token!r}")
+
+        for token in (
+            "Per-Wave Command Center Sync",
+            "Always-Live State Rule",
+            "SINGLE_WAVE_COMPLETE",
+            "DAG_COMPLETE",
+            "/code-review --fix",
+            "WaitMsBeforeAsync: 5000",
+            "BypassSandbox: true",
+            "Unified In-Process Auto-Watch",
+            ".agents/plugins/agy-matt/scripts/agy-matt spawn --frontier --auto --feature <slug>",
+            'workspace: "share"',
+            "Must Not Touch",
+            "Lazy Verifier Activation",
+            "@author",
+            "@verifier",
+            ".agents/plugins/agy-matt/scripts/agy-matt reconcile",
+            ".agents/plugins/agy-matt/scripts/agy-matt claim",
+            ".agents/plugins/agy-matt/scripts/agy-matt resolve",
+        ):
+            self.assertIn(token, impl_text, msg=f"implement-spawn/SKILL.md missing required marker {token!r}")
+
+        for retired in (
+            "detached OS",
+            "OS-detached",
+            "[AUTO-SPAWN-BG-01]",
+            "AGY_DETACH_WATCHER",
+            "watch_for_signals",
+            "_run_native_watch_after_spawn",
+            "--model=flash",
+        ):
+            self.assertNotIn(retired, impl_text, msg=f"implement-spawn/SKILL.md contains retired token {retired!r}")
+
+        for ref_token in (
+            "[← Back to to-tickets SKILL.md](../SKILL.md)",
+            ".agents/plugins/agy-matt/scripts/agy-matt render",
+            ".agents/plugins/agy-matt/scripts/agy-matt spawn",
+            "Always-Live State Rule",
+        ):
+            self.assertIn(ref_token, cc_ref_text, msg=f"command-center-routing-and-cockpit.md missing {ref_token!r}")
+
+
 if __name__ == "__main__":
     unittest.main()

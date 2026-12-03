@@ -23,14 +23,16 @@ Generated deterministically by `.agents/plugins/agy-matt/scripts/agy-matt render
    Persist `.scratch/<feature-slug>/state.json` (`feature`, `createdAt`, `activePhase: "implementation"`, `fixLoopCount: 0`, `reviewedCommits: []`). Micro ticket files stay locked at `Status: resolved` across review phases; macro phase progression updates `activePhase` in `state.json`.
 2. **In-Place Dashboard Refresh ([REACT-01], [REFRESH-01])**:
    On worker completion report, immediately rescan `.scratch/<feature-slug>/issues/` and `.scratch/<feature-slug>/task-graph.md` via `rescan_and_refresh_dashboard` (or `.agents/plugins/agy-matt/scripts/agy-matt render --feature <feature-slug>`), updating resolved commits, active frontier, and stage status in-place.
-3. **Lean 3-Line Summary & Frontier Filtering ([DASH-02], [DASH-03], [SUMM-01], [SUMM-02])**:
+3. **Always-Live State Rule, Native Steps Sync & Canonical 3-Bullet Progress Card ([DASH-02], [DASH-03], [SUMM-01], [SUMM-02], [CCSYNC-02])**:
+   - **Always-Live State Rule**: Before reporting status, handling wave transitions, or answering progress inquiries, Command Center MUST run `.agents/plugins/agy-matt/scripts/agy-matt status --json --feature <slug>` and hydrate native `update_steps` (1 item per ticket mapped from `tickets`: `resolved` -> `done`, `in-progress` -> `in_progress`, otherwise `pending`, using plain imperative titles free of `"Stage N"` prefixes) + `update_focus`. Never recycle ticket IDs or `conversation://` links from earlier chat turns.
+   - **Per-Wave Command Center Sync (`ANTIGRAVITY_AGENT=1`)**: `/implement-spawn --frontier --auto` executes `.agents/plugins/agy-matt/scripts/agy-matt spawn --frontier --auto --single-wave --feature <slug>` (`BypassSandbox: true`, `WaitMsBeforeAsync: 5000`); each `SINGLE_WAVE_COMPLETE` wakeup refreshes live status and chains the next wave until `DAG_COMPLETE`.
    - Exclude `in-progress` and `resolved` tickets from chat `/implement` commands; if all active frontier tickets are `in-progress`, emit standby notice:
      `> ⏳ Standby: All active frontier tickets are currently in-progress. Awaiting worker completion before calculating downstream unblocked tickets.`
-   - Emit Lean 3-Line Summary (zero Mermaid/table dumps in chat `[SUMM-02]`):
+   - Emit the CommonMark-safe 3-bullet **Canonical CC Progress Card** (zero Mermaid/table dumps in chat `[SUMM-02]`):
      ```markdown
-     📊 **Progress**: `X/N resolved` *(Phase: <Phase Name>)*
-     🎯 **Active Frontier**: `/implement .scratch/<slug>/issues/<NN>-<name>.md`
-     📁 **Task Graph**: [`.scratch/<slug>/task-graph.md`](file:///path/to/.scratch/<slug>/task-graph.md)
+     - 📊 **Progress**: `X/N resolved` · `Y in-progress`
+     - 🛠️ **Active**: [`<NN>: <Title>`](conversation://<uuid>) *(or `None` when complete)*
+     - 📁 **Task Graph**: [`.scratch/<slug>/task-graph.md`](file:///<abs-path>/.scratch/<slug>/task-graph.md)
      ```
 4. **100% DAG Resolution -> Phase 5 Handoff ([LEAN-CMD-01], ADR 0047)**:
    Mark Phase 4 `✅ completed`, Phase 5 `🟡 in-progress`, set `activePhase: "code-review"` in `state.json`, and emit only:
