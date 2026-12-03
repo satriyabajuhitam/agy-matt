@@ -950,6 +950,14 @@ _Avoid_: Treating bypassed Phase 6 as missing standalone report, blindly skippin
 The Antigravity 2.x Native-First orchestration UX discipline (ADR 0063) that delegates all in-flight progress, subagent dispatch visibility, and stage tracking exclusively to Antigravity's native UI primitives (`update_steps` with plain imperative titles free of `"Stage 1"`/`"Stage 2"` plan prefixes, `update_focus`, and silent `invoke_subagent` calls rendered as native `Started <Role>` cards), banning manual cosmetic progress blockquotes in chat while retaining functional decision logs and risk advisories.
 _Avoid_: Manual `> 🚀 **Stage 1 ...**` / `> 🔍 **Stage 2 ...**` progress blockquotes, redundant "Standing by for completion..." chat bubbles, `"Stage N"` prefixes in `update_steps` titles
 
+**Per-Wave Command Center Sync**:
+The Command Center auto-chaining pattern (ADR 0064) executing `/implement-spawn --frontier --auto --single-wave` inside Antigravity so each completed wave (`SINGLE_WAVE_COMPLETE`) reactively wakes the Command Center to refresh live `state.json` telemetry (including persisted `TicketState.conversationId`), update native `update_steps` per ticket, render the Canonical CC Progress Card, and immediately launch the next unblocked wave, while standalone terminal `--frontier --auto` retains unattended multi-wave looping with `[WAVE_SPAWNED]` and `[TICKET_RESOLVED]` stdout events.
+_Avoid_: Frozen Wave-1 Command Center transcripts during multi-wave execution, guessing active ticket links from stale chat history
+
+**Canonical CC Progress Card**:
+The standardized 3-bullet Markdown list (`- 📊 **Progress**: ...`, `- 🛠️ **Active**: ...`, `- 📁 **Task Graph**: ...`) hydrated strictly from live `agy-matt status --json --feature <slug>` output whenever the Command Center reports spawn status, wave transitions, or progress inquiries—preventing CommonMark single-newline paragraph collapse and stale ticket references.
+_Avoid_: Unstructured ad-hoc status prose, single-newline non-bullet blocks that collapse onto one line, recycling prior turn ticket links without querying live state
+
 
 
 
