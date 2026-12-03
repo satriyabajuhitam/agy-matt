@@ -11,7 +11,7 @@
 - **Architectural Blueprint**: [`ARCHITECTURE.md`](./ARCHITECTURE.md)
 - **Coding Standards & Glossary**: [`CODING_STANDARDS.md`](./CODING_STANDARDS.md) · [`GLOSSARY.md`](./GLOSSARY.md)
 - **Primary Living Specification**: [`docs/specs/agy-matt/spec.md`](./docs/specs/agy-matt/spec.md)
-- **ADRs (`62` records: `0001`–`0061`, incl. `0050-A`/`0050-B`)**: [`docs/adr/`](./docs/adr/)
+- **ADRs (`65` records: `0001`–`0064`, incl. `0050-A`/`0050-B`)**: [`docs/adr/`](./docs/adr/)
 - **Verification Gate**: `./scripts/verify-plugin-integrity.sh --run-tests` (`verify_integrity.py`, `agy plugin validate --json`, `verify_routing.py`, `verify_research.py`, `mypy --strict`, `unittest discover`, behavioral shell suites)
 
 ### Active Component Inventory
@@ -28,11 +28,11 @@
 
 ## Active Track
 
-*No active track — Track 68 completed and merged to `main` via [PR #66](https://github.com/satriyabajuhitam/agy-matt/pull/66) (`5e892dd`).*
+*No active track — Track 69 completed and merged to `main` via [PR #67](https://github.com/satriyabajuhitam/agy-matt/pull/67) (`096d987`).*
 
 ---
 
-## Recent Completed Milestones (Tracks 47–68)
+## Recent Completed Milestones (Tracks 47–69)
 
 | Track | Scope | Governing ADR / PR | Status |
 | :--- | :--- | :--- | :--- |
@@ -56,3 +56,4 @@
 | **66** | Repository Audit & Remediation (`333` files, 9-asset parity, native rules/hooks, anti-bloat, polyglot `/codemod` & `/scenario`, root docs compaction) | [ADR 0059](./docs/adr/0059-native-first-alignment-anti-bloat-and-structural-validation.md) ([PR #64](https://github.com/satriyabajuhitam/agy-matt/pull/64), `8/8` tickets) | Completed |
 | **67** | EGM Adversarial Hardening, Hybrid Spec Drift (`agy-matt spec drift` + `/spec-drift`), `/lite` Fast-Track, `NOT_RUN` & `[⚠️ UNVERIFIED]` Gates, Opt-In TRIZ Lens (`27` skills) | [ADR 0060](./docs/adr/0060-egm-adversarial-hardening-spec-drift-and-lite-mode.md) ([PR #65](https://github.com/satriyabajuhitam/agy-matt/pull/65), `6/6` tickets) | Completed |
 | **68** | Post-Track-67 Hardening: Living Spec Drift Reconciliation (`CLEAN` exit `0`), `<!-- drift-ignore -->` & `SEC-01` Bounded Reads, Spawner Production Parity & Unified `--auto` Watch, `SEC-02` Signal Hygiene, Sandbox-Native Test Transport (`0 skipped`) | [ADR 0061](./docs/adr/0061-spec-drift-hygiene-spawner-parity-and-sandbox-test-transport.md) ([PR #66](https://github.com/satriyabajuhitam/agy-matt/pull/66), `4/4` tickets) | Completed |
+| **69** | Security Gate Bypass & PR Clearance (`phase.py` + `cli.py` + Stale-Bypass Trigger H Guard), Native Progress Telemetry (retiring manual milestone blockquotes), `TicketState.conversationId`, Per-Wave CC Sync (`--single-wave`), & 3-Bullet Canonical Progress Card | [ADR 0062](./docs/adr/0062-explicit-security-gate-bypass-and-pr-clearance-contract.md), [ADR 0063](./docs/adr/0063-native-antigravity-progress-telemetry-and-milestone-retirement.md), [ADR 0064](./docs/adr/0064-per-wave-command-center-sync-and-canonical-progress-card.md) ([PR #67](https://github.com/satriyabajuhitam/agy-matt/pull/67), `6/6` tickets) | Completed |
