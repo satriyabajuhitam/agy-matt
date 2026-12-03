@@ -1734,6 +1734,131 @@ class TestStrictPhase6GateAndBypass(unittest.TestCase):
             report_phase(feat_dir, "security-audit", "PASS")
             self.assertEqual(load_state(feat_dir).phases["6"].deliverable, "Exempt (ADR 0062)")
 
+    def test_sec_01_report_phase_enforces_upstream_prerequisites(self) -> None:
+        """[SEC-01] report_phase(..., PASS) enforces upstream phase prerequisites without mutating disk on conflict."""
+        # 1. Phase 4 unresolved ticket blocks PASS for code-review, security-audit (direct & bypassed), and pr
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            feat_dir, _ = self._seed_cleared_p4_repo(
+                repo,
+                p5_status="✅ completed",
+                p5_verdict="PASS",
+                p6_status="✅ completed",
+                p6_verdict="PASS",
+            )
+            st_p4 = load_state(feat_dir)
+            st_p4.tickets["01"].status = "ready-for-agent"
+            save_state(feat_dir, st_p4)
+            _write_ticket_md(feat_dir / "issues", "01-core.md", "01", "Core", "ready-for-agent")
+            write_task_graph(feat_dir)
+
+            state_before = (feat_dir / "state.json").read_bytes()
+            tg_before = (feat_dir / "task-graph.md").read_bytes()
+
+            for phase_arg, is_byp in (
+                ("code-review", False),
+                ("security-audit", False),
+                ("security-audit", True),
+                ("pr", False),
+            ):
+                with self.subTest(case="unresolved_p4", phase=phase_arg, bypassed=is_byp):
+                    with self.assertRaises(StateConflictError):
+                        report_phase(feat_dir, phase_arg, "PASS", bypassed=is_byp)
+                    self.assertEqual((feat_dir / "state.json").read_bytes(), state_before)
+                    self.assertEqual((feat_dir / "task-graph.md").read_bytes(), tg_before)
+
+        # 2. Uncleared / failed / bypassed Phase 5 blocks security-audit PASS (direct & bypassed) and pr PASS
+        uncleared_p5_cases: list[tuple[str, str | None]] = [
+            ("⬜ pending", None),
+            ("🟡 in-progress", None),
+            ("🔄 fix-loop (attempt 1/2)", "FAIL"),
+            ("⚠️ escalated-to-human", "FAIL"),
+            ("⏭️ bypassed (0 attack surface files detected)", "PASS"),
+            ("✅ completed", "FAIL"),
+        ]
+        for p5_status, p5_verdict in uncleared_p5_cases:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                repo = Path(tmpdir)
+                feat_dir, _ = self._seed_cleared_p4_repo(
+                    repo,
+                    p5_status=p5_status,
+                    p5_verdict=p5_verdict,
+                    p6_status="⏳ ready-for-audit",
+                )
+                state_before = (feat_dir / "state.json").read_bytes()
+                tg_before = (feat_dir / "task-graph.md").read_bytes()
+                for phase_arg, is_byp in (
+                    ("security-audit", True),
+                    ("security-audit", False),
+                    ("pr", False),
+                ):
+                    with self.subTest(p5_status=p5_status, p5_verdict=p5_verdict, phase=phase_arg, bypassed=is_byp):
+                        with self.assertRaises(StateConflictError):
+                            report_phase(feat_dir, phase_arg, "PASS", bypassed=is_byp)
+                        self.assertEqual((feat_dir / "state.json").read_bytes(), state_before)
+                        self.assertEqual((feat_dir / "task-graph.md").read_bytes(), tg_before)
+
+        # 3. Uncleared / failed Phase 6 blocks report_phase(..., "pr", "PASS")
+        uncleared_p6_cases: list[tuple[str, str | None]] = [
+            ("⬜ pending", None),
+            ("⬜ pending", "PASS"),
+            ("⏳ ready-for-audit", None),
+            ("⏳ ready-for-audit", "PASS"),
+            ("🟡 in-progress", None),
+            ("🟡 in-progress", "PASS"),
+            ("🔄 fix-loop (attempt 1/2)", "FAIL"),
+            ("⚠️ escalated-to-human", "FAIL"),
+            ("✅ completed", "FAIL"),
+        ]
+        for p6_status, p6_verdict in uncleared_p6_cases:
+            with self.subTest(p6_status=p6_status, p6_verdict=p6_verdict), tempfile.TemporaryDirectory() as tmpdir:
+                repo = Path(tmpdir)
+                feat_dir, _ = self._seed_cleared_p4_repo(
+                    repo,
+                    p5_status="✅ completed",
+                    p5_verdict="PASS",
+                    p6_status=p6_status,
+                    p6_verdict=p6_verdict,
+                )
+                state_before = (feat_dir / "state.json").read_bytes()
+                tg_before = (feat_dir / "task-graph.md").read_bytes()
+                with self.assertRaises(StateConflictError):
+                    report_phase(feat_dir, "pr", "PASS")
+                self.assertEqual((feat_dir / "state.json").read_bytes(), state_before)
+                self.assertEqual((feat_dir / "task-graph.md").read_bytes(), tg_before)
+
+        # 4. Valid Command Center direct bypass (without start_phase("security-audit")) and idempotent re-reports succeed
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            feat_dir, sha1 = self._seed_cleared_p4_repo(
+                repo,
+                p5_status="✅ completed",
+                p5_verdict="PASS",
+                p6_status="⏳ ready-for-audit",
+            )
+            res_byp = report_phase(
+                feat_dir,
+                "security-audit",
+                "PASS",
+                bypassed=True,
+                active_phase="pr",
+                commit_sha=sha1[:7],
+            )
+            self.assertEqual(res_byp.status, "⏭️ bypassed (0 attack surface files detected)")
+            st_after_byp = load_state(feat_dir)
+            self.assertEqual(st_after_byp.phases["7"].status, "⏳ ready-for-pr")
+            self.assertEqual(st_after_byp.activePhase, "pr")
+
+            # Idempotent re-report of Phase 6 bypass and Phase 7 PASS without calling start_phase
+            res_byp_repeat = report_phase(feat_dir, "security-audit", "PASS", bypassed=True)
+            self.assertEqual(res_byp_repeat.status, "⏭️ bypassed (0 attack surface files detected)")
+
+            res_pr = report_phase(feat_dir, "pr", "PASS")
+            self.assertEqual(res_pr.status, "✅ completed")
+            res_pr_repeat = report_phase(feat_dir, "pr", "PASS")
+            self.assertEqual(res_pr_repeat.status, "✅ completed")
+            self.assertEqual(load_state(feat_dir).phases["7"].verdict, "PASS")
+
 
 if __name__ == "__main__":
     unittest.main()

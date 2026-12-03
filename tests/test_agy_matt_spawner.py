@@ -40,6 +40,7 @@ from scripts.agy_matt.spawner import (
     ActivityProbeResult,
     WaveLoopOutcome,
     _execute_wave_spawn,
+    extract_conversation_id_from_payload,
     format_progress_heartbeat,
     is_worker_quiescent,
     probe_worker_activity,
@@ -2617,6 +2618,53 @@ class TestCommandCenterSyncAndWaveEvents(unittest.TestCase):
             self.assertEqual(rc_txt, 0)
             self.assertNotIn("dead-tab-uuid", out_txt.getvalue())
             self.assertIn("Active In-Progress: none", out_txt.getvalue())
+
+    def test_sec_03_extract_conversation_id_from_payload_rejects_malformed_ids(self) -> None:
+        """[SEC-03] extract_conversation_id_from_payload returns None for malformed conversationId payloads."""
+        valid_uuid = "11111111-2222-4333-8444-555555555555"
+        self.assertEqual(extract_conversation_id_from_payload({"conversationId": valid_uuid}), valid_uuid)
+        self.assertEqual(
+            extract_conversation_id_from_payload(
+                json.dumps({"response": {"newConversation": {"conversationId": f"  {valid_uuid}  "}}})
+            ),
+            valid_uuid,
+        )
+        self.assertEqual(
+            extract_conversation_id_from_payload({"conversation_id": "conv-01.alpha_1"}),
+            "conv-01.alpha_1",
+        )
+
+        malformed_ids = (
+            "conv 01",
+            "conv\n01",
+            "conv\r01",
+            "conv\t01",
+            "conv\x0001",
+            "conv\x1b01",
+            "..",
+            "../evil",
+            "conv..01",
+            ".hidden",
+            "conv/01",
+            "conv\\01",
+            "foo)[x](y)",
+            "[title](https://evil.example)",
+            f"../{valid_uuid}",
+        )
+        for bad_cid in malformed_ids:
+            with self.subTest(bad_cid=bad_cid):
+                self.assertIsNone(extract_conversation_id_from_payload({"conversationId": bad_cid}))
+                self.assertIsNone(extract_conversation_id_from_payload({"conversation_id": bad_cid}))
+                self.assertIsNone(
+                    extract_conversation_id_from_payload(
+                        {"response": {"newConversation": {"conversationId": bad_cid}}}
+                    )
+                )
+                self.assertIsNone(
+                    extract_conversation_id_from_payload(
+                        json.dumps({"response": {"conversationId": bad_cid}})
+                    )
+                )
 
 
 if __name__ == "__main__":

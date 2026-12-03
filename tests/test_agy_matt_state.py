@@ -1776,6 +1776,87 @@ class TestFeatureStateStore(unittest.TestCase):
             unclaim_ticket(feat_dir, "04")
             self.assertEqual(state_path.read_bytes(), before_04_bytes)
 
+    def test_sec_03_conversation_id_rejects_malformed_strings_before_disk_mutation(self) -> None:
+        """[SEC-03] load_state, save_state, and claim_ticket reject malformed conversationId strings before touching disk."""
+        malformed_ids = (
+            "conv 01",
+            "conv\n01",
+            "conv\r01",
+            "conv\t01",
+            "conv\x0001",
+            "conv\x1b01",
+            "..",
+            "../evil",
+            "conv..01",
+            ".hidden",
+            "conv/01",
+            "conv\\01",
+            "foo)[x](y)",
+            "[title](https://evil.example)",
+        )
+        for bad_cid in malformed_ids:
+            with self.subTest(bad_cid=bad_cid), tempfile.TemporaryDirectory() as tmpdir:
+                repo_dir = Path(tmpdir)
+                self._init_git_repo(repo_dir)
+                feat_dir = repo_dir / ".scratch" / "sec03-conv-id"
+                issues_dir = feat_dir / "issues"
+                issues_dir.mkdir(parents=True)
+                ticket_path = issues_dir / "01-sec03.md"
+                ticket_path.write_text(
+                    "# 01: Sec03\n**Status:** ready-for-agent\n**Blocked by:** None\n",
+                    encoding="utf-8",
+                )
+
+                good_state = FeatureState(
+                    schemaVersion=2,
+                    feature="sec03-conv-id",
+                    title="Sec03 ConversationId",
+                    mission="Verify strict conversationId boundary validation.",
+                    branch="feat/sec03-conv-id",
+                    createdAt="2026-12-03T12:00:00Z",
+                    updatedAt="2026-12-03T12:00:00Z",
+                    activePhase="implementation",
+                    phases=_default_phases(),
+                    tickets={
+                        "01": TicketState(
+                            file="01-sec03.md",
+                            title="Sec03",
+                            blockers=[],
+                            seam="scripts/agy_matt/state.py",
+                            status="ready-for-agent",
+                            conversationId=None,
+                        )
+                    },
+                    reviewedCommits=[],
+                )
+                state_path = save_state(feat_dir, good_state)
+                state_before = state_path.read_bytes()
+                ticket_before = ticket_path.read_bytes()
+
+                # 1. save_state rejects malformed conversationId before mutating disk
+                bad_state = load_state(feat_dir)
+                bad_state.tickets["01"].conversationId = bad_cid
+                with self.assertRaises(StateValidationError) as ctx_save:
+                    save_state(feat_dir, bad_state)
+                self.assertIn("conversationId", str(ctx_save.exception))
+                self.assertEqual(state_path.read_bytes(), state_before)
+
+                # 2. claim_ticket rejects malformed conversation_id before mutating state.json or frontmatter
+                with self.assertRaises(StateValidationError):
+                    claim_ticket(feat_dir, "01", claimed_by="worker-1", conversation_id=bad_cid)
+                self.assertEqual(state_path.read_bytes(), state_before)
+                self.assertEqual(ticket_path.read_bytes(), ticket_before)
+
+                # 3. load_state rejects malformed conversationId on disk without mutating state.json
+                corrupt_raw = json.loads(state_before.decode("utf-8"))
+                corrupt_raw["tickets"]["01"]["conversationId"] = bad_cid
+                corrupt_bytes = (json.dumps(corrupt_raw, indent=2) + "\n").encode("utf-8")
+                state_path.write_bytes(corrupt_bytes)
+                with self.assertRaises(StateValidationError) as ctx_load:
+                    load_state(feat_dir)
+                self.assertIn("tickets.01.conversationId", str(ctx_load.exception))
+                self.assertEqual(state_path.read_bytes(), corrupt_bytes)
+
 
 if __name__ == "__main__":
     unittest.main()

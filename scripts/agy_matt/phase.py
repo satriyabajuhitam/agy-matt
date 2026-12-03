@@ -599,18 +599,12 @@ def _validate_phase4_resolved(state: FeatureState, base_dir: Path, phase_name: s
         )
 
 
-def _validate_start_prerequisites(
+def _validate_upstream_prerequisites(
     state: FeatureState,
     base_dir: Path,
     phase_key: str,
     phase_name: str,
 ) -> None:
-    current = state.phases.get(phase_key)
-    if current is not None and (
-        "in-progress" in current.status.lower() or "🟡" in current.status
-    ):
-        return
-
     if phase_key == "5":
         _validate_phase4_resolved(state, base_dir, phase_name)
         return
@@ -638,6 +632,20 @@ def _validate_start_prerequisites(
                 "'security-audit' must complete with PASS or explicit bypass before starting PR."
             )
         return
+
+
+def _validate_start_prerequisites(
+    state: FeatureState,
+    base_dir: Path,
+    phase_key: str,
+    phase_name: str,
+) -> None:
+    current = state.phases.get(phase_key)
+    if current is not None and (
+        "in-progress" in current.status.lower() or "🟡" in current.status
+    ):
+        return
+    _validate_upstream_prerequisites(state, base_dir, phase_key, phase_name)
 
 
 def _render_dashboard_if_available(base_dir: Path, state: FeatureState) -> Path | None:
@@ -768,6 +776,8 @@ def report_phase(
     git_root = _require_no_git_lock(base_dir, repo_dir, f"phase report for '{phase_name}'")
     effective_repo = Path(repo_dir).resolve() if repo_dir is not None else (git_root or base_dir)
     state = load_state(base_dir)
+    if clean_verdict == "PASS":
+        _validate_upstream_prerequisites(state, base_dir, phase_key, phase_name)
 
     raw_commit_refs: list[str] = []
     if commit_sha.strip():

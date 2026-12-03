@@ -2378,14 +2378,34 @@ class TestStrictPhase6GateAndBypassCli(unittest.TestCase):
             "git merge-base",
             "origin/main",
             "origin/master",
-            "scripts/**/*.sh",
+            "`*.sh`, `scripts/**/*.sh`",
             "scripts/**/*.py",
             "os.system",
             "hooks.json",
             "hooks/**/*.sh",
             "security-auditor",
+            'phases["6"].verdict != "FAIL"',
         ):
             self.assertIn(token, pr_txt, msg=f"skills/pr/SKILL.md missing Stale-Bypass Guard token {token!r}")
+
+    def test_sec_01_cli_report_rejects_uncleared_upstream_phases(self) -> None:
+        """[SEC-01] CLI agy-matt report exits 1 without mutating disk when upstream prerequisites are uncleared."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            slug = "sec01-cli"
+            feat_dir, _ = self._seed_cleared_p4_cli_repo(repo, slug=slug)
+            state_before = (feat_dir / "state.json").read_bytes()
+            tg_before = (feat_dir / "task-graph.md").read_bytes()
+
+            for cmd_args in (
+                ("report", "security-audit", "PASS", "--bypassed", "--active-phase", "pr"),
+                ("report", "security-audit", "PASS"),
+                ("report", "pr", "PASS"),
+            ):
+                p = self._run_cli(repo, *cmd_args, "--root", str(repo), "--feature", slug)
+                self.assertEqual(p.returncode, 1, msg=f"args={cmd_args} stdout={p.stdout} stderr={p.stderr}")
+                self.assertEqual((feat_dir / "state.json").read_bytes(), state_before)
+                self.assertEqual((feat_dir / "task-graph.md").read_bytes(), tg_before)
 
 
 class TestLiveStatusTelemetryAndCCSync(unittest.TestCase):

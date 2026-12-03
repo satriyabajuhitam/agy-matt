@@ -1359,6 +1359,13 @@ def enforce_one_way_contract(prompt: str | None) -> list[str]:
     return violations
 
 
+def _validate_extracted_conv_id(cid: str) -> str | None:
+    cleaned = cid.strip()
+    if not cleaned or ".." in cleaned or not _CONV_ID_RE.fullmatch(cleaned):
+        return None
+    return cleaned
+
+
 def extract_conversation_id_from_payload(payload: object) -> str | None:
     """Extract conversation UUID from agentapi stdout or JSON object payload."""
     if not payload:
@@ -1379,7 +1386,7 @@ def extract_conversation_id_from_payload(payload: object) -> str | None:
                     data = None
         if data is None:
             uuid_match = _UUID_RE.search(raw_str)
-            return uuid_match.group(0) if uuid_match else None
+            return _validate_extracted_conv_id(uuid_match.group(0)) if uuid_match else None
     elif isinstance(payload, dict):
         data = payload
 
@@ -1390,25 +1397,25 @@ def extract_conversation_id_from_payload(payload: object) -> str | None:
             if isinstance(new_conv, dict):
                 cid = new_conv.get("conversationId") or new_conv.get("conversation_id")
                 if isinstance(cid, str) and cid.strip():
-                    return cid.strip()
+                    return _validate_extracted_conv_id(cid)
             cid = resp.get("conversationId") or resp.get("conversation_id")
             if isinstance(cid, str) and cid.strip():
-                return cid.strip()
+                return _validate_extracted_conv_id(cid)
 
         new_conv = data.get("newConversation") or data.get("new_conversation")
         if isinstance(new_conv, dict):
             cid = new_conv.get("conversationId") or new_conv.get("conversation_id")
             if isinstance(cid, str) and cid.strip():
-                return cid.strip()
+                return _validate_extracted_conv_id(cid)
 
         cid = data.get("conversationId") or data.get("conversation_id")
         if isinstance(cid, str) and cid.strip():
-            return cid.strip()
+            return _validate_extracted_conv_id(cid)
 
     if isinstance(payload, str):
         uuid_match = _UUID_RE.search(payload)
         if uuid_match:
-            return uuid_match.group(0)
+            return _validate_extracted_conv_id(uuid_match.group(0))
     return None
 
 
