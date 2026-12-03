@@ -15,6 +15,7 @@ and Inactivity-Based Progress Observability (`scripts/agy_matt/spawner.py`):
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Callable, Mapping
 import io
 import json
 import os
@@ -38,6 +39,7 @@ from scripts.agy_matt.spawner import (
     DEFAULT_STALL_TIMEOUT_SECONDS,
     ActivityProbeResult,
     WaveLoopOutcome,
+    _execute_wave_spawn,
     format_progress_heartbeat,
     is_worker_quiescent,
     probe_worker_activity,
@@ -50,6 +52,7 @@ from scripts.agy_matt.state import (
     FeatureState,
     PhaseState,
     TicketState,
+    claim_ticket,
     load_state,
     save_state,
 )
@@ -2027,6 +2030,552 @@ class TestSpawnerProductionParityAndAutoWatch(unittest.TestCase):
             st_b = load_state(feat_b)
             self.assertEqual(st_b.tickets["01"].status, "resolved")
             self.assertEqual(st_b.tickets["02"].status, "ready-for-agent")
+
+
+class _SnapshotOnWriteStream(io.StringIO):
+    """Stream capturing on-disk state.json conversationIds at each write() call."""
+
+    def __init__(self, feature_dir: Path) -> None:
+        super().__init__()
+        self._feature_dir = feature_dir
+        self.snapshots: list[tuple[str, dict[str, str | None]]] = []
+
+    def write(self, s: str) -> int:
+        if s.strip():
+            try:
+                st = load_state(self._feature_dir)
+                snap = {tid: t.conversationId for tid, t in st.tickets.items()}
+            except OSError:
+                snap = {}
+            self.snapshots.append((s, snap))
+        return super().write(s)
+
+
+class TestCommandCenterSyncAndWaveEvents(unittest.TestCase):
+    def test_ccsync_01_wave1_persistence_before_stdout_and_loop_handoff(self) -> None:
+        """[CCSYNC-01] Wave 1 spawn_main persists conversationId & updatedAt before stdout flush, loop entry, or return 0."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            cid_1 = "11111111-1111-4111-8111-111111111111"
+            cid_2 = "22222222-2222-4222-8222-222222222222"
+
+            # (a) Non-watch mode: state.json must already hold conversationId before stdout writes/flushes
+            ws_a = base / "ws_nonwatch"
+            feat_a = _setup_feature_workspace(
+                ws_a,
+                "ccsync-w1-a",
+                [("01", "01-alpha.md", "Alpha", [], "src/alpha.py#run", "ready-for-agent")],
+            )
+            state_before_a = load_state(feat_a)
+            state_before_a.updatedAt = "2020-01-01T00:00:00Z"
+            save_state(feat_a, state_before_a)
+
+            bin_a = base / "bin_a"
+            _write_fake_agentapi(
+                bin_a,
+                f"import json; print(json.dumps({{'conversationId': {cid_1!r}}}))\n",
+            )
+            snap_out_a = _SnapshotOnWriteStream(feat_a)
+            with contextlib.redirect_stdout(snap_out_a):
+                rc_a = spawn_main(
+                    ["01", "--feature", "ccsync-w1-a", "--root", str(ws_a)],
+                    env={"PATH": f"{bin_a}:{os.environ.get('PATH', '')}"},
+                )
+            self.assertEqual(rc_a, 0)
+            self.assertGreaterEqual(len(snap_out_a.snapshots), 1)
+            for _, snap in snap_out_a.snapshots:
+                self.assertEqual(snap.get("01"), cid_1)
+            persisted_a = load_state(feat_a)
+            self.assertEqual(persisted_a.tickets["01"].conversationId, cid_1)
+            self.assertNotEqual(persisted_a.updatedAt, "2020-01-01T00:00:00Z")
+
+            # (b) Partial Wave 1 failure (--allow-shared-tree): succeeded ticket keeps conversationId, failed rolled back
+            ws_b = base / "ws_partial"
+            feat_b = _setup_feature_workspace(
+                ws_b,
+                "ccsync-w1-b",
+                [
+                    ("01", "01-alpha.md", "Alpha", [], "src/alpha.py#run", "ready-for-agent"),
+                    ("02", "02-beta.md", "Beta", [], "src/beta.py#run", "ready-for-agent"),
+                ],
+            )
+            bin_b = base / "bin_b"
+            _write_fake_agentapi(
+                bin_b,
+                (
+                    "import json, sys\n"
+                    "prompt = sys.argv[-1]\n"
+                    "if '01-alpha.md' in prompt:\n"
+                    f"    print(json.dumps({{'conversationId': {cid_1!r}}}))\n"
+                    "    sys.exit(0)\n"
+                    "sys.stderr.write('tab 02 failed\\n')\n"
+                    "sys.exit(1)\n"
+                ),
+            )
+            snap_out_b = _SnapshotOnWriteStream(feat_b)
+            err_b = io.StringIO()
+            with contextlib.redirect_stdout(snap_out_b), contextlib.redirect_stderr(err_b):
+                rc_b = spawn_main(
+                    ["--frontier", "--allow-shared-tree", "--feature", "ccsync-w1-b", "--root", str(ws_b)],
+                    env={"PATH": f"{bin_b}:{os.environ.get('PATH', '')}"},
+                )
+            self.assertEqual(rc_b, 0)
+            self.assertGreaterEqual(len(snap_out_b.snapshots), 1)
+            for _, snap in snap_out_b.snapshots:
+                self.assertEqual(snap.get("01"), cid_1)
+                self.assertIsNone(snap.get("02"))
+            persisted_b = load_state(feat_b)
+            self.assertEqual(persisted_b.tickets["01"].conversationId, cid_1)
+            self.assertIsNone(persisted_b.tickets["02"].conversationId)
+            self.assertEqual(persisted_b.tickets["02"].status, "ready-for-agent")
+
+            # (c) --frontier --auto mode: Wave 1 persisted before stdout flush & before run_multi_wave_loop entry, and preserved after resolve
+            ws_c = base / "ws_auto"
+            feat_c = _setup_feature_workspace(
+                ws_c,
+                "ccsync-w1-c",
+                [
+                    ("01", "01-alpha.md", "Alpha", [], "src/alpha.py#run", "ready-for-agent"),
+                    ("02", "02-beta.md", "Beta", ["01"], "src/beta.py#run", "ready-for-agent"),
+                ],
+            )
+            bin_c = base / "bin_c"
+            _write_fake_agentapi(
+                bin_c,
+                (
+                    "import json, os, re, subprocess, sys\n"
+                    "from pathlib import Path\n"
+                    f"repo = Path({str(ws_c)!r})\n"
+                    "prompt = sys.argv[-1]\n"
+                    "m = re.search(r'/issues/(\\d+)-', prompt)\n"
+                    "tid = m.group(1) if m else '01'\n"
+                    "(repo / 'src').mkdir(exist_ok=True)\n"
+                    "(repo / 'src' / f't_{tid}.py').write_text('OK = 1\\n', encoding='utf-8')\n"
+                    "env = dict(os.environ)\n"
+                    "env['GIT_AUTHOR_NAME'] = 'Test User'\n"
+                    "env['GIT_AUTHOR_EMAIL'] = 'test@example.com'\n"
+                    "env['GIT_COMMITTER_NAME'] = 'Test User'\n"
+                    "env['GIT_COMMITTER_EMAIL'] = 'test@example.com'\n"
+                    "subprocess.run(['git', 'add', f'src/t_{tid}.py'], cwd=str(repo), env=env, check=True)\n"
+                    "subprocess.run(['git', 'commit', '-m', f'feat({tid}): done [{tid}]'], cwd=str(repo), env=env, check=True, stdout=subprocess.DEVNULL)\n"
+                    f"cid = {cid_1!r} if tid == '01' else {cid_2!r}\n"
+                    "print(json.dumps({'conversationId': cid}))\n"
+                ),
+            )
+            observed_on_loop_entry: list[str | None] = []
+            orig_loop = run_multi_wave_loop
+
+            def _checking_loop(
+                fdir: Path | str,
+                *,
+                spawn_wave_fn: Callable[[list[str]], Mapping[str, str]] | None = None,
+                stall_timeout: float = DEFAULT_STALL_TIMEOUT_SECONDS,
+                single_wave: bool = False,
+                allow_shared_tree: bool = False,
+                max_concurrency: int = 1,
+                max_wall_timeout: float | None = None,
+                initial_spawned_conversations: Mapping[str, str] | None = None,
+                app_data_dir: Path | str | None = None,
+                workspace_root: Path | str | None = None,
+            ) -> WaveLoopOutcome:
+                observed_on_loop_entry.append(load_state(feat_c).tickets["01"].conversationId)
+                return orig_loop(
+                    fdir,
+                    spawn_wave_fn=spawn_wave_fn,
+                    stall_timeout=stall_timeout,
+                    single_wave=single_wave,
+                    allow_shared_tree=allow_shared_tree,
+                    max_concurrency=max_concurrency,
+                    max_wall_timeout=max_wall_timeout,
+                    initial_spawned_conversations=initial_spawned_conversations,
+                    app_data_dir=app_data_dir,
+                    workspace_root=workspace_root,
+                )
+
+            snap_out_c = _SnapshotOnWriteStream(feat_c)
+            with (
+                mock.patch("scripts.agy_matt.spawner.run_multi_wave_loop", side_effect=_checking_loop),
+                contextlib.redirect_stdout(snap_out_c),
+            ):
+                rc_c = spawn_main(
+                    ["--frontier", "--auto", "--feature", "ccsync-w1-c", "--root", str(ws_c)],
+                    env={"PATH": f"{bin_c}:{os.environ.get('PATH', '')}"},
+                )
+            self.assertEqual(rc_c, 0)
+            self.assertEqual(observed_on_loop_entry, [cid_1])
+            self.assertEqual(snap_out_c.snapshots[0][1].get("01"), cid_1)
+            final_c = load_state(feat_c)
+            self.assertEqual(final_c.tickets["01"].status, "resolved")
+            self.assertEqual(final_c.tickets["01"].conversationId, cid_1)
+            self.assertEqual(final_c.tickets["02"].status, "resolved")
+            self.assertEqual(final_c.tickets["02"].conversationId, cid_2)
+
+    def test_ccsync_01_downstream_wave_persistence_before_wave_spawned_emit(self) -> None:
+        """[CCSYNC-01] _execute_wave_spawn reloads state.json, persists conversationId & updatedAt before returning, and [WAVE_SPAWNED] fires only after disk persistence."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+
+            # (a) Direct _execute_wave_spawn seam with partial failure & fresh state preservation
+            ws_a = base / "ws_direct"
+            feat_a = _setup_feature_workspace(
+                ws_a,
+                "ccsync-w2-direct",
+                [
+                    ("01", "01-alpha.md", "Alpha", [], "src/alpha.py#run", "resolved"),
+                    ("02", "02-beta.md", "Beta", ["01"], "src/beta.py#run", "ready-for-agent"),
+                    ("03", "03-gamma.md", "Gamma", ["01"], "src/gamma.py#run", "ready-for-agent"),
+                ],
+            )
+            st_init = load_state(feat_a)
+            st_init.updatedAt = "2020-01-01T00:00:00Z"
+            save_state(feat_a, st_init)
+
+            cid_2 = "22222222-aaaa-4bbb-8ccc-222222222222"
+            spawned_convs: dict[str, str] = {}
+
+            def _partial_wave_fn(tids: list[str]) -> dict[str, str]:
+                # Mutate state.json during spawn_wave_fn (e.g. reviewedCommits) to prove reload preserves fresh state
+                cur = load_state(feat_a)
+                cur.reviewedCommits.append("abcdef1234567890abcdef1234567890abcdef12")
+                save_state(feat_a, cur)
+                return {"02": cid_2, "03": ""}
+
+            succeeded, err = _execute_wave_spawn(
+                feat_a,
+                ["02", "03"],
+                _partial_wave_fn,
+                spawned_convs,
+            )
+            self.assertIsNone(err)
+            self.assertEqual(succeeded, ["02"])
+            st_after = load_state(feat_a)
+            self.assertEqual(st_after.tickets["02"].conversationId, cid_2)
+            self.assertEqual(st_after.tickets["02"].status, "in-progress")
+            self.assertIsNone(st_after.tickets["03"].conversationId)
+            self.assertEqual(st_after.tickets["03"].status, "ready-for-agent")
+            self.assertIn("abcdef1234567890abcdef1234567890abcdef12", st_after.reviewedCommits)
+            self.assertNotEqual(st_after.updatedAt, "2020-01-01T00:00:00Z")
+
+            # (b) Inside run_multi_wave_loop: state.json must already contain Wave 2 conversationId BEFORE [WAVE_SPAWNED] writes to stdout
+            ws_b = base / "ws_loop"
+            feat_b = _setup_feature_workspace(
+                ws_b,
+                "ccsync-w2-loop",
+                [
+                    ("01", "01-alpha.md", "Alpha", [], "src/alpha.py#run", "ready-for-agent"),
+                    ("02", "02-beta.md", "Beta", ["01"], "src/beta.py#run", "ready-for-agent"),
+                ],
+            )
+            claim_ticket(feat_b, "01", claimed_by="spawner", conversation_id="conv-wave1")
+            clock = _FakeClock(10_000.0)
+            stream = _SnapshotOnWriteStream(feat_b)
+
+            def _wave2_spawn(tids: list[str]) -> dict[str, str]:
+                return {tid: f"conv-wave2-{tid}" for tid in tids}
+
+            polls = 0
+
+            def _sleep(seconds: float) -> None:
+                nonlocal polls
+                clock.advance(seconds)
+                polls += 1
+                if polls == 1:
+                    _commit_ticket_change(ws_b, "01", "src/alpha.py", "A = 1\n")
+                elif polls == 2:
+                    _commit_ticket_change(ws_b, "02", "src/beta.py", "B = 2\n")
+
+            outcome = run_multi_wave_loop(
+                feat_b,
+                spawn_wave_fn=_wave2_spawn,
+                clock_fn=clock,
+                sleep_fn=_sleep,
+                stream=stream,
+                app_data_dir=ws_b / "app_data",
+                initial_spawned_conversations={"01": "conv-wave1"},
+            )
+            self.assertEqual(outcome.status, "DAG_COMPLETE")
+            wave_spawned_snaps = [
+                (line, snap)
+                for line, snap in stream.snapshots
+                if "[WAVE_SPAWNED]" in line
+            ]
+            self.assertEqual(len(wave_spawned_snaps), 1)
+            self.assertEqual(wave_spawned_snaps[0][1].get("02"), "conv-wave2-02")
+
+    def test_ccsync_01_deduplicated_lifecycle_events_and_single_wave_isolation(self) -> None:
+        """[CCSYNC-01] Deduplicates [TICKET_RESOLVED] across quiescence ticks, ignores preexisting resolved tickets, and numbers Wave <W> accurately."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+
+            # (a) Multi-tick quiescence wait after 01 resolves before Wave 2 (02) spawns
+            ws_a = base / "ws_quiesce_events"
+            feat_a = _setup_feature_workspace(
+                ws_a,
+                "ccsync-events-a",
+                [
+                    ("01", "01-alpha.md", "Alpha", [], "src/alpha.py#run", "ready-for-agent"),
+                    ("02", "02-beta.md", "Beta", ["01"], "src/beta.py#run", "ready-for-agent"),
+                ],
+            )
+            app_data = ws_a / "antigravity"
+            t1_path = resolve_transcript_path("conv-wave1", app_data_dir=app_data)
+            assert t1_path is not None
+            t1_path.parent.mkdir(parents=True, exist_ok=True)
+            t1_path.write_text(
+                json.dumps(
+                    {
+                        "source": "MODEL",
+                        "type": "PLANNER_RESPONSE",
+                        "status": "DONE",
+                        "tool_calls": [{"name": "agy-matt"}],
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            claim_ticket(feat_a, "01", claimed_by="spawner", conversation_id="conv-wave1")
+            _commit_ticket_change(ws_a, "01", "src/alpha.py", "A = 1\n")
+
+            clock = _FakeClock(1_700_000_000.0)
+            os.utime(t1_path, (clock.now, clock.now))
+            stream_a = io.StringIO()
+            poll_a = 0
+
+            def _spawn_w2(tids: list[str]) -> dict[str, str]:
+                t2_path = resolve_transcript_path("conv-wave2", app_data_dir=app_data)
+                assert t2_path is not None
+                t2_path.parent.mkdir(parents=True, exist_ok=True)
+                t2_path.write_text(
+                    json.dumps({"source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": []})
+                    + "\n",
+                    encoding="utf-8",
+                )
+                os.utime(t2_path, (clock.now, clock.now))
+                return {tids[0]: "conv-wave2"}
+
+            def _sleep_a(seconds: float) -> None:
+                nonlocal poll_a
+                clock.advance(seconds)
+                poll_a += 1
+                # Poll 1-2: keep 01 non-quiescent so multiple ticks occur while 01 is already resolved
+                if poll_a == 3:
+                    with t1_path.open("a", encoding="utf-8") as fh:
+                        fh.write(
+                            json.dumps({"source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": []})
+                            + "\n"
+                        )
+                    os.utime(t1_path, (clock.now, clock.now))
+                elif poll_a == 4:
+                    _commit_ticket_change(ws_a, "02", "src/beta.py", "B = 2\n")
+
+            outcome_a = run_multi_wave_loop(
+                feat_a,
+                spawn_wave_fn=_spawn_w2,
+                clock_fn=clock,
+                sleep_fn=_sleep_a,
+                stream=stream_a,
+                app_data_dir=app_data,
+                initial_spawned_conversations={"01": "conv-wave1"},
+            )
+            self.assertEqual(outcome_a.status, "DAG_COMPLETE")
+            self.assertGreaterEqual(poll_a, 4)
+
+            lines_a = [ln for ln in stream_a.getvalue().splitlines() if ln.strip()]
+            res_01 = "[TICKET_RESOLVED] Ticket 01 | progress=1/2 resolved"
+            wave_2 = "[WAVE_SPAWNED] Wave 2 | Ticket 02 | conv=conv-wave2 | progress=1/2 resolved"
+            res_02 = "[TICKET_RESOLVED] Ticket 02 | progress=2/2 resolved"
+            self.assertEqual(lines_a.count(res_01), 1, msg=f"Lines={lines_a}")
+            self.assertEqual(lines_a.count(wave_2), 1, msg=f"Lines={lines_a}")
+            self.assertEqual(lines_a.count(res_02), 1, msg=f"Lines={lines_a}")
+            idx_r1 = lines_a.index(res_01)
+            idx_w2 = lines_a.index(wave_2)
+            idx_r2 = lines_a.index(res_02)
+            idx_done = next(i for i, ln in enumerate(lines_a) if ln.startswith("DAG_COMPLETE:"))
+            self.assertLess(idx_r1, idx_w2)
+            self.assertLess(idx_w2, idx_r2)
+            self.assertLess(idx_r2, idx_done)
+
+            # (b) Subsequent --single-wave run when 01 is ALREADY resolved must NOT re-emit [TICKET_RESOLVED] for 01
+            ws_b = base / "ws_subsequent_sw"
+            feat_b = _setup_feature_workspace(
+                ws_b,
+                "ccsync-events-b",
+                [
+                    ("01", "01-alpha.md", "Alpha", [], "src/alpha.py#run", "resolved"),
+                    ("02", "02-beta.md", "Beta", ["01"], "src/beta.py#run", "ready-for-agent"),
+                    ("03", "03-gamma.md", "Gamma", ["02"], "src/gamma.py#run", "ready-for-agent"),
+                ],
+            )
+            claim_ticket(feat_b, "02", claimed_by="spawner", conversation_id="conv-w2")
+            stream_b = io.StringIO()
+            poll_b = 0
+
+            def _sleep_b(seconds: float) -> None:
+                nonlocal poll_b
+                clock.advance(seconds)
+                poll_b += 1
+                if poll_b == 1:
+                    _commit_ticket_change(ws_b, "02", "src/beta.py", "B = 2\n")
+
+            outcome_b = run_multi_wave_loop(
+                feat_b,
+                spawn_wave_fn=lambda tids: {tids[0]: "conv-w3"},
+                clock_fn=clock,
+                sleep_fn=_sleep_b,
+                stream=stream_b,
+                app_data_dir=ws_b / "antigravity",
+                single_wave=True,
+                initial_spawned_conversations={"02": "conv-w2"},
+            )
+            self.assertEqual(outcome_b.status, "SINGLE_WAVE_COMPLETE")
+            out_b_text = stream_b.getvalue()
+            self.assertNotIn("Ticket 01", out_b_text)
+            self.assertIn("[TICKET_RESOLVED] Ticket 02 | progress=2/3 resolved", out_b_text)
+
+            # (c) No initial_spawned_conversations: first in-loop wave uses Wave 1, second uses Wave 2
+            ws_c = base / "ws_no_init"
+            feat_c = _setup_feature_workspace(
+                ws_c,
+                "ccsync-events-c",
+                [
+                    ("01", "01-alpha.md", "Alpha", [], "src/alpha.py#run", "ready-for-agent"),
+                    ("02", "02-beta.md", "Beta", ["01"], "src/beta.py#run", "ready-for-agent"),
+                ],
+            )
+            stream_c = io.StringIO()
+            poll_c = 0
+
+            def _sleep_c(seconds: float) -> None:
+                nonlocal poll_c
+                clock.advance(seconds)
+                poll_c += 1
+                if poll_c == 1:
+                    _commit_ticket_change(ws_c, "01", "src/alpha.py", "A = 1\n")
+                elif poll_c == 2:
+                    _commit_ticket_change(ws_c, "02", "src/beta.py", "B = 2\n")
+
+            outcome_c = run_multi_wave_loop(
+                feat_c,
+                spawn_wave_fn=lambda tids: {tids[0]: f"conv-{tids[0]}"},
+                clock_fn=clock,
+                sleep_fn=_sleep_c,
+                stream=stream_c,
+                app_data_dir=ws_c / "antigravity",
+            )
+            self.assertEqual(outcome_c.status, "DAG_COMPLETE")
+            lines_c = [ln for ln in stream_c.getvalue().splitlines() if ln.strip()]
+            self.assertIn("[WAVE_SPAWNED] Wave 1 | Ticket 01 | conv=conv-01 | progress=0/2 resolved", lines_c)
+            self.assertIn("[TICKET_RESOLVED] Ticket 01 | progress=1/2 resolved", lines_c)
+            self.assertIn("[WAVE_SPAWNED] Wave 2 | Ticket 02 | conv=conv-02 | progress=1/2 resolved", lines_c)
+            self.assertIn("[TICKET_RESOLVED] Ticket 02 | progress=2/2 resolved", lines_c)
+
+            # (d) Watch mode without initial_spawned_conversations tracks preexisting in-progress ticket
+            ws_d = base / "ws_watch_in_prog"
+            feat_d = _setup_feature_workspace(
+                ws_d,
+                "ccsync-events-d",
+                [
+                    ("01", "01-alpha.md", "Alpha", [], "src/alpha.py#run", "ready-for-agent"),
+                    ("02", "02-beta.md", "Beta", ["01"], "src/beta.py#run", "ready-for-agent"),
+                ],
+            )
+            claim_ticket(feat_d, "01", claimed_by="spawner", conversation_id="conv-pre-01")
+            stream_d = io.StringIO()
+            poll_d = 0
+
+            def _sleep_d(seconds: float) -> None:
+                nonlocal poll_d
+                clock.advance(seconds)
+                poll_d += 1
+                if poll_d == 1:
+                    _commit_ticket_change(ws_d, "01", "src/alpha.py", "A = 1\n")
+                elif poll_d == 2:
+                    _commit_ticket_change(ws_d, "02", "src/beta.py", "B = 2\n")
+
+            outcome_d = run_multi_wave_loop(
+                feat_d,
+                spawn_wave_fn=lambda tids: {tids[0]: f"conv-{tids[0]}"},
+                clock_fn=clock,
+                sleep_fn=_sleep_d,
+                stream=stream_d,
+                app_data_dir=ws_d / "antigravity",
+            )
+            self.assertEqual(outcome_d.status, "DAG_COMPLETE")
+            lines_d = [ln for ln in stream_d.getvalue().splitlines() if ln.strip()]
+            self.assertIn("[TICKET_RESOLVED] Ticket 01 | progress=1/2 resolved", lines_d)
+            self.assertIn("[WAVE_SPAWNED] Wave 1 | Ticket 02 | conv=conv-02 | progress=1/2 resolved", lines_d)
+            self.assertIn("[TICKET_RESOLVED] Ticket 02 | progress=2/2 resolved", lines_d)
+
+    def test_edge_ccsync_01_heartbeat_preserved_and_standalone_multi_wave_parity(self) -> None:
+        """[EDGE-CCSYNC-01] format_progress_heartbeat() stays verbatim and standalone --frontier --auto completes 2-wave DAG to DAG_COMPLETE."""
+        probe = ActivityProbeResult(
+            ticket_id="02",
+            stage="STAGE_2_BUILDER",
+            last_activity_ts=900.0,
+            inactivity_seconds=45.7,
+            elapsed_seconds=185.0,
+            source="transcript.jsonl",
+            transcript_path=None,
+        )
+        self.assertEqual(
+            format_progress_heartbeat(probe),
+            "[PROGRESS] Ticket 02 | stage=STAGE_2_BUILDER | last_tool=45s ago | elapsed=3m",
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            ws = base / "ws_standalone"
+            feat = _setup_feature_workspace(
+                ws,
+                "edge-ccsync",
+                [
+                    ("01", "01-alpha.md", "Alpha", [], "src/alpha.py#run", "ready-for-agent"),
+                    ("02", "02-beta.md", "Beta", ["01"], "src/beta.py#run", "ready-for-agent"),
+                ],
+            )
+            cid_1 = "aaaa1111-1111-4111-8111-111111111111"
+            cid_2 = "bbbb2222-2222-4222-8222-222222222222"
+            fake_bin = base / "bin_standalone"
+            _write_fake_agentapi(
+                fake_bin,
+                (
+                    "import json, os, re, subprocess, sys\n"
+                    "from pathlib import Path\n"
+                    f"repo = Path({str(ws)!r})\n"
+                    "prompt = sys.argv[-1]\n"
+                    "m = re.search(r'/issues/(\\d+)-', prompt)\n"
+                    "tid = m.group(1) if m else '01'\n"
+                    "(repo / 'src').mkdir(exist_ok=True)\n"
+                    "(repo / 'src' / f't_{tid}.py').write_text('OK = 1\\n', encoding='utf-8')\n"
+                    "env = dict(os.environ)\n"
+                    "env['GIT_AUTHOR_NAME'] = 'Test User'\n"
+                    "env['GIT_AUTHOR_EMAIL'] = 'test@example.com'\n"
+                    "env['GIT_COMMITTER_NAME'] = 'Test User'\n"
+                    "env['GIT_COMMITTER_EMAIL'] = 'test@example.com'\n"
+                    "subprocess.run(['git', 'add', f'src/t_{tid}.py'], cwd=str(repo), env=env, check=True)\n"
+                    "subprocess.run(['git', 'commit', '-m', f'feat({tid}): done [{tid}]'], cwd=str(repo), env=env, check=True, stdout=subprocess.DEVNULL)\n"
+                    f"cid = {cid_1!r} if tid == '01' else {cid_2!r}\n"
+                    "print(json.dumps({'conversationId': cid}))\n"
+                ),
+            )
+            out_buf = io.StringIO()
+            err_buf = io.StringIO()
+            with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+                rc = spawn_main(
+                    ["--frontier", "--auto", "--feature", "edge-ccsync", "--root", str(ws)],
+                    env={"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"},
+                )
+            self.assertEqual(rc, 0, msg=f"STDOUT={out_buf.getvalue()!r} STDERR={err_buf.getvalue()!r}")
+            out_text = out_buf.getvalue()
+            self.assertIn("[TICKET_RESOLVED] Ticket 01 | progress=1/2 resolved", out_text)
+            self.assertIn(f"[WAVE_SPAWNED] Wave 2 | Ticket 02 | conv={cid_2} | progress=1/2 resolved", out_text)
+            self.assertIn("[TICKET_RESOLVED] Ticket 02 | progress=2/2 resolved", out_text)
+            self.assertIn("DAG_COMPLETE:", out_text)
+            final_st = load_state(feat)
+            self.assertEqual(final_st.tickets["01"].status, "resolved")
+            self.assertEqual(final_st.tickets["01"].conversationId, cid_1)
+            self.assertEqual(final_st.tickets["02"].status, "resolved")
+            self.assertEqual(final_st.tickets["02"].conversationId, cid_2)
 
 
 if __name__ == "__main__":
