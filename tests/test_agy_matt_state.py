@@ -1390,6 +1390,392 @@ class TestFeatureStateStore(unittest.TestCase):
         self.assertEqual(normalize_ticket_id("ticket-2"), "02")
         self.assertEqual(normalize_ticket_id("03-core.md"), "03")
 
+    def test_edge_ccsync_01_backward_compatible_conversation_id_load_and_save(self) -> None:
+        """[EDGE-CCSYNC-01] Legacy v2 state.json omitting conversationId loads cleanly, normalizes blanks/whitespace, and saves explicit conversationId."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = Path(tmpdir) / ".scratch" / "ccsync-compat"
+            (feat_dir / "issues").mkdir(parents=True)
+            state_path = feat_dir / "state.json"
+
+            # Legacy payload omits conversationId on 01, sets null/blank/padded on 02-05
+            payload = _valid_state_payload()
+            tickets = _as_object_dict(payload["tickets"])
+            base_t = _as_object_dict(tickets["01"])
+            self.assertNotIn("conversationId", base_t)
+
+            t02 = dict(base_t)
+            t02["file"] = "02-null.md"
+            t02["conversationId"] = None
+            t03 = dict(base_t)
+            t03["file"] = "03-empty.md"
+            t03["conversationId"] = ""
+            t04 = dict(base_t)
+            t04["file"] = "04-whitespace.md"
+            t04["conversationId"] = "   \t\n  "
+            t05 = dict(base_t)
+            t05["file"] = "05-padded.md"
+            t05["conversationId"] = "  conv-uuid-123  "
+
+            tickets["02"] = t02
+            tickets["03"] = t03
+            tickets["04"] = t04
+            tickets["05"] = t05
+            payload["tickets"] = tickets
+
+            orig_bytes = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+            state_path.write_bytes(orig_bytes)
+
+            loaded = load_state(feat_dir)
+            self.assertEqual(state_path.read_bytes(), orig_bytes)
+            self.assertIsNone(loaded.tickets["01"].conversationId)
+            self.assertIsNone(loaded.tickets["02"].conversationId)
+            self.assertIsNone(loaded.tickets["03"].conversationId)
+            self.assertIsNone(loaded.tickets["04"].conversationId)
+            self.assertEqual(loaded.tickets["05"].conversationId, "conv-uuid-123")
+
+            # Verify save_state normalizes whitespace-only -> None, trims non-empty, and serializes conversationId on every ticket
+            loaded.tickets["02"].conversationId = "   \n  "
+            loaded.tickets["03"].conversationId = "  conv-uuid-456  "
+            save_state(feat_dir, loaded)
+
+            saved_raw = json.loads(state_path.read_text(encoding="utf-8"))
+            saved_tickets = saved_raw["tickets"]
+            for tid in ("01", "02", "03", "04", "05"):
+                self.assertIn("conversationId", saved_tickets[tid])
+            self.assertIsNone(saved_tickets["01"]["conversationId"])
+            self.assertIsNone(saved_tickets["02"]["conversationId"])
+            self.assertEqual(saved_tickets["03"]["conversationId"], "conv-uuid-456")
+            self.assertIsNone(saved_tickets["04"]["conversationId"])
+            self.assertEqual(saved_tickets["05"]["conversationId"], "conv-uuid-123")
+
+            reloaded = load_state(feat_dir)
+            self.assertIsNone(reloaded.tickets["02"].conversationId)
+            self.assertEqual(reloaded.tickets["03"].conversationId, "conv-uuid-456")
+
+            # Verify lazy migration from legacy session.json initializes conversationId=None and serializes null
+            legacy_dir = Path(tmpdir) / ".scratch" / "ccsync-legacy-migrate"
+            legacy_issues = legacy_dir / "issues"
+            legacy_issues.mkdir(parents=True)
+            (legacy_issues / "01-legacy.md").write_text(
+                "# 01: Legacy\n**Status:** ready-for-agent\n**Blocked by:** None\n",
+                encoding="utf-8",
+            )
+            (legacy_dir / "session.json").write_text(
+                json.dumps(
+                    {
+                        "feature": "ccsync-legacy-migrate",
+                        "createdAt": "2026-11-26T10:00:00Z",
+                        "activePhase": "implementation",
+                        "fixLoopCount": 0,
+                        "reviewedCommits": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            migrated = migrate_legacy_session(legacy_dir)
+            self.assertIsNone(migrated.tickets["01"].conversationId)
+            migrated_raw = json.loads((legacy_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertIn("conversationId", migrated_raw["tickets"]["01"])
+            self.assertIsNone(migrated_raw["tickets"]["01"]["conversationId"])
+
+    def test_err_ccsync_01_conversation_id_validation_rejects_non_string_before_disk_mutation(self) -> None:
+        """[ERR-CCSYNC-01] load_state, save_state, and claim_ticket reject non-null non-string conversationId values without mutating disk."""
+        invalid_values: tuple[object, ...] = (123, True, False, ["conv-1"], {"id": "conv-1"}, 3.14)
+        for bad_val in invalid_values:
+            with self.subTest(bad_val=bad_val):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    feat_dir = Path(tmpdir) / ".scratch" / "ccsync-invalid"
+                    issues_dir = feat_dir / "issues"
+                    issues_dir.mkdir(parents=True)
+                    t01_path = issues_dir / "01-open.md"
+                    t01_path.write_text("# 01: Open\n**Status:** ready-for-agent\n**Blocked by:** None\n", encoding="utf-8")
+
+                    valid_state = FeatureState(
+                        schemaVersion=2,
+                        feature="ccsync-invalid",
+                        title="Invalid Guard",
+                        mission="Verify non-string conversationId rejection.",
+                        branch="feat/ccsync-invalid",
+                        createdAt="2026-12-03T12:00:00Z",
+                        updatedAt="2026-12-03T12:00:00Z",
+                        activePhase="implementation",
+                        phases=_default_phases(),
+                        tickets={
+                            "01": TicketState(
+                                file="01-open.md",
+                                title="Open",
+                                blockers=[],
+                                seam="scripts/agy_matt/state.py#TicketState",
+                                status="ready-for-agent",
+                            ),
+                        },
+                        reviewedCommits=[],
+                    )
+                    state_path = save_state(feat_dir, valid_state)
+                    valid_bytes = state_path.read_bytes()
+                    t01_bytes = t01_path.read_bytes()
+
+                    # 1. save_state rejects non-string conversationId before mutating disk
+                    bad_state = load_state(feat_dir)
+                    setattr(bad_state.tickets["01"], "conversationId", bad_val)
+                    with self.assertRaises(StateValidationError) as ctx_save:
+                        save_state(feat_dir, bad_state)
+                    self.assertIn("conversationId", str(ctx_save.exception))
+                    self.assertEqual(state_path.read_bytes(), valid_bytes)
+
+                    # 2. claim_ticket rejects non-string conversation_id before mutating disk
+                    bad_kwargs: dict[str, object] = {"conversation_id": bad_val}
+                    with self.assertRaises(StateValidationError) as ctx_claim:
+                        claim_ticket(feat_dir, "01", claimed_by="worker-1", **bad_kwargs)  # type: ignore[arg-type]
+                    self.assertIn("conversation", str(ctx_claim.exception).lower())
+                    self.assertEqual(state_path.read_bytes(), valid_bytes)
+                    self.assertEqual(t01_path.read_bytes(), t01_bytes)
+
+                    # 3. load_state rejects non-string conversationId in state.json without mutating disk
+                    corrupt_payload = _valid_state_payload()
+                    c_tickets = _as_object_dict(corrupt_payload["tickets"])
+                    c_t01 = _as_object_dict(c_tickets["01"])
+                    c_t01["conversationId"] = bad_val
+                    c_tickets["01"] = c_t01
+                    corrupt_payload["tickets"] = c_tickets
+                    corrupt_bytes = (json.dumps(corrupt_payload, indent=2) + "\n").encode("utf-8")
+                    state_path.write_bytes(corrupt_bytes)
+
+                    with self.assertRaises(StateValidationError) as ctx_load:
+                        load_state(feat_dir)
+                    self.assertIn("tickets.01.conversationId", str(ctx_load.exception))
+                    self.assertEqual(state_path.read_bytes(), corrupt_bytes)
+
+    def test_err_ccsync_01_claim_conflict_preserves_conversation_id_and_disk(self) -> None:
+        """[ERR-CCSYNC-01] claim_ticket persists trimmed conversation_id on unclaimed tickets, leaves existing intact on None/blank, and preserves existing on conflict."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = Path(tmpdir)
+            full_sha, _, _ = self._init_git_repo(repo_dir)
+            feat_dir = repo_dir / ".scratch" / "ccsync-claim"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True)
+
+            t01_path = issues_dir / "01-open.md"
+            t02_path = issues_dir / "02-open-existing.md"
+            t03_path = issues_dir / "03-wip.md"
+            t04_path = issues_dir / "04-done.md"
+            t01_path.write_text("# 01: Open\n**Status:** ready-for-agent\n**Blocked by:** None\n", encoding="utf-8")
+            t02_path.write_text("# 02: Open Existing\n**Status:** ready-for-agent\n**Blocked by:** None\n", encoding="utf-8")
+            t03_path.write_text("# 03: WIP\n**Status:** in-progress\n**Blocked by:** None\n", encoding="utf-8")
+            t04_path.write_text("# 04: Done\n**Status:** resolved\n**Blocked by:** None\n", encoding="utf-8")
+
+            initial = FeatureState(
+                schemaVersion=2,
+                feature="ccsync-claim",
+                title="Claim ConversationId",
+                mission="Verify claim_ticket conversation_id semantics.",
+                branch="feat/ccsync-claim",
+                createdAt="2026-12-03T12:00:00Z",
+                updatedAt="2026-12-03T12:00:00Z",
+                activePhase="implementation",
+                phases=_default_phases(),
+                tickets={
+                    "01": TicketState(
+                        file="01-open.md",
+                        title="Open",
+                        blockers=[],
+                        seam="scripts/agy_matt/state.py#claim_ticket",
+                        status="ready-for-agent",
+                        conversationId=None,
+                    ),
+                    "02": TicketState(
+                        file="02-open-existing.md",
+                        title="Open Existing",
+                        blockers=[],
+                        seam="scripts/agy_matt/state.py#claim_ticket",
+                        status="ready-for-agent",
+                        conversationId="conv-existing-02",
+                    ),
+                    "03": TicketState(
+                        file="03-wip.md",
+                        title="WIP",
+                        blockers=[],
+                        seam="scripts/agy_matt/state.py#claim_ticket",
+                        status="in-progress",
+                        claimedBy="worker-a",
+                        claimedAt="2026-12-03T12:01:00Z",
+                        conversationId="conv-wip-03",
+                    ),
+                    "04": TicketState(
+                        file="04-done.md",
+                        title="Done",
+                        blockers=[],
+                        seam="scripts/agy_matt/state.py#claim_ticket",
+                        status="resolved",
+                        commitSha=full_sha,
+                        resolvedAt="2026-12-03T12:02:00Z",
+                        conversationId="conv-done-04",
+                    ),
+                },
+                reviewedCommits=[full_sha],
+            )
+            state_path = save_state(feat_dir, initial)
+
+            # 1. Valid claim with padded conversation_id trims and persists
+            claimed_01 = claim_ticket(feat_dir, "01", claimed_by="worker-1", conversation_id="  conv-new-01  ")
+            self.assertEqual(claimed_01.tickets["01"].status, "in-progress")
+            self.assertEqual(claimed_01.tickets["01"].conversationId, "conv-new-01")
+            self.assertEqual(load_state(feat_dir).tickets["01"].conversationId, "conv-new-01")
+
+            # 2. Valid claim with None or whitespace-only conversation_id leaves existing conversationId unchanged
+            claimed_02 = claim_ticket(feat_dir, "02", claimed_by="worker-2", conversation_id="   ")
+            self.assertEqual(claimed_02.tickets["02"].status, "in-progress")
+            self.assertEqual(claimed_02.tickets["02"].conversationId, "conv-existing-02")
+            self.assertEqual(load_state(feat_dir).tickets["02"].conversationId, "conv-existing-02")
+
+            unclaimed_02 = unclaim_ticket(feat_dir, "02")
+            self.assertIsNone(unclaimed_02.tickets["02"].conversationId)
+            # Re-set existing conversationId, claim with default None (preserved), then unclaim and claim with replacement
+            seeded_02 = load_state(feat_dir)
+            seeded_02.tickets["02"].conversationId = "conv-existing-02"
+            save_state(feat_dir, seeded_02)
+            claimed_02_none = claim_ticket(feat_dir, "02", claimed_by="worker-2b")
+            self.assertEqual(claimed_02_none.tickets["02"].conversationId, "conv-existing-02")
+            unclaim_ticket(feat_dir, "02")
+            claimed_02_new = claim_ticket(feat_dir, "02", claimed_by="worker-2c", conversation_id="  conv-new-02  ")
+            self.assertEqual(claimed_02_new.tickets["02"].conversationId, "conv-new-02")
+
+            # 3. Conflict on in-progress or resolved raises StateConflictError without mutating disk or conversationId
+            before_bytes = state_path.read_bytes()
+            t03_before = t03_path.read_bytes()
+            t04_before = t04_path.read_bytes()
+
+            with self.assertRaises(StateConflictError):
+                claim_ticket(feat_dir, "03", claimed_by="worker-intruder", conversation_id="conv-hijack")
+            with self.assertRaises(StateConflictError):
+                claim_ticket(feat_dir, "04", claimed_by="worker-intruder", conversation_id="conv-hijack")
+            # Non-string conversation_id on already-claimed/resolved ticket still fails validation first
+            bad_conv_kwargs: dict[str, object] = {"conversation_id": 123}
+            with self.assertRaises(StateValidationError):
+                claim_ticket(feat_dir, "03", claimed_by="worker-intruder", **bad_conv_kwargs)  # type: ignore[arg-type]
+            with self.assertRaises(StateValidationError):
+                claim_ticket(feat_dir, "04", claimed_by="worker-intruder", **bad_conv_kwargs)  # type: ignore[arg-type]
+
+            self.assertEqual(state_path.read_bytes(), before_bytes)
+            self.assertEqual(t03_path.read_bytes(), t03_before)
+            self.assertEqual(t04_path.read_bytes(), t04_before)
+            reloaded = load_state(feat_dir)
+            self.assertEqual(reloaded.tickets["03"].conversationId, "conv-wip-03")
+            self.assertEqual(reloaded.tickets["04"].conversationId, "conv-done-04")
+
+    def test_err_ccsync_01_unclaim_clears_and_resolve_preserves_conversation_id(self) -> None:
+        """[ERR-CCSYNC-01] resolve_ticket preserves conversationId; unclaim_ticket clears conversationId even when other claim fields are already None."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = Path(tmpdir)
+            full_sha, _, _ = self._init_git_repo(repo_dir)
+            short_sha = full_sha[:7]
+            feat_dir = repo_dir / ".scratch" / "ccsync-lifecycle"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True)
+
+            (issues_dir / "01-resolve.md").write_text("# 01: Resolve\n**Status:** in-progress\n**Blocked by:** None\n", encoding="utf-8")
+            (issues_dir / "02-unclaim.md").write_text("# 02: Unclaim\n**Status:** in-progress\n**Blocked by:** None\n", encoding="utf-8")
+            (issues_dir / "03-stale-conv.md").write_text("# 03: Stale Conv\n**Status:** ready-for-agent\n**Blocked by:** None\n", encoding="utf-8")
+            (issues_dir / "04-clean.md").write_text("# 04: Clean\n**Status:** ready-for-agent\n**Blocked by:** None\n", encoding="utf-8")
+
+            initial = FeatureState(
+                schemaVersion=2,
+                feature="ccsync-lifecycle",
+                title="Lifecycle ConversationId",
+                mission="Verify resolve preserves and unclaim clears conversationId.",
+                branch="feat/ccsync-lifecycle",
+                createdAt="2026-12-03T12:00:00Z",
+                updatedAt="2026-12-03T12:00:00Z",
+                activePhase="implementation",
+                phases=_default_phases(),
+                tickets={
+                    "01": TicketState(
+                        file="01-resolve.md",
+                        title="Resolve",
+                        blockers=[],
+                        seam="scripts/agy_matt/state.py#resolve_ticket",
+                        status="in-progress",
+                        claimedBy="worker-1",
+                        claimedAt="2026-12-03T12:01:00Z",
+                        stage="BUILDER_GREEN",
+                        conversationId="conv-resolve-01",
+                    ),
+                    "02": TicketState(
+                        file="02-unclaim.md",
+                        title="Unclaim",
+                        blockers=[],
+                        seam="scripts/agy_matt/state.py#unclaim_ticket",
+                        status="in-progress",
+                        claimedBy="worker-2",
+                        claimedAt="2026-12-03T12:01:00Z",
+                        stage="BUILDER_GREEN",
+                        conversationId="conv-unclaim-02",
+                    ),
+                    "03": TicketState(
+                        file="03-stale-conv.md",
+                        title="Stale Conv",
+                        blockers=[],
+                        seam="scripts/agy_matt/state.py#unclaim_ticket",
+                        status="ready-for-agent",
+                        claimedBy=None,
+                        claimedAt=None,
+                        stage=None,
+                        conversationId="conv-stale-03",
+                    ),
+                    "04": TicketState(
+                        file="04-clean.md",
+                        title="Clean",
+                        blockers=[],
+                        seam="scripts/agy_matt/state.py#unclaim_ticket",
+                        status="ready-for-agent",
+                        claimedBy=None,
+                        claimedAt=None,
+                        stage=None,
+                        conversationId=None,
+                    ),
+                },
+                reviewedCommits=[],
+            )
+            state_path = save_state(feat_dir, initial)
+
+            # 1. resolve_ticket preserves conversationId (both initial resolve and SHA-upgrading idempotent re-resolve)
+            resolved_01 = resolve_ticket(feat_dir, "01", short_sha)
+            self.assertEqual(resolved_01.tickets["01"].status, "resolved")
+            self.assertEqual(resolved_01.tickets["01"].conversationId, "conv-resolve-01")
+            self.assertEqual(load_state(feat_dir).tickets["01"].conversationId, "conv-resolve-01")
+
+            re_resolved_01 = resolve_ticket(feat_dir, "01", full_sha)
+            self.assertEqual(re_resolved_01.tickets["01"].commitSha, full_sha)
+            self.assertEqual(re_resolved_01.tickets["01"].conversationId, "conv-resolve-01")
+            self.assertEqual(load_state(feat_dir).tickets["01"].conversationId, "conv-resolve-01")
+
+            # Unclaiming resolved ticket still raises StateConflictError and preserves conversationId
+            with self.assertRaises(StateConflictError):
+                unclaim_ticket(feat_dir, "01")
+            self.assertEqual(load_state(feat_dir).tickets["01"].conversationId, "conv-resolve-01")
+
+            # 2. unclaim_ticket on active in-progress ticket clears conversationId alongside claim fields
+            unclaimed_02 = unclaim_ticket(feat_dir, "02")
+            self.assertEqual(unclaimed_02.tickets["02"].status, "ready-for-agent")
+            self.assertIsNone(unclaimed_02.tickets["02"].claimedBy)
+            self.assertIsNone(unclaimed_02.tickets["02"].claimedAt)
+            self.assertIsNone(unclaimed_02.tickets["02"].stage)
+            self.assertIsNone(unclaimed_02.tickets["02"].conversationId)
+            self.assertIsNone(load_state(feat_dir).tickets["02"].conversationId)
+
+            # 3. unclaim_ticket on ready-for-agent ticket with only conversationId set MUST NOT short-circuit
+            before_03_bytes = state_path.read_bytes()
+            unclaimed_03 = unclaim_ticket(feat_dir, "03")
+            self.assertIsNone(unclaimed_03.tickets["03"].conversationId)
+            self.assertNotEqual(state_path.read_bytes(), before_03_bytes)
+            raw_after_03 = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertIsNone(raw_after_03["tickets"]["03"]["conversationId"])
+
+            # 4. unclaim_ticket on completely clean ready-for-agent ticket remains idempotent
+            before_04_bytes = state_path.read_bytes()
+            unclaim_ticket(feat_dir, "04")
+            self.assertEqual(state_path.read_bytes(), before_04_bytes)
+
 
 if __name__ == "__main__":
     unittest.main()
