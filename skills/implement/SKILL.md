@@ -47,13 +47,9 @@ flowchart TD
    - Read at most two files (ticket + spec) in primary session (`[PRE-02]`) and dispatch on Turn 1 or Turn 2 (`spec-implementer`, `Workspace: "inherit"`, `Model: "inherit"`).
    - `--direct` escape hatch: For trivial `<= 2`-file slices, implement via [TDD Skill](../tdd/SKILL.md) and jump to Step 4.
 
-### Step 2: Milestone 1 Notification & Stage 1 Builder Dispatch ([ORCH-01])
-1. **Single-Notification Stream Invariant (ADR 0017)**:
-   - Turn 1: Silent `invoke_subagent` dispatch (zero pre-call announcements).
-   - Turn 2: Emit one concise milestone blockquote:
-     ```markdown
-     > 🚀 **Stage 1 (Builder)**: Subagent `spec-implementer` active in background. Standing by for completion...
-     ```
+### Step 2: Builder Subagent Dispatch ([ORCH-01])
+1. **Native Progress Telemetry (ADR 0063)**:
+   - Call `invoke_subagent` silently (zero pre-call announcements, zero manual progress blockquotes, and zero standalone `"Standing by..."` narration-only turns), paired with `update_steps` (2–6 word plain imperative titles strictly free of `"Stage 1"`, `"Stage 2"`, or `"Step N:"` prefixes) and `update_focus`. Rely exclusively on Antigravity's native `Started <Role>` card.
 2. **6-Field Brief & Guardrails ([PRUNE-01], [OWN-01], [GATE-01], [SANDBOX-01], [EDGE-SANDBOX-01], [FAST-01])**:
    - Bind Given/When/Then scenarios 1:1 to public seam tests.
    - Inject `<architectural_seam>` (`**Seam:**` + test file; prohibited `**Must Not Touch:**` files) and `<strict_guardrails>`:
@@ -66,12 +62,12 @@ flowchart TD
    - Builder atomically writes (`Overwrite: true`) its Skepticism Disclaimer (`> [!WARNING] **Skepticism Disclaimer**`) and 3-Tier Verification Record (`Deep Verification`, `Shallow Verification`, `Unverified`) to `.scratch/<feature-slug>/stage1-<ticket-id>.md` and sends the path via `send_message`.
    - 2 consecutive failures trip the Attack the Premise circuit breaker ([Error Handling and Recovery](references/error-handling-and-recovery.md)).
 
-### Step 3: Adaptive Review Gate & Milestone 2 Notification
+### Step 3: Adaptive Review Gate
 1. **Stage Transition ([STATE-02])**: Mark `STAGE_2_BUILDER` `COMPLETED` and `execution-state.json` `STAGE_3_ADAPTIVE_REVIEW` without resolving on disk.
 2. **Routing Protocol ([ADAPT-01], [ADAPT-02])**:
    - **Fast Path ([ADAPT-01])**: Clean leaf slices with `<= 1` retry cycle, 100% Deep Verification (zero Unverified warnings), and zero schema/attack-surface edits skip Stage 2 and advance directly to Step 4.
    - **Escalation Path ([ADAPT-02])**: Trigger Stage 2 on `>= 2` retry cycles, Unverified warnings, schema mutations, or public attack surfaces (`**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`).
-3. **Same-Turn Tool-Call Pairing ([CONT-02])**: On escalation, emit `> 🔍 **Stage 2 (Improvement)**: Subagent active in background. Standing by for audit...` in the **same turn** as `invoke_subagent` (never as a standalone narration-only turn). On Fast Path, transition directly to Step 4 with `execution-state.json` + `run_command`.
+3. **Same-Turn Tool-Call Pairing ([CONT-02])**: On escalation, update `execution-state.json`, call `update_steps` / `update_focus`, and invoke `invoke_subagent` silently in the **same turn** (relying exclusively on the native `Started <Role>` card with zero manual progress blockquotes or standalone `"Standing by..."` narration turns). On Fast Path, transition directly to Step 4 with `execution-state.json` + `update_steps`/`update_focus` + `run_command`.
 4. **Stage 2 Active Improvement Worker ([ERR-ZCOPY-01], [IMPR-01], [IMPR-02], [EPHM-01], [EPHM-02], [TAG-01], [TAG-02], [ZCOPY-01])**:
    - Inspect `.scratch/<feature-slug>/stage1-<ticket-id>.md` on disk first; if missing or zero-byte (`[ERR-ZCOPY-01]`), halt blind Stage 2 dispatch.
    - Spawn a **fresh** subagent (`TypeName: "self"`, `Role: "Active Improvement Worker (<ticket-id>)"`, `Workspace: "inherit"`, `Model: "inherit"`) so it has mutation tools while `agents/code-reviewer.md` stays read-only (ADR 0025). Never reuse Stage 1's conversation ID (`[EPHM-01]`, `[EPHM-02]`).
@@ -79,8 +75,8 @@ flowchart TD
    - Instruct worker to break and patch defects in-place (`[IMPR-01]`) and return `"What the prior attempt got wrong"` (`Input`, `Expected`, `Actual`, `Root Cause`), Skepticism Disclaimer, and 3-Tier Verification Record (`[IMPR-02]`).
 5. **Fail-Safe Escalation Degradation ([ESC-01])**: On timeout/quota exhaustion, mark `ESCALATION_BYPASSED_TIMEOUT`, attach risk advisory, and advance to Step 4 (details in [Error Handling and Recovery](references/error-handling-and-recovery.md)).
 
-### Step 4: Milestone 3 Notification & Double-Verification Gate ([GATE-01], [CONT-01])
-1. **Same-Turn Milestone 3 ([CONT-01])**: Emit `> 🛡️ **Stage 3 (Verification Gate)**: Running physical double-verification in primary session...` in the **same turn** as updating `execution-state.json` (`"activeStage": "STAGE_4_DOUBLE_VERIFY"`, `"3_adaptive_review": "COMPLETED"`, `"4_double_verification": "IN_PROGRESS"`) and invoking `run_command`.
+### Step 4: Double-Verification Gate ([GATE-01], [CONT-01])
+1. **Same-Turn Verification Continuation ([CONT-01])**: Update `execution-state.json` (`"activeStage": "STAGE_4_DOUBLE_VERIFY"`, `"3_adaptive_review": "COMPLETED"`, `"4_double_verification": "IN_PROGRESS"`), call `update_steps` / `update_focus`, and invoke `run_command` directly in the **same turn** without emitting manual milestone blockquotes.
 2. **Coordinator Continuation Mandate ([GATE-01])**: Never conclude turn on receiving worker `send_message`; proceed to physical double-verification.
 3. **Physical Polyglot Verification ([POLY-01], [TYPE-01], [BND-01], [BND-02])**: Run the ticket's `Verification:` command and the workspace verification cascade (`./scripts/verify-build.sh`, `./scripts/verify-plugin-integrity.sh`, or ecosystem toolchain `tsc --noEmit` / `mypy` / `cargo check` / `go vet` + targeted tests). Exit 0 is mandatory; emit concise summary on pass (`[BND-01]`) or exact diagnostics on failure (`[BND-02]`).
 4. **Boundary Ownership Check & Coordinator Commit ([ERR-OWN-01], [ORCH-03], [PRUNE-01])**: Verify `git status --porcelain` / `git diff --name-only` touches zero `**Must Not Touch:**` files (revert unauthorized edits and reject commit on violation `[ERR-OWN-01]`). Commit atomically on HEAD: `git commit -m "feat(<scope>): <summary>"`.

@@ -36,6 +36,7 @@ _HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 _FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _TICKET_ID_RE = re.compile(r"^[0-9]{2}$")
 _FEATURE_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+_CONV_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 _REQUIRED_TOP_LEVEL_FIELDS: tuple[str, ...] = (
     "schemaVersion",
     "feature",
@@ -126,6 +127,7 @@ class TicketState:
     claimedAt: str | None = None
     resolvedAt: str | None = None
     stage: str | None = None
+    conversationId: str | None = None
 
 
 @dataclass(slots=True)
@@ -189,14 +191,36 @@ def _require_str(
     return val
 
 
-def _optional_str(val: object, source: Path, field_name: str) -> str | None:
+def _optional_str(
+    val: object,
+    source: Path | str,
+    field_name: str,
+    *,
+    normalize_blank: bool = False,
+) -> str | None:
     if val is None:
         return None
     if not isinstance(val, str):
         raise StateValidationError(
             f"{source}: field '{field_name}' must be a string or null, got {type(val).__name__}"
         )
+    if normalize_blank:
+        cleaned = val.strip()
+        return cleaned if cleaned else None
     return val
+
+
+def _optional_conversation_id(
+    val: object, source: Path | str, field_name: str
+) -> str | None:
+    cleaned = _optional_str(val, source, field_name, normalize_blank=True)
+    if cleaned is None:
+        return None
+    if ".." in cleaned or not _CONV_ID_RE.fullmatch(cleaned):
+        raise StateValidationError(
+            f"{source}: field '{field_name}' must match [A-Za-z0-9][A-Za-z0-9._-]* without '..', got {cleaned!r}"
+        )
+    return cleaned
 
 
 def _require_non_neg_int(val: object, source: Path, field_name: str) -> int:
@@ -403,6 +427,11 @@ def _parse_ticket_state(raw_ticket: object, source: Path, tid: str) -> TicketSta
     claimed_at = _optional_str(obj.get("claimedAt"), source, f"tickets.{tid}.claimedAt")
     resolved_at = _optional_str(obj.get("resolvedAt"), source, f"tickets.{tid}.resolvedAt")
     stage = _optional_str(obj.get("stage"), source, f"tickets.{tid}.stage")
+    conversation_id = _optional_conversation_id(
+        obj.get("conversationId"),
+        source,
+        f"tickets.{tid}.conversationId",
+    )
     return TicketState(
         file=file_name,
         title=title,
@@ -414,6 +443,7 @@ def _parse_ticket_state(raw_ticket: object, source: Path, tid: str) -> TicketSta
         claimedAt=claimed_at,
         resolvedAt=resolved_at,
         stage=stage,
+        conversationId=conversation_id,
     )
 
 
@@ -526,16 +556,36 @@ def _validate_state_model(state: FeatureState, target_path: Path) -> None:
         _optional_str(t.claimedAt, target_path, f"tickets.{tid}.claimedAt")
         _optional_str(t.resolvedAt, target_path, f"tickets.{tid}.resolvedAt")
         _optional_str(t.stage, target_path, f"tickets.{tid}.stage")
+        _optional_conversation_id(
+            t.conversationId,
+            target_path,
+            f"tickets.{tid}.conversationId",
+        )
 
     _validate_reviewed_commits(state.reviewedCommits, target_path, "reviewedCommits")
 
 
-def _serialize_feature_state(state: FeatureState) -> dict[str, object]:
+def _serialize_ticket_state(
+    tid: str, ticket: TicketState, source: Path | str
+) -> dict[str, object]:
+    payload = asdict(ticket)
+    payload["conversationId"] = _optional_conversation_id(
+        ticket.conversationId,
+        source,
+        f"tickets.{tid}.conversationId",
+    )
+    return payload
+
+
+def _serialize_feature_state(
+    state: FeatureState, source: Path | str = "state.json"
+) -> dict[str, object]:
     ordered_phases: dict[str, dict[str, object]] = {
         k: asdict(state.phases[k]) for k in PHASE_KEYS
     }
     ordered_tickets: dict[str, dict[str, object]] = {
-        tid: asdict(state.tickets[tid]) for tid in sorted(state.tickets.keys())
+        tid: _serialize_ticket_state(tid, state.tickets[tid], source)
+        for tid in sorted(state.tickets.keys())
     }
     return {
         "schemaVersion": state.schemaVersion,
@@ -559,7 +609,14 @@ def save_state(feature_dir: Path | str, state: FeatureState) -> Path:
     """
     base_dir, state_path = _resolve_state_target(feature_dir)
     _validate_state_model(state, state_path)
-    payload_text = json.dumps(_serialize_feature_state(state), indent=2, ensure_ascii=False) + "\n"
+    payload_text = (
+        json.dumps(
+            _serialize_feature_state(state, source=state_path),
+            indent=2,
+            ensure_ascii=False,
+        )
+        + "\n"
+    )
 
     tmp_path: str | None = None
     try:
@@ -1545,6 +1602,7 @@ def claim_ticket(
     feature_dir: Path | str,
     ticket_id: str,
     claimed_by: str = "worker",
+    conversation_id: str | None = None,
 ) -> FeatureState:
     """
     Atomically claim a ticket in state.json and ticket frontmatter.
@@ -1552,7 +1610,12 @@ def claim_ticket(
     """
     if not isinstance(claimed_by, str) or not claimed_by.strip():
         raise StateValidationError("claimed_by must be a non-empty string")
-    base_dir, _ = _resolve_state_target(feature_dir)
+    base_dir, state_path = _resolve_state_target(feature_dir)
+    norm_conversation_id = _optional_conversation_id(
+        conversation_id,
+        state_path,
+        "conversation_id",
+    )
     state = load_state(base_dir)
     tid = _normalize_ticket_id(ticket_id)
 
@@ -1572,6 +1635,8 @@ def claim_ticket(
     ticket.status = "in-progress"
     ticket.claimedBy = claimed_by.strip()
     ticket.claimedAt = now
+    if norm_conversation_id is not None:
+        ticket.conversationId = norm_conversation_id
     state.updatedAt = now
     _persist_state_with_frontmatter(base_dir, state, ticket.file, "in-progress")
     return state
@@ -1607,6 +1672,7 @@ def unclaim_ticket(
         and ticket.claimedBy is None
         and ticket.claimedAt is None
         and ticket.stage is None
+        and ticket.conversationId is None
         and cur_status == clean_target.lower()
     ):
         return state
@@ -1616,6 +1682,7 @@ def unclaim_ticket(
     ticket.claimedBy = None
     ticket.claimedAt = None
     ticket.stage = None
+    ticket.conversationId = None
     state.updatedAt = now
     _persist_state_with_frontmatter(base_dir, state, ticket.file, clean_target)
     return state

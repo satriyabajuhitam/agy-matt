@@ -56,12 +56,8 @@ Spawn both axes in parallel using `agents/code-reviewer.md` (or Standards-only i
 
 - **Failed-Reviewer Guard (`NOT_RUN != PASS`, [ERR-TRIAGE-01])**: If a `code-reviewer` subagent times out, errors, or returns empty output, retry at most once (`max_retries = 1`) for that axis. On a second failure, halt further retries, record that axis explicitly as `NOT_RUN` (never `PASS` or `0` findings) in `.scratch/<feature-slug>/code-review.md`, and pass `--reviewer-status NOT_RUN` along with `--axis-standards NOT_RUN` and/or `--axis-spec NOT_RUN` to `agy-matt report code-review FAIL`, hard-blocking `PASS` until a valid audit succeeds.
 
-**Single-Notification Stream Invariant (ADR 0017)**:
-- **Turn 1 (Silent Dispatch)**: Call `invoke_subagent` silently without pre-call chat announcements.
-- **Turn 2 (Post-Dispatch Milestone)**: Emit one concise blockquote and enter reactive standby:
-  ```markdown
-  > 🔍 **Code Review**: Subagents active in background. Standing by for audit...
-  ```
+**Native Progress Telemetry (ADR 0063)**:
+- Call `invoke_subagent` silently alongside `update_steps` (2–6 word plain imperative titles strictly free of `"Stage 1"`, `"Stage 2"`, or `"Step N:"` prefixes) and `update_focus`, relying exclusively on Antigravity's native `Started <Role>` cards with zero manual progress blockquotes or standalone `"Standing by..."` narration-only turns.
 
 ### Step 5: Aggregate into On-Disk Review Report & Bounded Output ([REV-01], [REV-02], [ERR-REV-01], [EVLP-02], [BND-01], [BND-02], [TRIAGE-01], [ERR-TRIAGE-01])
 Synthesize findings side-by-side using [Review Artifact Template](./resources/review-artifact-template.md):

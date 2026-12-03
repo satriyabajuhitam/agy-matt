@@ -215,34 +215,95 @@ class TestFrontmatterValidator(unittest.TestCase):
             self.assertEqual(section_errors, [])
 
     def test_skill_edge_prog_disc_01_runbook_sequence_and_milestones(self) -> None:
-        """[EDGE-PROG-DISC-01] Runbook sequence and milestone contract preservation across progressive disclosure."""
+        """[EDGE-PROG-DISC-01] [TELEM-01] [ERR-TELEM-01] Runbook sequence and Native Progress Telemetry contracts."""
         implement_path = REPO_ROOT / "skills" / "implement" / "SKILL.md"
+        rat_path = REPO_ROOT / "skills" / "implement" / "references" / "rationalizations-and-red-flags.md"
+        to_spec_path = REPO_ROOT / "skills" / "to-spec" / "SKILL.md"
+        code_review_path = REPO_ROOT / "skills" / "code-review" / "SKILL.md"
+        ask_matt_path = REPO_ROOT / "skills" / "ask-matt" / "SKILL.md"
         diag_path = REPO_ROOT / "skills" / "diagnosing-bugs" / "SKILL.md"
 
-        self.assertTrue(implement_path.exists(), f"Missing {implement_path}")
-        self.assertTrue(diag_path.exists(), f"Missing {diag_path}")
+        for path in (implement_path, rat_path, to_spec_path, code_review_path, ask_matt_path, diag_path):
+            self.assertTrue(path.exists(), f"Missing {path}")
 
         implement_text = implement_path.read_text(encoding="utf-8")
+        rat_text = rat_path.read_text(encoding="utf-8")
+        to_spec_text = to_spec_path.read_text(encoding="utf-8")
+        code_review_text = code_review_path.read_text(encoding="utf-8")
+        ask_matt_text = ask_matt_path.read_text(encoding="utf-8")
         diag_text = diag_path.read_text(encoding="utf-8")
 
-        # Line ceiling checks
+        # Line & byte ceiling checks
         self.assertLessEqual(len(implement_text.splitlines()), 250)
         self.assertLessEqual(len(diag_text.splitlines()), 250)
+        for skill_name, skill_text in (
+            ("implement/SKILL.md", implement_text),
+            ("to-spec/SKILL.md", to_spec_text),
+            ("code-review/SKILL.md", code_review_text),
+            ("ask-matt/SKILL.md", ask_matt_text),
+        ):
+            self.assertLessEqual(
+                len(skill_text.encode("utf-8")),
+                24000,
+                f"{skill_name} exceeds 24,000 UTF-8 bytes",
+            )
 
-        # implement/SKILL.md sequential steps
+        # implement/SKILL.md sequential steps (clean ADR 0063 headings)
         self.assertIn("### Step 1: Ticket Ingestion, Concurrency Guard & Pre-Flight", implement_text)
-        self.assertIn("### Step 2: Milestone 1 Notification & Stage 1 Builder Dispatch", implement_text)
-        self.assertIn("### Step 3: Adaptive Review Gate & Milestone 2 Notification", implement_text)
-        self.assertIn("### Step 4: Milestone 3 Notification & Double-Verification Gate", implement_text)
+        self.assertIn("### Step 2: Builder Subagent Dispatch", implement_text)
+        self.assertIn("### Step 3: Adaptive Review Gate", implement_text)
+        self.assertIn("### Step 4: Double-Verification Gate", implement_text)
         self.assertIn("### Step 5: Resolution, Completion Artifact & Single-Ticket Termination", implement_text)
-
-        # implement/SKILL.md milestone notifications
-        self.assertIn("> 🚀 **Stage 1 (Builder)**:", implement_text)
-        self.assertIn("> 🔍 **Stage 2 (Improvement)**:", implement_text)
-        self.assertIn("> 🛡️ **Stage 3 (Verification Gate)**:", implement_text)
+        self.assertIn("**Same-Turn Verification Continuation ([CONT-01])**", implement_text)
 
         # implement/SKILL.md escape hatch
         self.assertIn("--direct", implement_text)
+
+        # Native Progress Telemetry (ADR 0063) enforcement
+        for orchestrator_name, orchestrator_text in (
+            ("skills/implement/SKILL.md", implement_text),
+            ("skills/to-spec/SKILL.md", to_spec_text),
+            ("skills/code-review/SKILL.md", code_review_text),
+        ):
+            self.assertIn("update_steps", orchestrator_text, f"{orchestrator_name} must mandate update_steps")
+            self.assertIn("update_focus", orchestrator_text, f"{orchestrator_name} must mandate update_focus")
+
+        self.assertIn("Native Progress Telemetry", ask_matt_text)
+        self.assertIn("Native Progress Telemetry", rat_text)
+
+        # Strict absence of legacy Single-Notification Stream strings
+        for legacy_name, legacy_text in (
+            ("skills/implement/SKILL.md", implement_text),
+            ("skills/implement/references/rationalizations-and-red-flags.md", rat_text),
+            ("skills/code-review/SKILL.md", code_review_text),
+            ("skills/ask-matt/SKILL.md", ask_matt_text),
+        ):
+            self.assertNotIn(
+                "Single-Notification Stream",
+                legacy_text,
+                f"Prohibited legacy Single-Notification Stream found in {legacy_name}",
+            )
+
+        # Strict absence of retired manual progress blockquotes
+        retired_blockquotes = (
+            "> 🚀 **Stage 1 (Builder)**:",
+            "> 🔍 **Stage 2 (Improvement)**:",
+            "> 🛡️ **Stage 3 (Verification Gate)**:",
+            "> 📝 **Stage 1 (Spec Drafter)**:",
+            "> 🔍 **Stage 2 (Adversarial Auditor)**:",
+            "> 🔍 **Code Review**:",
+        )
+        for orchestrator_name, orchestrator_text in (
+            ("skills/implement/SKILL.md", implement_text),
+            ("skills/to-spec/SKILL.md", to_spec_text),
+            ("skills/code-review/SKILL.md", code_review_text),
+        ):
+            for blockquote in retired_blockquotes:
+                self.assertNotIn(
+                    blockquote,
+                    orchestrator_text,
+                    f"Retired manual progress blockquote {blockquote!r} found in {orchestrator_name}",
+                )
 
         # diagnosing-bugs/SKILL.md 3-stage ephemeral swarm sequential steps
         self.assertIn("### Step 1: Transition to Pipeline Coordinator Persona", diag_text)

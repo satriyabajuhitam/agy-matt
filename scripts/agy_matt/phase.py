@@ -28,6 +28,7 @@ from .renderer import ScaffoldEmptyError, write_task_graph
 from .state import (
     FeatureState,
     PathConfinementError,
+    PhaseState,
     StateConflictError,
     StateValidationError,
     TicketState,
@@ -157,35 +158,33 @@ def _is_resolved_status(raw_status: str) -> bool:
     return norm in _RESOLVED_STATUSES
 
 
+def _is_phase_uncleared_or_failed(p: PhaseState) -> bool:
+    verdict = (p.verdict or "").strip().upper()
+    if verdict == "FAIL":
+        return True
+    low = p.status.lower()
+    return any(
+        tok in low
+        for tok in ("fix-loop", "escalated", "pending", "ready-for-", "in-progress")
+    ) or any(icon in p.status for icon in ("⚠️", "🔄", "⬜", "⏳", "🟡"))
+
+
 def _is_phase_completed_or_passed(phase_state: FeatureState, phase_key: str) -> bool:
     p = phase_state.phases.get(phase_key)
-    if p is None:
+    if p is None or _is_phase_uncleared_or_failed(p):
         return False
     low = p.status.lower()
-    return (p.verdict == "PASS") or ("✅" in p.status) or ("completed" in low)
+    if "⏭️" in p.status or "bypassed" in low:
+        return False
+    verdict = (p.verdict or "").strip().upper()
+    return (verdict == "PASS") or ("✅" in p.status) or ("completed" in low)
 
 
 def _is_phase_bypassed(phase_state: FeatureState, phase_key: str) -> bool:
     p = phase_state.phases.get(phase_key)
-    if p is None:
+    if p is None or _is_phase_uncleared_or_failed(p):
         return False
-    low = p.status.lower()
-    return ("⏭️" in p.status) or ("bypassed" in low)
-
-
-def _is_phase_blocking_downstream(phase_state: FeatureState, phase_key: str) -> bool:
-    p = phase_state.phases.get(phase_key)
-    if p is None:
-        return False
-    low = p.status.lower()
-    return (
-        ("in-progress" in low)
-        or ("🟡" in p.status)
-        or ("fix-loop" in low)
-        or ("escalated" in low)
-        or ("⚠️" in p.status)
-        or (p.verdict == "FAIL" and not _is_phase_completed_or_passed(phase_state, phase_key))
-    )
+    return ("⏭️" in p.status) or ("bypassed" in p.status.lower())
 
 
 def _ticket_sort_key(tid: str) -> tuple[int, int, str]:
@@ -510,13 +509,16 @@ def format_phase_signal(
 def validate_report_inputs(
     verdict: str,
     *,
+    phase: str = "",
+    bypassed: bool = False,
+    bypass_reason: str = "",
     reviewer_status: str = "",
     axis_standards: str = "",
     axis_spec: str = "",
     summary: str = "",
     findings: str = "",
 ) -> str:
-    """Validate evaluation verdict, reviewer_status allowlist, and NOT_RUN != PASS guard."""
+    """Validate evaluation verdict, bypass scope/pairing, reviewer_status allowlist, and NOT_RUN != PASS guard."""
     if not isinstance(verdict, str) or not verdict.strip():
         raise StateValidationError("Evaluation verdict must be a non-empty string ('PASS' or 'FAIL')")
     clean_verdict = verdict.strip().upper()
@@ -524,6 +526,30 @@ def validate_report_inputs(
         raise StateValidationError(
             f"Invalid verdict {verdict!r}. Permitted verdicts: 'PASS', 'FAIL'."
         )
+
+    clean_reason = bypass_reason.strip() if isinstance(bypass_reason, str) else ""
+    if clean_reason and not bypassed:
+        raise StateValidationError(
+            "'--bypass-reason' requires '--bypassed' (cannot record a bypass reason without bypassed=True)."
+        )
+
+    if bypassed:
+        if clean_verdict != "PASS":
+            raise StateValidationError(
+                "Security gate bypass ('--bypassed') is only permitted with verdict 'PASS', never 'FAIL'."
+            )
+        if not isinstance(phase, str) or not phase.strip():
+            raise StateValidationError(
+                "Security gate bypass ('--bypassed') requires phase 'security-audit' (Phase 6)."
+            )
+        phase_key, phase_name = _normalize_eval_phase(phase)
+        if phase_key != "6":
+            raise StateValidationError(
+                f"Security gate bypass ('--bypassed') is only permitted for 'security-audit' (Phase 6), "
+                f"not {phase_name!r}."
+            )
+    elif isinstance(phase, str) and phase.strip():
+        _normalize_eval_phase(phase)
 
     clean_reviewer_status = reviewer_status.strip().upper() if isinstance(reviewer_status, str) else ""
     if clean_reviewer_status and clean_reviewer_status not in _ALLOWED_REVIEWER_STATUSES:
@@ -553,6 +579,61 @@ def validate_report_inputs(
     return clean_verdict
 
 
+def _validate_phase4_resolved(state: FeatureState, base_dir: Path, phase_name: str) -> None:
+    unresolved: list[str] = []
+    for tid in sorted(state.tickets.keys(), key=_ticket_sort_key):
+        if not _is_resolved_status(state.tickets[tid].status):
+            unresolved.append(tid)
+    disk_tickets = _scan_issues_frontmatter(base_dir / "issues")
+    for tid in sorted(disk_tickets.keys(), key=_ticket_sort_key):
+        if not _is_resolved_status(disk_tickets[tid].status) and tid not in unresolved:
+            unresolved.append(tid)
+    if not state.tickets and not disk_tickets:
+        raise StateConflictError(
+            f"Upstream prerequisite not satisfied for '{phase_name}': no tickets found in Phase 4."
+        )
+    if unresolved:
+        raise StateConflictError(
+            f"Upstream prerequisite not satisfied for '{phase_name}': Phase 4 tickets remain "
+            f"unresolved [{', '.join(unresolved)}]."
+        )
+
+
+def _validate_upstream_prerequisites(
+    state: FeatureState,
+    base_dir: Path,
+    phase_key: str,
+    phase_name: str,
+) -> None:
+    if phase_key == "5":
+        _validate_phase4_resolved(state, base_dir, phase_name)
+        return
+
+    if phase_key == "6":
+        _validate_phase4_resolved(state, base_dir, phase_name)
+        if not _is_phase_completed_or_passed(state, "5"):
+            raise StateConflictError(
+                "Upstream prerequisite not satisfied for 'security-audit': "
+                "'code-review' has not cleared with PASS."
+            )
+        return
+
+    if phase_key == "7":
+        _validate_phase4_resolved(state, base_dir, phase_name)
+        if not _is_phase_completed_or_passed(state, "5"):
+            raise StateConflictError(
+                "Upstream prerequisite not satisfied for 'pr': "
+                "'code-review' must complete with PASS before starting PR."
+            )
+        p6_ok = _is_phase_completed_or_passed(state, "6") or _is_phase_bypassed(state, "6")
+        if not p6_ok:
+            raise StateConflictError(
+                "Upstream prerequisite not satisfied for 'pr': "
+                "'security-audit' must complete with PASS or explicit bypass before starting PR."
+            )
+        return
+
+
 def _validate_start_prerequisites(
     state: FeatureState,
     base_dir: Path,
@@ -564,50 +645,7 @@ def _validate_start_prerequisites(
         "in-progress" in current.status.lower() or "🟡" in current.status
     ):
         return
-
-    if phase_key == "5":
-        unresolved: list[str] = []
-        for tid in sorted(state.tickets.keys(), key=_ticket_sort_key):
-            if not _is_resolved_status(state.tickets[tid].status):
-                unresolved.append(tid)
-        disk_tickets = _scan_issues_frontmatter(base_dir / "issues")
-        for tid in sorted(disk_tickets.keys(), key=_ticket_sort_key):
-            if not _is_resolved_status(disk_tickets[tid].status) and tid not in unresolved:
-                unresolved.append(tid)
-        if not state.tickets and not disk_tickets:
-            raise StateConflictError(
-                "Upstream prerequisite not satisfied for 'code-review': no tickets found in Phase 4."
-            )
-        if unresolved:
-            raise StateConflictError(
-                f"Upstream prerequisite not satisfied for 'code-review': Phase 4 tickets remain "
-                f"unresolved [{', '.join(unresolved)}]."
-            )
-        return
-
-    if phase_key == "6":
-        if not _is_phase_completed_or_passed(state, "5"):
-            raise StateConflictError(
-                "Upstream prerequisite not satisfied for 'security-audit': "
-                "'code-review' has not cleared with PASS."
-            )
-        return
-
-    if phase_key == "7":
-        p5_ok = _is_phase_completed_or_passed(state, "5")
-        p6_ok = _is_phase_completed_or_passed(state, "6") or _is_phase_bypassed(state, "6")
-        p6_blocking = _is_phase_blocking_downstream(state, "6")
-        if not p5_ok:
-            raise StateConflictError(
-                "Upstream prerequisite not satisfied for 'pr': "
-                "'code-review' must complete with PASS before starting PR."
-            )
-        if p6_blocking and not p6_ok:
-            raise StateConflictError(
-                "Upstream prerequisite not satisfied for 'pr': "
-                "'security-audit' has active findings or is still in-progress."
-            )
-        return
+    _validate_upstream_prerequisites(state, base_dir, phase_key, phase_name)
 
 
 def _render_dashboard_if_available(base_dir: Path, state: FeatureState) -> Path | None:
@@ -659,6 +697,8 @@ def start_phase(
     )
     if not target_phase.deliverable.strip():
         target_phase.deliverable = _default_phase_deliverable(state.feature, phase_key)
+    if not already_active:
+        target_phase.verdict = None
     target_phase.status = "🟡 in-progress"
     target_phase.updatedAt = now
 
@@ -719,6 +759,9 @@ def report_phase(
     phase_key, phase_name = _normalize_eval_phase(phase)
     clean_verdict = validate_report_inputs(
         verdict,
+        phase=phase,
+        bypassed=bypassed,
+        bypass_reason=bypass_reason,
         reviewer_status=reviewer_status,
         axis_standards=axis_standards,
         axis_spec=axis_spec,
@@ -733,6 +776,8 @@ def report_phase(
     git_root = _require_no_git_lock(base_dir, repo_dir, f"phase report for '{phase_name}'")
     effective_repo = Path(repo_dir).resolve() if repo_dir is not None else (git_root or base_dir)
     state = load_state(base_dir)
+    if clean_verdict == "PASS":
+        _validate_upstream_prerequisites(state, base_dir, phase_key, phase_name)
 
     raw_commit_refs: list[str] = []
     if commit_sha.strip():
@@ -755,9 +800,14 @@ def report_phase(
 
     now = _utc_now_iso()
     p_state = state.phases[phase_key]
-    if deliverable is not None:
-        p_state.deliverable = deliverable.strip()
-    elif not p_state.deliverable.strip():
+    explicit_deliverable = deliverable.strip() if deliverable is not None else ""
+    if explicit_deliverable:
+        p_state.deliverable = explicit_deliverable
+    elif phase_key == "6" and bypassed:
+        p_state.deliverable = "N/A (bypassed)"
+    elif not p_state.deliverable.strip() or (
+        phase_key == "6" and p_state.deliverable.strip() == "N/A (bypassed)"
+    ):
         p_state.deliverable = _default_phase_deliverable(state.feature, phase_key)
 
     p_state.verdict = clean_verdict
@@ -771,8 +821,8 @@ def report_phase(
             p_state.status = f"🔄 fix-loop (attempt {p_state.fixLoopCount}/2)"
     else:
         if bypassed and phase_key == "6":
-            reason = bypass_reason.strip()
-            p_state.status = f"⏭️ bypassed ({reason})" if reason else "⏭️ bypassed"
+            reason = _normalize_single_line(bypass_reason) or "0 attack surface files detected"
+            p_state.status = f"⏭️ bypassed ({reason})"
         else:
             p_state.status = "✅ completed"
 
@@ -780,9 +830,6 @@ def report_phase(
             if state.phases["6"].status.strip() in ("⬜ pending", ""):
                 state.phases["6"].status = "⏳ ready-for-audit"
                 state.phases["6"].updatedAt = now
-            if state.phases["7"].status.strip() in ("⬜ pending", ""):
-                state.phases["7"].status = "⏳ ready-for-pr"
-                state.phases["7"].updatedAt = now
         elif phase_key == "6":
             if state.phases["7"].status.strip() in ("⬜ pending", "⏳ ready-for-audit", ""):
                 state.phases["7"].status = "⏳ ready-for-pr"
@@ -794,6 +841,8 @@ def report_phase(
         state.activePhase = "escalation"
     elif clean_verdict == "FAIL":
         state.activePhase = "fix"
+    elif bypassed and phase_key == "6":
+        state.activePhase = "pr"
     else:
         state.activePhase = phase_name
 

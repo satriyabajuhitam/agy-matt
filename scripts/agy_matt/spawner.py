@@ -759,6 +759,37 @@ def _select_wave_candidates(
     return selected
 
 
+def _persist_spawned_conversations(
+    base_dir: Path,
+    conv_map: Mapping[str, str],
+) -> None:
+    """Reload fresh state.json, persist spawned conversationIds, and sync task-graph.md."""
+    if not conv_map:
+        return
+    fresh_state = load_state(base_dir)
+    updated = False
+    for tid, cid in conv_map.items():
+        clean_cid = str(cid).strip()
+        ticket = fresh_state.tickets.get(tid)
+        if ticket is not None and clean_cid:
+            ticket.conversationId = clean_cid
+            updated = True
+    if not updated:
+        return
+    fresh_state.updatedAt = (
+        datetime.now(timezone.utc)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+    save_state(base_dir, fresh_state)
+    if (base_dir / "issues").is_dir():
+        try:
+            write_task_graph(base_dir, state=fresh_state)
+        except ScaffoldEmptyError:
+            pass
+
+
 def _execute_wave_spawn(
     base_dir: Path,
     to_spawn: list[str],
@@ -810,6 +841,14 @@ def _execute_wave_spawn(
                 f"🛑 [ERR-SPAWN-FAILED] Spawn callback returned no conversation ID "
                 f"for {failed_tids}."
             )
+
+    try:
+        _persist_spawned_conversations(
+            base_dir,
+            {tid: spawned_convs[tid] for tid in succeeded_tids},
+        )
+    except (StateError, OSError) as exc:
+        return [], f"🛑 [ERR-SPAWN-FAILED] Failed to persist conversationId for {succeeded_tids}: {exc}"
 
     return succeeded_tids, None
 
@@ -964,6 +1003,8 @@ def run_multi_wave_loop(
     active_started_at: dict[str, float] = {}
     last_heartbeat_at: dict[str, float] = {}
     pending_quiescence: set[str] = set(spawned_convs.keys())
+    tracked_active: set[str] = set(spawned_convs.keys())
+    emitted_resolved: set[str] = set()
     if spawned_convs:
         for tid in spawned_convs:
             active_started_at[tid] = loop_started_at
@@ -1025,6 +1066,17 @@ def run_multi_wave_loop(
             tid for tid in all_ids if _is_in_progress(state.tickets[tid].status)
         ]
         in_progress_set = set(in_progress_tids)
+        tracked_active.update(in_progress_tids)
+
+        total_tickets = len(all_ids)
+        resolved_count = len(resolved_ids)
+        for tid in resolved_ids:
+            if tid in tracked_active and tid not in emitted_resolved:
+                _emit(
+                    out,
+                    f"[TICKET_RESOLVED] Ticket {tid} | progress={resolved_count}/{total_tickets} resolved",
+                )
+                emitted_resolved.add(tid)
 
         for pq_tid in list(pending_quiescence):
             if pq_tid not in state.tickets:
@@ -1162,7 +1214,14 @@ def run_multi_wave_loop(
                 active_started_at[tid] = spawn_ts
                 last_heartbeat_at[tid] = spawn_ts
                 pending_quiescence.add(tid)
+            tracked_active.update(succeeded_tids)
             waves_dispatched += 1
+            for tid in succeeded_tids:
+                _emit(
+                    out,
+                    f"[WAVE_SPAWNED] Wave {waves_dispatched} | Ticket {tid} | "
+                    f"conv={spawned_convs[tid]} | progress={resolved_count}/{total_tickets} resolved",
+                )
             continue
 
         if not active_wait_tids:
@@ -1300,6 +1359,13 @@ def enforce_one_way_contract(prompt: str | None) -> list[str]:
     return violations
 
 
+def _validate_extracted_conv_id(cid: str) -> str | None:
+    cleaned = cid.strip()
+    if not cleaned or ".." in cleaned or not _CONV_ID_RE.fullmatch(cleaned):
+        return None
+    return cleaned
+
+
 def extract_conversation_id_from_payload(payload: object) -> str | None:
     """Extract conversation UUID from agentapi stdout or JSON object payload."""
     if not payload:
@@ -1320,7 +1386,7 @@ def extract_conversation_id_from_payload(payload: object) -> str | None:
                     data = None
         if data is None:
             uuid_match = _UUID_RE.search(raw_str)
-            return uuid_match.group(0) if uuid_match else None
+            return _validate_extracted_conv_id(uuid_match.group(0)) if uuid_match else None
     elif isinstance(payload, dict):
         data = payload
 
@@ -1331,25 +1397,25 @@ def extract_conversation_id_from_payload(payload: object) -> str | None:
             if isinstance(new_conv, dict):
                 cid = new_conv.get("conversationId") or new_conv.get("conversation_id")
                 if isinstance(cid, str) and cid.strip():
-                    return cid.strip()
+                    return _validate_extracted_conv_id(cid)
             cid = resp.get("conversationId") or resp.get("conversation_id")
             if isinstance(cid, str) and cid.strip():
-                return cid.strip()
+                return _validate_extracted_conv_id(cid)
 
         new_conv = data.get("newConversation") or data.get("new_conversation")
         if isinstance(new_conv, dict):
             cid = new_conv.get("conversationId") or new_conv.get("conversation_id")
             if isinstance(cid, str) and cid.strip():
-                return cid.strip()
+                return _validate_extracted_conv_id(cid)
 
         cid = data.get("conversationId") or data.get("conversation_id")
         if isinstance(cid, str) and cid.strip():
-            return cid.strip()
+            return _validate_extracted_conv_id(cid)
 
     if isinstance(payload, str):
         uuid_match = _UUID_RE.search(payload)
         if uuid_match:
-            return uuid_match.group(0)
+            return _validate_extracted_conv_id(uuid_match.group(0))
     return None
 
 
@@ -1995,6 +2061,13 @@ def spawn_main(
             sys.stderr.write("\n".join(error_diags) + "\n")
             sys.stderr.flush()
         if not spawned_convs:
+            return 1
+
+        try:
+            _persist_spawned_conversations(feature_dir, spawned_convs)
+        except (StateError, OSError) as exc:
+            sys.stderr.write(f"🛑 [ERR-CLAIM-FAILED] Failed to persist conversationId: {exc}\n")
+            sys.stderr.flush()
             return 1
 
         if args.auto or args.native_watch or args.watch:

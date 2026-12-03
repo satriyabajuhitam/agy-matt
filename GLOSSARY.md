@@ -248,13 +248,13 @@ _Avoid_: Passive diff reviewer, read-only auditor
 The standardized reporting contract requiring worker subagents to explicitly document a Skepticism Disclaimer and categorize verification depth into a 3-tier Verification Record (Deep Verification vs Shallow Verification vs Unverified Hunks), preventing false-green completions.
 _Avoid_: Generic completion message, unverified success declaration
 
-**Milestone Notification**:
-A sparse, single-line progress message emitted by the primary orchestrator upon subagent phase transitions, providing developer visibility while preserving context window hygiene.
-_Avoid_: Verbose log streaming, silent blocking without feedback
+**Milestone Notification** *(Retired under ADR 0063)*:
+A legacy manual markdown blockquote (`> 🚀 **Stage 1 ...**`, `> 🔍 **Stage 2 ...**`, `> 🛡️ **Stage 3 ...**`, `> 📝 **Stage 1 ...**`) previously emitted by orchestrators upon subagent dispatch or phase transitions; retired under ADR 0063 in favor of **Native Progress Telemetry** (`update_steps`, `update_focus`, and Antigravity's native subagent cards).
+_Avoid_: Verbose log streaming, redundant chat progress blockquotes
 
-**Single-Notification Stream Invariant**:
-The UX orchestration discipline requiring the primary orchestrator to invoke `invoke_subagent` silently without pre-call chat announcements, emitting exactly one concise, single-line blockquote notification post-dispatch once the subagent ID is confirmed, preventing duplicate notification bubbles.
-_Avoid_: Pre-call announcement, duplicate stage notification, double dispatch messaging, conversational preamble
+**Single-Notification Stream Invariant** *(Superseded by Native Progress Telemetry under ADR 0063)*:
+A legacy Antigravity 1.x UX discipline (ADR 0017) pairing silent `invoke_subagent` calls with a manual Turn-2 markdown blockquote; superseded under ADR 0063 because Antigravity 2.x natively renders subagent execution pills (`Started <Role>`), live checklists (`update_steps`), and status summaries (`update_focus`).
+_Avoid_: Pre-call announcement, duplicate stage notification, manual Turn-2 progress blockquote
 
 **Ticket-Centric Metadata**:
 The architectural convention where technical execution contracts (`Context:`, `Seam:`, `Verification:`, `Guardrails:`) are stored exclusively as first-class Markdown key-values within the ticket file as the single source of truth, rather than duplicated across prompts or artifacts.
@@ -937,6 +937,27 @@ _Avoid_: Unbounded `read_bytes()`, speculative `checked_specs` logging prior to 
 **Sandbox-Native Test Transport**:
 The dual-mode test harness strategy for `updater.py` and `install.sh` test suites that keeps production `http://`/`https://`-only URL validation strictly intact while using in-process `urllib` mock handlers and sandbox-fallback `curl` shims (validating `--proto '=http,https'`) whenever loopback `127.0.0.1` sockets are blocked by the sandbox, seamlessly executing real loopback HTTP whenever host or CI sockets are permitted.
 _Avoid_: Allowing `file://` URLs in production updater/installer, silent test skipping (`False Green`), mandatory unsandboxed-only unit tests
+
+**Explicit Security Gate Bypass**:
+The atomic CLI state-transition contract (`agy-matt report security-audit PASS --bypassed --bypass-reason "<reason>"`) invoked by the Command Center (on zero Dual-Domain attack-surface matches) or `/security-audit` Step 1.4 (*Lean Bypass*) to record Phase 6 as `⏭️ bypassed (<reason>)` with deliverable `N/A (bypassed)`, default `activePhase` to `"pr"`, and unlock Phase 7 from `⬜ pending` to `⏳ ready-for-pr` in `.scratch/<feature-slug>/state.json`.
+_Avoid_: Manual `activePhase: "pr"` edits, implicit Phase 6 skipping, premature `ready-for-pr` during Phase 5
+
+**Stale-Bypass Trigger H Guard**:
+The `/pr` clearance consumption invariant that honors a recorded Phase 6 `⏭️ bypassed (<reason>)` state in `.scratch/<feature-slug>/state.json` (rendering `- **Security Audit:** BYPASSED (<reason>)` in `## Ship Decision` without invoking standalone `/ship` `security-auditor` fallback), while re-activating Trigger H if and only if commits beyond `state.reviewedCommits` introduce Domain A or Domain B attack-surface changes.
+_Avoid_: Treating bypassed Phase 6 as missing standalone report, blindly skipping security review after post-bypass attack-surface commits
+
+**Native Progress Telemetry**:
+The Antigravity 2.x Native-First orchestration UX discipline (ADR 0063) that delegates all in-flight progress, subagent dispatch visibility, and stage tracking exclusively to Antigravity's native UI primitives (`update_steps` with plain imperative titles free of `"Stage 1"`/`"Stage 2"` plan prefixes, `update_focus`, and silent `invoke_subagent` calls rendered as native `Started <Role>` cards), banning manual cosmetic progress blockquotes in chat while retaining functional decision logs and risk advisories.
+_Avoid_: Manual `> 🚀 **Stage 1 ...**` / `> 🔍 **Stage 2 ...**` progress blockquotes, redundant "Standing by for completion..." chat bubbles, `"Stage N"` prefixes in `update_steps` titles
+
+**Per-Wave Command Center Sync**:
+The Command Center auto-chaining pattern (ADR 0064) executing `/implement-spawn --frontier --auto --single-wave` inside Antigravity so each completed wave (`SINGLE_WAVE_COMPLETE`) reactively wakes the Command Center to refresh live `state.json` telemetry (including persisted `TicketState.conversationId`), update native `update_steps` per ticket, render the Canonical CC Progress Card, and immediately launch the next unblocked wave, while standalone terminal `--frontier --auto` retains unattended multi-wave looping with `[WAVE_SPAWNED]` and `[TICKET_RESOLVED]` stdout events.
+_Avoid_: Frozen Wave-1 Command Center transcripts during multi-wave execution, guessing active ticket links from stale chat history
+
+**Canonical CC Progress Card**:
+The standardized 3-bullet Markdown list (`- 📊 **Progress**: ...`, `- 🛠️ **Active**: ...`, `- 📁 **Task Graph**: ...`) hydrated strictly from live `agy-matt status --json --feature <slug>` output whenever the Command Center reports spawn status, wave transitions, or progress inquiries—preventing CommonMark single-newline paragraph collapse and stale ticket references.
+_Avoid_: Unstructured ad-hoc status prose, single-newline non-bullet blocks that collapse onto one line, recycling prior turn ticket links without querying live state
+
 
 
 
