@@ -4520,6 +4520,174 @@ class TestUpstreamShapingAndRuleGuardrails(unittest.TestCase):
         self.assertEqual(rule_errors, [], f"Expected 0 rule errors on live rules/, got: {[e.format() for e in rule_errors]}")
 
 
+class TestModelModeGuidanceAndSpawnerFreeze(unittest.TestCase):
+    """[MODEL-GUIDE-01] [MODEL-GUIDE-02] [ERR-MODEL-GUIDE-01] [EDGE-MODEL-GUIDE-01] [SPAWN-FREEZE-01]"""
+
+    def test_model_guide_01_centralized_model_mode_and_swarm_fit_matrix(self) -> None:
+        """[MODEL-GUIDE-01] ask-matt centralizes Antigravity Model Mode Guidance and Multi-Phase /swarm Fit Matrix."""
+        ask_matt = (REPO_ROOT / "skills" / "ask-matt" / "SKILL.md").read_text(encoding="utf-8")
+
+        for token in (
+            "Antigravity Orchestrator Mode",
+            "/implement",
+            "/implement --direct",
+            "/lite",
+            "/diagnosing-bugs",
+            "Single Strong Model",
+            "/swarm",
+            "/grill-with-docs",
+            "/to-spec",
+            "/to-tickets",
+            "/code-review",
+            "/security-audit",
+            'swarm{action: "add"}',
+            'swarm{action: "models"}',
+            "inherit",
+            "Multi-Phase `/swarm` Fit Matrix",
+            "High-Value `/swarm` Fits",
+            "Avoid `/swarm`",
+        ):
+            self.assertIn(token, ask_matt, f"Missing [MODEL-GUIDE-01] token {token!r} in skills/ask-matt/SKILL.md")
+
+    def test_model_guide_02_zero_rule_bloat_inherit_agents_and_valid_links(self) -> None:
+        """[MODEL-GUIDE-02] rules/AGENTS.md <= 7,000 B, all 8 agents inherit, and skill byte/link checks pass."""
+        mv = ManifestValidator()
+        fv = FrontmatterValidator()
+        liv = LinkIntegrityValidator()
+
+        rules_bytes = (REPO_ROOT / "rules" / "AGENTS.md").read_bytes()
+        self.assertLessEqual(len(rules_bytes), 7000)
+        rule_len, rule_errs = mv.validate_rule_size_limit(REPO_ROOT)
+        self.assertLessEqual(rule_len, 7000)
+        self.assertEqual(rule_errs, [])
+
+        agent_files = sorted((REPO_ROOT / "agents").glob("*.md"))
+        self.assertEqual(len(agent_files), 8)
+        for af in agent_files:
+            data = parse_frontmatter(af.read_text(encoding="utf-8"))
+            self.assertEqual(data.get("model"), "inherit", f"{af.name} must remain model: inherit")
+            self.assertEqual(fv.validate_agent(af), [])
+
+        for rel in ("skills/ask-matt/SKILL.md", "skills/implement-spawn/SKILL.md"):
+            skill_path = REPO_ROOT / rel
+            self.assertLessEqual(len(skill_path.read_bytes()), 24000, f"{rel} exceeds 24,000 UTF-8 bytes")
+            self.assertEqual(fv.validate_skill(skill_path), [])
+
+        _, _, link_errs = liv.validate_all(REPO_ROOT)
+        self.assertEqual(link_errs, [], f"Expected 0 link errors, got: {[e.format() for e in link_errs]}")
+
+    def test_err_model_guide_01_rejects_pinned_agent_model_and_rules_overflow(self) -> None:
+        """[ERR-MODEL-GUIDE-01] Non-inherit spec-implementer or >7000B rules/AGENTS.md fails with exit 1."""
+        verify_py = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
+        fv = FrontmatterValidator()
+        mv = ManifestValidator()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "plugin.json").write_text(
+                json.dumps({"$schema": "https://antigravity.google/schemas/v1/plugin.json", "name": "agy-matt", "logo": "icon.png"}),
+                encoding="utf-8",
+            )
+            (root / "icon.png").write_bytes(
+                b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + struct.pack(">IIBB", 256, 256, 8, 6) + b"\x00" * 10
+            )
+            rules_dir = root / "rules"
+            rules_dir.mkdir(parents=True)
+            (rules_dir / "AGENTS.md").write_text("# Universal Rules\nClean.\n", encoding="utf-8")
+            agents_dir = root / "agents"
+            agents_dir.mkdir(parents=True)
+            spec_impl = agents_dir / "spec-implementer.md"
+            spec_impl.write_text(
+                "---\nname: spec-implementer\ndescription: Test implementer\nmodel: pro\ntools:\n  - read_file\n---\n# Prompt\n",
+                encoding="utf-8",
+            )
+
+            agent_errs = fv.validate_agent(spec_impl)
+            self.assertTrue(any(e.category == "AGENT_MODEL_POLICY_VIOLATION" for e in agent_errs))
+            proc = subprocess.run(
+                [sys.executable, str(verify_py), "--root", str(root), "--no-color"],
+                capture_output=True,
+                text=True,
+                timeout=15.0,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("AGENT_MODEL_POLICY_VIOLATION", proc.stdout + proc.stderr)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "plugin.json").write_text(
+                json.dumps({"$schema": "https://antigravity.google/schemas/v1/plugin.json", "name": "agy-matt", "logo": "icon.png"}),
+                encoding="utf-8",
+            )
+            (root / "icon.png").write_bytes(
+                b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + struct.pack(">IIBB", 256, 256, 8, 6) + b"\x00" * 10
+            )
+            rules_dir = root / "rules"
+            rules_dir.mkdir(parents=True)
+            (rules_dir / "AGENTS.md").write_bytes(b"r" * 7001)
+
+            _, size_errs = mv.validate_rule_size_limit(root)
+            self.assertTrue(any(e.category == "RULE_SIZE_LIMIT_EXCEEDED" for e in size_errs))
+            proc = subprocess.run(
+                [sys.executable, str(verify_py), "--root", str(root), "--no-color"],
+                capture_output=True,
+                text=True,
+                timeout=15.0,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("RULE_SIZE_LIMIT_EXCEEDED", proc.stdout + proc.stderr)
+
+    def test_edge_model_guide_01_dynamic_swarm_models_and_zero_hardcoded_vendor_ids(self) -> None:
+        """[EDGE-MODEL-GUIDE-01] Dynamic swarm{action: 'models'} override and zero hardcoded vendor model IDs."""
+        ask_matt = (REPO_ROOT / "skills" / "ask-matt" / "SKILL.md").read_text(encoding="utf-8")
+        implement_spawn = (REPO_ROOT / "skills" / "implement-spawn" / "SKILL.md").read_text(encoding="utf-8")
+
+        self.assertIn('swarm{action: "models"}', ask_matt)
+        self.assertRegex(ask_matt, r"omitting\s+`model`\s*\(`inherit`\)")
+
+        forbidden_ids = (
+            "gemini-2",
+            "gemini-3",
+            "gemini-4",
+            "claude-3",
+            "claude-4",
+            "gpt-4",
+            "gpt-5",
+            'Model: "pro"',
+            "--model=flash",
+        )
+        targets = [("skills/ask-matt/SKILL.md", ask_matt), ("skills/implement-spawn/SKILL.md", implement_spawn)]
+        for af in sorted((REPO_ROOT / "agents").glob("*.md")):
+            targets.append((f"agents/{af.name}", af.read_text(encoding="utf-8")))
+
+        for label, text in targets:
+            for forbidden in forbidden_ids:
+                self.assertNotIn(forbidden, text, f"Forbidden hardcoded model token {forbidden!r} in {label}")
+
+    def test_spawn_freeze_01_maintenance_only_fallback_and_preserved_constraints(self) -> None:
+        """[SPAWN-FREEZE-01] Both ask-matt and implement-spawn classify /implement-spawn as maintenance-only fallback."""
+        ask_matt = (REPO_ROOT / "skills" / "ask-matt" / "SKILL.md").read_text(encoding="utf-8")
+        implement_spawn = (REPO_ROOT / "skills" / "implement-spawn" / "SKILL.md").read_text(encoding="utf-8")
+
+        for label, text in (("skills/ask-matt/SKILL.md", ask_matt), ("skills/implement-spawn/SKILL.md", implement_spawn)):
+            lowered = text.lower()
+            self.assertIn("maintenance-only fallback", lowered, f"Missing maintenance-only fallback in {label}")
+            self.assertIn("bugfixes only", lowered, f"Missing bugfixes only in {label}")
+            self.assertIn("zero new parallel-orchestration features", lowered, f"Missing feature freeze phrase in {label}")
+            self.assertIn("> 8", text, f"Missing > 8 ticket threshold in {label}")
+            self.assertIn("--frontier --auto", text, f"Missing --frontier --auto in {label}")
+            self.assertIn("Lazy Verifier Activation", text, f"Missing Lazy Verifier Activation in {label}")
+            self.assertIn("run_workflow", text, f"Missing run_workflow constraint in {label}")
+            self.assertIn("parallel()", text, f"Missing parallel() failure constraint in {label}")
+
+        self.assertIn("Unified In-Process Auto-Watch", implement_spawn)
+        self.assertIn("Native Progress Telemetry", ask_matt)
+        self.assertIn("--direct", ask_matt)
+        self.assertIn("`swarm-dag-playbook.md`", ask_matt)
+        self.assertNotRegex(ask_matt, r"\[[^\]]*\]\([^)]*swarm-dag-playbook\.md[^)]*\)")
+        self.assertNotRegex(implement_spawn, r"\[[^\]]*\]\([^)]*swarm-dag-playbook\.md[^)]*\)")
+
+
 if __name__ == "__main__":
     filtered_args = []
     for arg in sys.argv:

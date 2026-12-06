@@ -12,6 +12,9 @@ disable-model-invocation: true
 
 Programmatic one-way tab spawner and ticket orchestration engine executing exclusively from the Command Center session. Eliminates operator "clipboard fatigue" by automating fresh conversation tab creation and starter prompt delivery via `agentapi new-conversation`, while preserving pristine worker context windows and zero-IPC isolation.
 
+> [!IMPORTANT]
+> **Maintenance-Only Fallback Status**: `/implement-spawn` (`scripts/agy_matt/spawner.py`) is frozen as a **maintenance-only fallback** (bugfixes only, zero new parallel-orchestration features). Standard `>= 2` orthogonal parallel waves route primarily to **Native `/swarm`** (`workspace: "share"`, up to the `<= 8`-ticket advisory soft cap; see `swarm-dag-playbook.md`). Reserve `/implement-spawn` strictly for `> 8`-ticket sequential sidebar-tab DAGs or unattended standalone terminal runs (`.agents/plugins/agy-matt/scripts/agy-matt spawn --frontier --auto --feature <slug>`).
+
 ---
 
 ## Architecture Overview
@@ -66,8 +69,8 @@ sequenceDiagram
 7. **Reactive Auto-Chaining & Multi-Wave Watch**: `.agents/plugins/agy-matt/scripts/agy-matt resolve` writes `.pending_signal_<ticket-id>.json` for `adaptive-gate.sh` (`decision: "allow"`). `--frontier --auto` / `--native-watch` runs **Unified In-Process Auto-Watch** (`stall_timeout=600s`) across waves in standalone terminals, or **Per-Wave Command Center Sync** (`--single-wave`) inside Antigravity CC (`ANTIGRAVITY_AGENT=1`).
 8. **Dual-Engine Multi-Ticket Orchestration & Lazy Verifier Activation ([DUAL-ENG-01], [DUAL-ENG-02], [EDGE-DUAL-ENG-01], [SWARM-COMP-01], [ERR-SWARM-COMP-01], [EDGE-SWARM-COMP-01])**:
    - **Frontier Size 1**: Routes to `/implement` (1-turn `invoke_subagent` micro-swarm).
-   - **Native `/swarm` (`workspace: "share"`) — Primary Parallel Engine (`>= 2` orthogonal tickets)**: Spawns parallel `@author` workers in `workspace: "share"` Git worktrees with explicit `Owns` (`**Seam:**`) and `Must Not Touch` boundaries. Enforces **Lazy Verifier Activation**: `@verifier` is NOT added via `swarm{action: "add"}` on Turn 1 (saving ~16,000 input tokens), scaling 1 `@verifier` per 2–4 `@author` workers.
-   - **Hardened `/implement-spawn` (`.agents/plugins/agy-matt/scripts/agy-matt spawn --feature <slug>`)**: Persistent sidebar tabs (`concurrency=1` default, `--allow-shared-tree` for `> 1`, `--single-wave` opt-in, `[PROGRESS]` `stall_timeout=600s`).
+   - **Native `/swarm` (`workspace: "share"`) — Primary Parallel Engine (`>= 2` orthogonal tickets, `<= 8` advisory soft cap)**: Spawns parallel `@author` workers in `workspace: "share"` Git worktrees with explicit `Owns` (`**Seam:**`) and `Must Not Touch` boundaries. Enforces **Lazy Verifier Activation**: `@verifier` is NOT added via `swarm{action: "add"}` on Turn 1 (saving ~16,000 input tokens), scaling 1 `@verifier` per 2–4 `@author` workers.
+   - **Maintenance-Only Fallback $\to$ `/implement-spawn` (`scripts/agy_matt/spawner.py`, `.agents/plugins/agy-matt/scripts/agy-matt spawn --frontier --auto --feature <slug>`)**: **Maintenance-only fallback** (bugfixes only, zero new parallel-orchestration features), reserved for `> 8`-ticket sequential sidebar-tab DAGs or unattended standalone terminal `--frontier --auto` runs at serial `concurrency=1` default (`--allow-shared-tree` for `> 1`, `--single-wave` opt-in, `[PROGRESS]` `stall_timeout=600s`).
    - **`run_workflow` — Strictly Read-Only Discovery & Evaluation Fan-Outs**: Restricted to read-only research or review/audit fan-outs; agents pause for ungranted approvals and any `parallel()` failure cancels siblings. Mutable waves barred.
 
 ---
@@ -77,8 +80,8 @@ sequenceDiagram
 | Scenario / Frontier State | Selected Engine | Execution Contract & Constraints |
 | :--- | :--- | :--- |
 | **Frontier Size `1`** (Single Ticket) | `/implement` | Single-ticket 1-turn `invoke_subagent` micro-swarm; avoids multi-agent board overhead. |
-| **Parallel Wave (`>= 2` orthogonal tickets)** | **Native `/swarm`** (`workspace: "share"`) *(Primary)* | Isolated Git worktrees (`workspace: "share"`), live Swarm UI, dynamic model switching, sibling fault isolation, Lazy Verifier Activation (`[SWARM-COMP-01]`). |
-| **Standalone Sidebar Tabs / Shared Tree** | **`/implement-spawn`** (`.agents/plugins/agy-matt/scripts/agy-matt spawn --feature <slug>`) | Persistent sidebar tabs; safe default `concurrency=1` (`--allow-shared-tree` opt-in for `> 1`), `--frontier --auto` / `--native-watch` multi-wave loop (`--single-wave` opt-in), `[PROGRESS]` (`stall_timeout=600s`). |
+| **Parallel Wave (`>= 2` orthogonal tickets, `<= 8` advisory soft cap)** | **Native `/swarm`** (`workspace: "share"`) *(Primary)* | Isolated Git worktrees (`workspace: "share"`), live Swarm UI, dynamic model switching, sibling fault isolation, Lazy Verifier Activation (`[SWARM-COMP-01]`). |
+| **`> 8`-Ticket Sequential Sidebar-Tab DAG / Standalone Terminal** | **`/implement-spawn`** *(Maintenance-Only Fallback)* | **Maintenance-only fallback** (bugfixes only, zero new parallel-orchestration features); persistent sidebar tabs or unattended `--frontier --auto` terminal runs at serial `concurrency=1` default (`--allow-shared-tree` opt-in for `> 1`, `--native-watch`, `--single-wave` opt-in, `[PROGRESS]` `stall_timeout=600s`). |
 | **Read-Only Discovery & Evaluation Fan-Out** | **`run_workflow`** *(Read-Only Only)* | Research or 2-axis review + security audit aggregation only. Constraints: workflow agents follow the permission preset (pausing in their own conversation for ungranted approvals); any single failure inside `parallel()` cancels all sibling agents. Mutable implementation waves strictly barred. |
 
 ## Native /swarm Multi-Frontier Composition Protocol ([SWARM-COMP-01])
