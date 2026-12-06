@@ -135,11 +135,11 @@ See [pr-template-and-publishing.md](references/pr-template-and-publishing.md) fo
 
 ## Publishing with GitHub CLI (`gh pr create`)
 
-1. **Upstream Sync & Base Verification**: `git fetch origin <base-branch>` and verify no duplicate/squashed upstream divergence (`git merge-base origin/<base-branch> HEAD` check in [pr-template-and-publishing.md](references/pr-template-and-publishing.md)); rebase if needed before drafting PR evidence.
+1. **Upstream Sync & Base Verification**: Run `git fetch origin <base-branch>` and `git merge-base --is-ancestor origin/<base-branch> HEAD` as separate atomic commands (see [pr-template-and-publishing.md](references/pr-template-and-publishing.md)); rebase if needed before drafting PR evidence.
 2. **Pre-PR Living Spec Reconciliation & Staging**: Reconcile `.scratch/<feature-slug>/spec.md` via `.agents/plugins/agy-matt/scripts/agy-matt spec reconcile`, `git add docs/specs/<domain>/spec.md`, and inject `## Specification Delta`.
-3. **Pre-flight Hygiene**: Verify clean working tree (`git status --porcelain`), push branch (`git push -u origin HEAD`), confirm target branch.
+3. **Pre-flight Hygiene**: Verify clean working tree (`git status --porcelain`), push branch atomically (`git push -u origin HEAD`), and confirm target branch.
 4. **Interactive Gate**: Surface PR title, summary visual, and merge danger to the developer via `ask_question`.
-5. **Command Execution & Fast Timeout Fallback**: Probe `timeout 2s gh auth status`; if blocked, fall back to `git push -u origin HEAD` + one-click PR URL, otherwise execute `gh pr create --title ... --body-file .scratch/pr-body.md --base main` (snippet in [pr-template-and-publishing.md](references/pr-template-and-publishing.md)).
+5. **Atomic Command Execution & Sandbox Retry Protocol**: Execute `gh auth status` and `gh pr create --title ... --body-file .scratch/pr-body.md --base main` as standalone prefix-approvable atomic commands—**strictly forbidding** `timeout 2s`, `if ... >/dev/null 2>&1`, or compound shell chains that swallow errors and break auto-approval. Always try `BypassSandbox: false` first; if blocked by sandbox boundaries (`.git/*.lock: Read-only file system`, network error, or `not logged into any GitHub hosts` because `~/.config/gh/hosts.yml` sits outside the sandbox), immediately retry that exact atomic command with `BypassSandbox: true` (preserving identical `toolSummary`). Only fall back to emitting a one-click PR URL (`https://github.com/<owner>/<repo>/pull/new/<branch>`) if `gh auth status` or `gh pr create` still fails **after** retrying with `BypassSandbox: true`.
 6. **Post-Publish Directive & Command Center Return ([EDGE-BIFUR-02], [BIFUR-02])**:
    - Clean up `.scratch/pr-body.md` and output the published PR URL and branch name.
    - Instruct the operator to return to the Command Center to report PR publication / archival.
