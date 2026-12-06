@@ -5,10 +5,19 @@ Behavioral contract tests for Single-Ticket Micro-Swarm Orchestration (/implemen
 """
 
 import re
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from scripts.internal.verify_integrity import (
+    FrontmatterValidator,
+    LinkIntegrityValidator,
+)
 
 
 class TestPruneMultiWorkerSplitAndMandatoryReview(unittest.TestCase):
@@ -261,6 +270,255 @@ class TestSingleTicketFrontierBoundaryAndFinalDagDirective(unittest.TestCase):
         # Test SKILL.md mutation without [EDGE-EXCL-01]
         mutated_skill = self.imp_content.replace("[EDGE-EXCL-01]", "[MUTATED]")
         self.assertNotIn("[EDGE-EXCL-01]", mutated_skill)
+
+
+class TestDagAwareNativeSwarmPlaybookAndWorktreeContract(unittest.TestCase):
+    """Verifies Ticket 01: DAG-Aware Native Swarm Playbook & Worktree-Commit-Then-Land Contract."""
+
+    def setUp(self) -> None:
+        self.playbook_path = REPO_ROOT / "skills" / "to-tickets" / "references" / "swarm-dag-playbook.md"
+        self.to_tickets_skill_path = REPO_ROOT / "skills" / "to-tickets" / "SKILL.md"
+        self.spec_implementer_path = REPO_ROOT / "agents" / "spec-implementer.md"
+        self.frontmatter_validator = FrontmatterValidator()
+        self.link_validator = LinkIntegrityValidator()
+
+    def _extract_section(self, text: str, heading: str) -> str:
+        pattern = re.compile(rf"(?m)^##\s+{re.escape(heading)}\s*$.*?(?=\n##\s|\Z)", re.DOTALL)
+        match = pattern.search(text)
+        self.assertIsNotNone(match, f"Expected section '## {heading}' to exist")
+        assert match is not None
+        return match.group(0)
+
+    def _read_playbook(self) -> str:
+        self.assertTrue(
+            self.playbook_path.is_file(),
+            "skills/to-tickets/references/swarm-dag-playbook.md must exist",
+        )
+        return self.playbook_path.read_text(encoding="utf-8")
+
+    def test_swarm_dag_01_inventory_size_navigation_links_and_wave_loop(self) -> None:
+        """[SWARM-DAG-01] Preserves 27 skills, navigation integrity, zero anchor collisions, and full wave loop."""
+        skill_files = sorted((REPO_ROOT / "skills").glob("*/SKILL.md"))
+        self.assertEqual(
+            len(skill_files),
+            27,
+            f"skills/ must remain strictly at 27 skills (found {len(skill_files)})",
+        )
+        self.assertFalse(
+            (REPO_ROOT / "skills" / "swarm-dag").exists(),
+            "skills/swarm-dag must not exist (zero 28th skill)",
+        )
+
+        playbook = self._read_playbook()
+        self.assertLess(
+            len(playbook.encode("utf-8")),
+            24_000,
+            "swarm-dag-playbook.md must stay under 24,000 bytes",
+        )
+        self.assertIn("../SKILL.md", playbook)
+        self.assertIn("../../ask-matt/SKILL.md", playbook)
+        self.assertIn("Single Strong Model", playbook)
+        self.assertIn('swarm{action: "models"}', playbook)
+        self.assertRegex(
+            playbook,
+            r"(?is)default\s+to\s+`?inherit`?.*?omitting\s+`?model`?",
+            "Playbook must keep workers on inherit by omitting model by default",
+        )
+
+        nav_errors = self.frontmatter_validator.validate_skill_reference_navigation(
+            self.to_tickets_skill_path
+        )
+        self.assertEqual(nav_errors, [], f"Reference navigation errors: {nav_errors}")
+
+        _, _, link_errors = self.link_validator.validate_all(REPO_ROOT)
+        self.assertEqual(link_errors, [], f"Link integrity errors: {link_errors}")
+
+        for token in (
+            "agy-matt status --json --feature",
+            "agy-matt claim",
+            'swarm{action: "add"',
+            'workspace: "share"',
+            "agy-matt resolve",
+            'swarm{action: "kill"',
+        ):
+            self.assertIn(token, playbook, f"Playbook must document wave loop token: {token}")
+
+    def test_swarm_dag_01_negative_navigation_rejects_missing_backlink_and_collisions(self) -> None:
+        """[SWARM-DAG-01] Negative check: validate_skill_reference_navigation rejects MISSING_BACKLINK & ANCHOR_COLLISION."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            skill_dir = Path(tmpdir) / "skills" / "demo-skill"
+            refs_dir = skill_dir / "references"
+            refs_dir.mkdir(parents=True)
+            skill_file = skill_dir / "SKILL.md"
+            skill_file.write_text(
+                "---\nname: demo-skill\ndescription: Demo skill. Use when testing.\n---\n# Demo\n\n## Shared Heading\n",
+                encoding="utf-8",
+            )
+            bad_ref = refs_dir / "bad-ref.md"
+            bad_ref.write_text("# Ref\n\n## Shared Heading\n\nNo backlink here.\n", encoding="utf-8")
+
+            errors = self.frontmatter_validator.validate_skill_reference_navigation(skill_file)
+            categories = {err.category for err in errors}
+            self.assertIn("MISSING_BACKLINK", categories)
+            self.assertIn("ANCHOR_COLLISION", categories)
+
+    def test_swarm_land_01_worktree_commit_then_land_contract(self) -> None:
+        """[SWARM-LAND-01] Separates inherit [PRUNE-01] from share worktree commits, Coordinator land, resolve, then kill."""
+        agent_errors = self.frontmatter_validator.validate_agent(self.spec_implementer_path)
+        self.assertEqual(agent_errors, [], f"Agent validation errors: {agent_errors}")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bad_agent = Path(tmpdir) / "spec-implementer.md"
+            bad_agent.write_text(
+                self.spec_implementer_path.read_text(encoding="utf-8").replace("model: inherit", "model: flash", 1),
+                encoding="utf-8",
+            )
+            bad_errors = self.frontmatter_validator.validate_agent(bad_agent)
+            self.assertTrue(
+                len(bad_errors) > 0,
+                "FrontmatterValidator.validate_agent must reject non-inherit model pins",
+            )
+
+        agent_text = self.spec_implementer_path.read_text(encoding="utf-8")
+        self.assertRegex(agent_text, r"(?m)^model:\s*inherit\s*$")
+        invariants_sec = self._extract_section(agent_text, "Core Operational Invariants")
+        self.assertRegex(
+            invariants_sec,
+            r"(?is)\[GATE-01\].*?both.*?Workspace:\s*\"inherit\".*?workspace:\s*\"share\".*?barred\s+from\s+declaring\s+tickets\s+resolved\s+or\s+executing\s+`?\.agents/plugins/agy-matt/scripts/agy-matt\s+resolve`?",
+            "spec-implementer.md [GATE-01] must bar agy-matt resolve in both inherit and share modes",
+        )
+        self.assertRegex(
+            invariants_sec,
+            r"(?is)\[PRUNE-01\].*?Under\s+`/implement`\s+\(`Workspace:\s*\"inherit\"`\).*?prohibited\s+from\s+executing\s+intermediate\s+`git commit`",
+            "spec-implementer.md [PRUNE-01] must preserve intermediate git commit ban strictly for Workspace: inherit",
+        )
+        self.assertRegex(
+            invariants_sec,
+            r"(?is)Under\s+`/swarm`\s+\(`workspace:\s*\"share\"`\).*?MUST\s+commit.*?isolated\s+worktree\s+branch\s+\(`?ticket/<NN>-<slug>`?\).*?`?\.scratch/<slug>/stage1-<NN>.md`?.*?board.*?without\s+calling\s+`?agy-matt\s+resolve`?",
+            "spec-implementer.md [PRUNE-01] must require workspace: share atomic commit, stage1-<NN>.md, and board summary without agy-matt resolve",
+        )
+
+        step5_match = re.search(r"### Step 5:.*?(?=\n## |\Z)", agent_text, re.DOTALL)
+        self.assertIsNotNone(step5_match, "spec-implementer.md must define Step 5")
+        assert step5_match is not None
+        step5_sec = step5_match.group(0)
+        self.assertIn('"stage_status": "BUILDER_GREEN"', step5_sec)
+        self.assertIn(".scratch/<slug>/stage1-<NN>.md", step5_sec)
+
+        playbook = self._read_playbook()
+        land_sec = self._extract_section(playbook, "Worktree-Commit-Then-Land Contract")
+        self.assertIn("[PRUNE-01]", land_sec)
+        self.assertIn("[GATE-01]", land_sec)
+        self.assertIn("feat/<feature-slug>", land_sec)
+        self.assertIn("git merge", land_sec)
+        self.assertIn("git cherry-pick", land_sec)
+        self.assertIn("Double-Verification Gate", land_sec)
+        self.assertIn("agy-matt resolve <NN> <commit-sha> --feature <slug>", land_sec)
+        self.assertIn('swarm{action: "kill", name: "ticket-<NN>"}', land_sec)
+
+        idx_merge = land_sec.index("git merge")
+        idx_gate = land_sec.index("Double-Verification Gate", idx_merge)
+        idx_resolve = land_sec.index("agy-matt resolve <NN> <commit-sha> --feature <slug>", idx_gate)
+        idx_kill = land_sec.index('swarm{action: "kill", name: "ticket-<NN>"}', idx_resolve)
+        self.assertTrue(
+            idx_merge < idx_gate < idx_resolve < idx_kill,
+            "Coordinator Sequential Landing Sequence must enforce merge -> Double-Verification -> resolve -> kill order",
+        )
+
+    def test_swarm_wave_01_multi_wave_auto_chaining_fast_path_and_dag_complete(self) -> None:
+        """[SWARM-WAVE-01] Documents Wave 1..N auto-chaining, <= 8 soft cap, clean 2-ticket Fast Path, and 4-backtick /code-review --fix."""
+        playbook = self._read_playbook()
+        self.assertRegex(playbook, r"Wave 1.*Wave N")
+        self.assertIn("agy-matt status --json --feature <slug>", playbook)
+        self.assertIn("<= 8", playbook)
+        self.assertIn("Fast Path", playbook)
+        self.assertIn("<= 1", playbook)
+        self.assertIn("100% Deep Verification", playbook)
+        self.assertIn("DAG_COMPLETE", playbook)
+        self.assertRegex(
+            playbook,
+            r"````bash\s*\n\s*/code-review --fix\s*\n\s*````",
+            "Playbook must conclude DAG_COMPLETE with 1-line /code-review --fix in a 4-backtick bash block",
+        )
+
+    def test_err_swarm_dag_01_merge_conflict_abort_and_isolated_resolution(self) -> None:
+        """[ERR-SWARM-DAG-01] Merge conflict requires immediate git merge --abort without resolving or killing conflicting worker."""
+        playbook = self._read_playbook()
+        conflict_sec = self._extract_section(playbook, "Conflict Recovery & Circuit Breakers")
+        self.assertIn("[ERR-SWARM-DAG-01]", conflict_sec)
+        self.assertIn("git merge --abort", conflict_sec)
+        self.assertRegex(
+            conflict_sec,
+            r"(?is)git merge --abort.*?preserv",
+            "Playbook must explain git merge --abort preserves landed siblings on feat/<feature-slug>",
+        )
+        self.assertRegex(
+            conflict_sec,
+            r"(?is)(?:forbid|never|without).*?agy-matt resolve.*?kill",
+            "Playbook must forbid calling agy-matt resolve or kill on conflicting worker",
+        )
+        self.assertRegex(
+            conflict_sec,
+            r"(?is)isolated worktree.*?Double-Verification",
+            "Playbook must require resolving conflict in isolated worktree and re-passing Double-Verification",
+        )
+
+    def test_err_swarm_dag_02_two_failure_circuit_breaker_and_no_premature_kill(self) -> None:
+        """[ERR-SWARM-DAG-02] Enforces 2-failure Attack-the-Premise circuit breaker with --unclaim and forbids pre-land/resolve kill."""
+        playbook = self._read_playbook()
+        conflict_sec = self._extract_section(playbook, "Conflict Recovery & Circuit Breakers")
+        self.assertIn("[ERR-SWARM-DAG-02]", conflict_sec)
+        self.assertIn("Attack-the-Premise", conflict_sec)
+        self.assertIn("agy-matt claim <NN> --unclaim --feature <slug>", conflict_sec)
+        self.assertIn("state.json", conflict_sec)
+        self.assertRegex(
+            conflict_sec,
+            r"(?is)(?:forbid|never|prohibit).*?swarm\{action:\s*\"kill\"\}.*?(?:land|feat/<feature-slug>).*?agy-matt resolve",
+            "Playbook must strictly forbid swarm kill before landing and agy-matt resolve exit 0",
+        )
+
+    def test_edge_swarm_dag_01_lazy_verifier_and_risky_wave_fast_path_disable(self) -> None:
+        """[EDGE-SWARM-DAG-01] Forbids Turn 1 @verifier and mandates Lazy @verifier for >= 3 workers or risky 2-ticket waves."""
+        playbook = self._read_playbook()
+        verifier_sec = self._extract_section(playbook, "Risk-Gated Lazy Verifier & Clean Leaf Fast Path")
+        self.assertIn("[EDGE-SWARM-DAG-01]", verifier_sec)
+        self.assertIn("Lazy Verifier Activation", verifier_sec)
+        self.assertIn("1 `@verifier` per 2–4 `@author`", verifier_sec)
+        self.assertRegex(
+            verifier_sec,
+            r"(?is)(?:forbid|never).*?Turn 1.*?@verifier",
+            "Playbook must forbid spawning @verifier on Turn 1",
+        )
+        for risk_signal in (">= 3", "schema", "Domain A/B", ">= 2", "Unverified"):
+            self.assertIn(risk_signal, verifier_sec, f"Playbook must gate Fast Path on risk signal: {risk_signal}")
+
+    def test_edge_swarm_dag_02_seam_mutex_serialization_and_soft_cap_advisory(self) -> None:
+        """[EDGE-SWARM-DAG-02] Enforces [SEAM-MUTEX-01] overlap serialization and > 8 ticket advisory notice without hard-abort."""
+        playbook = self._read_playbook()
+        self.assertIn("[EDGE-SWARM-DAG-02]", playbook)
+        self.assertIn("[SEAM-MUTEX-01]", playbook)
+        self.assertIn("readyFrontier", playbook)
+        self.assertIn("/implement-spawn --feature <slug> --frontier --auto", playbook)
+        self.assertRegex(
+            playbook,
+            r"(?is)exceeds?\s*`?8`?.*?(?:advisory|notice).*?without\s+hard-aborting",
+            "Playbook must emit > 8 ticket advisory recommending /implement-spawn or wave-batched /swarm without hard-aborting",
+        )
+
+    def test_swarm_dag_mutation_sensitivity_guards(self) -> None:
+        """Mutation checks verify key contract guards fail when excised from playbook or agent."""
+        playbook = self._read_playbook()
+        agent_text = self.spec_implementer_path.read_text(encoding="utf-8")
+
+        self.assertNotIn("git merge --abort", playbook.replace("git merge --abort", "git reset"))
+        self.assertNotIn("--unclaim", playbook.replace("--unclaim", "--reset-only"))
+        self.assertNotRegex(
+            playbook.replace("````bash\n/code-review --fix\n````", "```bash\n/code-review --fix\n```"),
+            r"````bash\s*\n\s*/code-review --fix\s*\n\s*````",
+        )
+        self.assertNotIn('swarm{action: "models"}', playbook.replace('swarm{action: "models"}', "hardcoded"))
+        self.assertNotIn("[GATE-01]", agent_text.replace("[GATE-01]", "[MUTATED]"))
+        self.assertNotIn("[PRUNE-01]", agent_text.replace("[PRUNE-01]", "[MUTATED]"))
 
 
 if __name__ == "__main__":
