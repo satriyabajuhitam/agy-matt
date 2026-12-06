@@ -44,4 +44,21 @@ Instructions:
 /implement .scratch/<feature-slug>/issues/<NN>-<slug>.md
 ```
 ````
-*(Workers automatically ingest `Context:`, `Seam:`, and `Verification:` metadata from the ticket file on disk.)*
+*(Workers automatically ingest `Context:`, `Seam:`, and `Verification:` metadata from the ticket file on disk. Use strictly when unblocked frontier size is `1`, suppressing `/swarm`.)*
+
+## Multi-Ticket DAG Native `/swarm` Prompt
+
+Use for `>= 2` orthogonal unblocked frontier tickets (`<= 8` advisory soft cap) following the [DAG-Aware Native Swarm Playbook](../../to-tickets/references/swarm-dag-playbook.md) and [Ask Matt Model Mode Guidance](../SKILL.md). (`/implement-spawn` is omitted from default handoffs as a maintenance-only fallback for `> 8`-ticket sequential sidebar-tab DAGs or unattended standalone terminal runs.)
+
+````markdown
+/swarm
+Feature: <feature-slug>
+Task Graph: .scratch/<slug>/task-graph.md
+Playbook: .agents/plugins/agy-matt/skills/to-tickets/references/swarm-dag-playbook.md
+Instructions:
+1. Verify current branch is `feat/<feature-slug>` and query `.agents/plugins/agy-matt/scripts/agy-matt status --json --feature <slug>`.
+2. Follow `.agents/plugins/agy-matt/skills/to-tickets/references/swarm-dag-playbook.md` strictly: filter `readyFrontier` by `[SEAM-MUTEX-01]` (`<= 8`-ticket advisory soft cap), run `agy-matt claim`, and spawn parallel `@author` workers (`workspace: "share"`, omitting `model` so workers `inherit`).
+3. Enforce Lazy Verifier Activation (forbid Turn 1 `swarm{action: "add"}` for `@verifier`; scale 1 `@verifier` per 2–4 `@author` workers; Coordinator Fast Path only on clean 2-ticket leaf waves).
+4. Land branches sequentially onto `feat/<feature-slug>`, run the physical Double-Verification Gate on `HEAD`, run `agy-matt resolve`, and clean up landed workers (`swarm{action: "kill"}`).
+5. Auto-chain Wave 1..N via `.agents/plugins/agy-matt/scripts/agy-matt status --json --feature <slug>` until `DAG_COMPLETE`, then emit `/code-review --fix`.
+````

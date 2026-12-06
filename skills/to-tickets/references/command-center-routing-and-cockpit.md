@@ -68,11 +68,33 @@ Generated deterministically by `.agents/plugins/agy-matt/scripts/agy-matt render
 
 ---
 
-## Dual-Engine Multi-Ticket DAG Routing Matrix (`[DUAL-ENG-01]`, `[DUAL-ENG-02]`, `[SWARM-COMP-01]`)
+## Dual-Engine Multi-Ticket DAG Routing Matrix (`[DUAL-ENG-01]`, `[DUAL-ENG-02]`, `[EDGE-DUAL-ENG-01]`, `[SPAWN-FREEZE-01]`)
 
 | Frontier State | Engine | Contract |
 | :--- | :--- | :--- |
-| **Frontier Size `1`** | `/implement <ticket-path>` | Single-ticket 1-turn `invoke_subagent` micro-swarm |
-| **Parallel Wave (`>= 2` orthogonal tickets)** | **Native `/swarm`** (`workspace: "share"`) *(Primary)* | Isolated worktrees, `Owns`/`Must Not Touch` boundaries, 1 `@verifier` per 2–4 `@author`, **Lazy Verifier Activation** (never spawn `@verifier` on Turn 1) |
-| **Standalone Sidebar Tabs / Shared Tree** | [`/implement-spawn`](../../implement-spawn/SKILL.md) | `.agents/plugins/agy-matt/scripts/agy-matt spawn --feature <slug> --frontier --auto` (`concurrency=1` default, `--allow-shared-tree` for `> 1`, `--native-watch`, `stall_timeout=600s`) |
-| **Read-Only Discovery / Evaluation** | `run_workflow` *(Read-Only Only)* | Research or 2-axis review + audit aggregation; agents follow permission preset (pausing in own conversation for ungranted approvals); any `parallel()` failure cancels siblings. Mutable waves barred. |
+| **Frontier Size `1`** | `/implement .scratch/<feature-slug>/issues/<NN>-<slug>.md` | Single-ticket 1-turn `invoke_subagent` micro-swarm (`Workspace: "inherit"`); suppresses `/swarm` starter block (`[EDGE-DUAL-HANDOFF-01]`). |
+| **Parallel Wave (`>= 2` orthogonal tickets, `<= 8` advisory soft cap)** | **Native `/swarm`** (`workspace: "share"`) *(Primary)* | Follows [DAG-Aware Native Swarm Playbook](./swarm-dag-playbook.md): isolated Git worktrees, `Owns`/`Must Not Touch` boundaries, Worktree-Commit-Then-Land, multi-wave auto-chaining to `DAG_COMPLETE`, 1 `@verifier` per 2–4 `@author`, **Lazy Verifier Activation** (never spawn `@verifier` on Turn 1), and [Ask Matt Model Mode Guidance](../../ask-matt/SKILL.md) (`[MODEL-GUIDE-01]`). |
+| **`> 8`-Ticket Sequential Sidebar-Tab DAG / Standalone Terminal** | [`/implement-spawn`](../../implement-spawn/SKILL.md) *(Maintenance-Only Fallback)* | **Maintenance-only fallback** (bugfixes only, zero new parallel-orchestration features; `[SPAWN-FREEZE-01]`): `.agents/plugins/agy-matt/scripts/agy-matt spawn --feature <slug> --frontier --auto` (serial `concurrency=1` default, `--allow-shared-tree` for `> 1`, `--native-watch`, `--single-wave` opt-in, `stall_timeout=600s`). |
+| **Read-Only Discovery / Evaluation** | `run_workflow` *(Read-Only Only)* | Research or 2-axis review + audit aggregation; workflow agents follow the active permission preset (pausing in their own conversation for ungranted approvals); any single failure inside `parallel()` cancels all sibling agents. Mutable implementation waves strictly barred. |
+
+---
+
+## Step 5 Dual Handoff Output Specification (`[DUAL-HANDOFF-01]`, `[EDGE-DUAL-HANDOFF-01]`)
+
+- **Frontier Size `1`**: Emit strictly the single 1-line command in a 4-backtick bash block and suppress the multi-ticket `/swarm` starter block:
+  ````bash
+  /implement .scratch/<feature-slug>/issues/<NN>-<slug>.md
+  ````
+- **Frontier Size `>= 2` Orthogonal Tickets**: Emit **both** individual 1-line `/implement .scratch/<feature-slug>/issues/<NN>-<slug>.md` commands (preserving `[DASH-02]`) **and** the standardized 4-backtick `/swarm` starter block below (identical field-for-field with [`SKILL.md`](../SKILL.md) and [`STARTER-PROMPTS.md`](../../ask-matt/references/STARTER-PROMPTS.md)), while omitting `/implement-spawn` from default chat handoff output:
+  ````markdown
+  /swarm
+  Feature: <feature-slug>
+  Task Graph: .scratch/<slug>/task-graph.md
+  Playbook: .agents/plugins/agy-matt/skills/to-tickets/references/swarm-dag-playbook.md
+  Instructions:
+  1. Verify current branch is `feat/<feature-slug>` and query `.agents/plugins/agy-matt/scripts/agy-matt status --json --feature <slug>`.
+  2. Follow `.agents/plugins/agy-matt/skills/to-tickets/references/swarm-dag-playbook.md` strictly: filter `readyFrontier` by `[SEAM-MUTEX-01]` (`<= 8`-ticket advisory soft cap), run `agy-matt claim`, and spawn parallel `@author` workers (`workspace: "share"`, omitting `model` so workers `inherit`).
+  3. Enforce Lazy Verifier Activation (forbid Turn 1 `swarm{action: "add"}` for `@verifier`; scale 1 `@verifier` per 2–4 `@author` workers; Coordinator Fast Path only on clean 2-ticket leaf waves).
+  4. Land branches sequentially onto `feat/<feature-slug>`, run the physical Double-Verification Gate on `HEAD`, run `agy-matt resolve`, and clean up landed workers (`swarm{action: "kill"}`).
+  5. Auto-chain Wave 1..N via `.agents/plugins/agy-matt/scripts/agy-matt status --json --feature <slug>` until `DAG_COMPLETE`, then emit `/code-review --fix`.
+  ````
