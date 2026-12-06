@@ -11,6 +11,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 import zlib
 from pathlib import Path
@@ -4518,6 +4519,357 @@ class TestUpstreamShapingAndRuleGuardrails(unittest.TestCase):
 
         _, rule_errors = ManifestValidator().validate_rules(REPO_ROOT / "rules")
         self.assertEqual(rule_errors, [], f"Expected 0 rule errors on live rules/, got: {[e.format() for e in rule_errors]}")
+
+
+class TestModelModeGuidanceAndSpawnerFreeze(unittest.TestCase):
+    """[MODEL-GUIDE-01] [MODEL-GUIDE-02] [ERR-MODEL-GUIDE-01] [EDGE-MODEL-GUIDE-01] [SPAWN-FREEZE-01]"""
+
+    def test_model_guide_01_centralized_model_mode_and_swarm_fit_matrix(self) -> None:
+        """[MODEL-GUIDE-01] ask-matt centralizes Antigravity Model Mode Guidance and Multi-Phase /swarm Fit Matrix."""
+        ask_matt = (REPO_ROOT / "skills" / "ask-matt" / "SKILL.md").read_text(encoding="utf-8")
+
+        for token in (
+            "Antigravity Orchestrator Mode",
+            "/implement",
+            "/implement --direct",
+            "/lite",
+            "/diagnosing-bugs",
+            "Single Strong Model",
+            "/swarm",
+            "/grill-with-docs",
+            "/to-spec",
+            "/to-tickets",
+            "/code-review",
+            "/security-audit",
+            'swarm{action: "add"}',
+            'swarm{action: "models"}',
+            "inherit",
+            "Multi-Phase `/swarm` Fit Matrix",
+            "High-Value `/swarm` Fits",
+            "Avoid `/swarm`",
+        ):
+            self.assertIn(token, ask_matt, f"Missing [MODEL-GUIDE-01] token {token!r} in skills/ask-matt/SKILL.md")
+
+    def test_model_guide_02_zero_rule_bloat_inherit_agents_and_valid_links(self) -> None:
+        """[MODEL-GUIDE-02] rules/AGENTS.md <= 7,000 B, all 8 agents inherit, and skill byte/link checks pass."""
+        mv = ManifestValidator()
+        fv = FrontmatterValidator()
+        liv = LinkIntegrityValidator()
+
+        rules_bytes = (REPO_ROOT / "rules" / "AGENTS.md").read_bytes()
+        self.assertLessEqual(len(rules_bytes), 7000)
+        rule_len, rule_errs = mv.validate_rule_size_limit(REPO_ROOT)
+        self.assertLessEqual(rule_len, 7000)
+        self.assertEqual(rule_errs, [])
+
+        agent_files = sorted((REPO_ROOT / "agents").glob("*.md"))
+        self.assertEqual(len(agent_files), 8)
+        for af in agent_files:
+            data = parse_frontmatter(af.read_text(encoding="utf-8"))
+            self.assertEqual(data.get("model"), "inherit", f"{af.name} must remain model: inherit")
+            self.assertEqual(fv.validate_agent(af), [])
+
+        for rel in ("skills/ask-matt/SKILL.md", "skills/implement-spawn/SKILL.md"):
+            skill_path = REPO_ROOT / rel
+            self.assertLessEqual(len(skill_path.read_bytes()), 24000, f"{rel} exceeds 24,000 UTF-8 bytes")
+            self.assertEqual(fv.validate_skill(skill_path), [])
+
+        _, _, link_errs = liv.validate_all(REPO_ROOT)
+        self.assertEqual(link_errs, [], f"Expected 0 link errors, got: {[e.format() for e in link_errs]}")
+
+    def test_err_model_guide_01_rejects_pinned_agent_model_and_rules_overflow(self) -> None:
+        """[ERR-MODEL-GUIDE-01] Non-inherit spec-implementer or >7000B rules/AGENTS.md fails with exit 1."""
+        verify_py = REPO_ROOT / "scripts" / "internal" / "verify_integrity.py"
+        fv = FrontmatterValidator()
+        mv = ManifestValidator()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "plugin.json").write_text(
+                json.dumps({"$schema": "https://antigravity.google/schemas/v1/plugin.json", "name": "agy-matt", "logo": "icon.png"}),
+                encoding="utf-8",
+            )
+            (root / "icon.png").write_bytes(
+                b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + struct.pack(">IIBB", 256, 256, 8, 6) + b"\x00" * 10
+            )
+            rules_dir = root / "rules"
+            rules_dir.mkdir(parents=True)
+            (rules_dir / "AGENTS.md").write_text("# Universal Rules\nClean.\n", encoding="utf-8")
+            agents_dir = root / "agents"
+            agents_dir.mkdir(parents=True)
+            spec_impl = agents_dir / "spec-implementer.md"
+            spec_impl.write_text(
+                "---\nname: spec-implementer\ndescription: Test implementer\nmodel: pro\ntools:\n  - read_file\n---\n# Prompt\n",
+                encoding="utf-8",
+            )
+
+            agent_errs = fv.validate_agent(spec_impl)
+            self.assertTrue(any(e.category == "AGENT_MODEL_POLICY_VIOLATION" for e in agent_errs))
+            proc = subprocess.run(
+                [sys.executable, str(verify_py), "--root", str(root), "--no-color"],
+                capture_output=True,
+                text=True,
+                timeout=15.0,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("AGENT_MODEL_POLICY_VIOLATION", proc.stdout + proc.stderr)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "plugin.json").write_text(
+                json.dumps({"$schema": "https://antigravity.google/schemas/v1/plugin.json", "name": "agy-matt", "logo": "icon.png"}),
+                encoding="utf-8",
+            )
+            (root / "icon.png").write_bytes(
+                b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + struct.pack(">IIBB", 256, 256, 8, 6) + b"\x00" * 10
+            )
+            rules_dir = root / "rules"
+            rules_dir.mkdir(parents=True)
+            (rules_dir / "AGENTS.md").write_bytes(b"r" * 7001)
+
+            _, size_errs = mv.validate_rule_size_limit(root)
+            self.assertTrue(any(e.category == "RULE_SIZE_LIMIT_EXCEEDED" for e in size_errs))
+            proc = subprocess.run(
+                [sys.executable, str(verify_py), "--root", str(root), "--no-color"],
+                capture_output=True,
+                text=True,
+                timeout=15.0,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("RULE_SIZE_LIMIT_EXCEEDED", proc.stdout + proc.stderr)
+
+    def test_edge_model_guide_01_dynamic_swarm_models_and_zero_hardcoded_vendor_ids(self) -> None:
+        """[EDGE-MODEL-GUIDE-01] Dynamic swarm{action: 'models'} override and zero hardcoded vendor model IDs."""
+        ask_matt = (REPO_ROOT / "skills" / "ask-matt" / "SKILL.md").read_text(encoding="utf-8")
+        implement_spawn = (REPO_ROOT / "skills" / "implement-spawn" / "SKILL.md").read_text(encoding="utf-8")
+
+        self.assertIn('swarm{action: "models"}', ask_matt)
+        self.assertRegex(ask_matt, r"omitting\s+`model`\s*\(`inherit`\)")
+
+        forbidden_ids = (
+            "gemini-2",
+            "gemini-3",
+            "gemini-4",
+            "claude-3",
+            "claude-4",
+            "gpt-4",
+            "gpt-5",
+            'Model: "pro"',
+            "--model=flash",
+        )
+        targets = [("skills/ask-matt/SKILL.md", ask_matt), ("skills/implement-spawn/SKILL.md", implement_spawn)]
+        for af in sorted((REPO_ROOT / "agents").glob("*.md")):
+            targets.append((f"agents/{af.name}", af.read_text(encoding="utf-8")))
+
+        for label, text in targets:
+            for forbidden in forbidden_ids:
+                self.assertNotIn(forbidden, text, f"Forbidden hardcoded model token {forbidden!r} in {label}")
+
+    def test_spawn_freeze_01_maintenance_only_fallback_and_preserved_constraints(self) -> None:
+        """[SPAWN-FREEZE-01] Both ask-matt and implement-spawn classify /implement-spawn as maintenance-only fallback."""
+        ask_matt = (REPO_ROOT / "skills" / "ask-matt" / "SKILL.md").read_text(encoding="utf-8")
+        implement_spawn = (REPO_ROOT / "skills" / "implement-spawn" / "SKILL.md").read_text(encoding="utf-8")
+
+        for label, text in (("skills/ask-matt/SKILL.md", ask_matt), ("skills/implement-spawn/SKILL.md", implement_spawn)):
+            lowered = text.lower()
+            self.assertIn("maintenance-only fallback", lowered, f"Missing maintenance-only fallback in {label}")
+            self.assertIn("bugfixes only", lowered, f"Missing bugfixes only in {label}")
+            self.assertIn("zero new parallel-orchestration features", lowered, f"Missing feature freeze phrase in {label}")
+            self.assertIn("> 8", text, f"Missing > 8 ticket threshold in {label}")
+            self.assertIn("--frontier --auto", text, f"Missing --frontier --auto in {label}")
+            self.assertIn("Lazy Verifier Activation", text, f"Missing Lazy Verifier Activation in {label}")
+            self.assertIn("run_workflow", text, f"Missing run_workflow constraint in {label}")
+            self.assertIn("parallel()", text, f"Missing parallel() failure constraint in {label}")
+
+        self.assertIn("Unified In-Process Auto-Watch", implement_spawn)
+        self.assertIn("Native Progress Telemetry", ask_matt)
+        self.assertIn("--direct", ask_matt)
+        self.assertIn("`swarm-dag-playbook.md`", ask_matt)
+        self.assertNotRegex(ask_matt, r"\[[^\]]*\]\([^)]*swarm-dag-playbook\.md[^)]*\)")
+        self.assertNotRegex(implement_spawn, r"\[[^\]]*\]\([^)]*swarm-dag-playbook\.md[^)]*\)")
+
+
+class TestDualHandoffWiringAndArchitectureSync(unittest.TestCase):
+    """Structural, navigation, link, and parity tests for Ticket 03 (dag-aware-native-swarm)."""
+
+    @staticmethod
+    def _extract_four_backtick_swarm_block(text: str) -> str:
+        matches = re.findall(r"^([ \t]*)````[^\n]*\n(.*?)^\1````", text, flags=re.DOTALL | re.MULTILINE)
+        for _indent, block in matches:
+            dedented = textwrap.dedent(block).strip()
+            if dedented.startswith("/swarm") or "\n/swarm\n" in dedented:
+                return dedented
+        return ""
+
+    def test_dual_eng_01_02_to_tickets_navigation_and_links(self) -> None:
+        """[DUAL-ENG-01] [DUAL-ENG-02] Verified navigation, backlinks, byte caps, and relative links."""
+        fv = FrontmatterValidator()
+        liv = LinkIntegrityValidator()
+
+        to_tickets_skill = REPO_ROOT / "skills" / "to-tickets" / "SKILL.md"
+        self.assertLessEqual(len(to_tickets_skill.read_bytes()), 24000)
+        self.assertEqual(fv.validate_skill(to_tickets_skill), [])
+        self.assertEqual(fv.validate_skill_reference_navigation(to_tickets_skill), [])
+
+        _, _, link_errs = liv.validate_all(REPO_ROOT)
+        self.assertEqual(link_errs, [], f"Expected 0 link errors, got: {[e.format() for e in link_errs]}")
+
+        to_tickets_text = to_tickets_skill.read_text(encoding="utf-8")
+        cockpit_text = (REPO_ROOT / "skills" / "to-tickets" / "references" / "command-center-routing-and-cockpit.md").read_text(encoding="utf-8")
+        starter_text = (REPO_ROOT / "skills" / "ask-matt" / "references" / "STARTER-PROMPTS.md").read_text(encoding="utf-8")
+
+        self.assertIn("swarm-dag-playbook.md)", to_tickets_text)
+        self.assertIn("command-center-routing-and-cockpit.md)", to_tickets_text)
+        self.assertIn("../ask-matt/SKILL.md)", to_tickets_text)
+
+        self.assertIn("(../SKILL.md)", cockpit_text)
+        self.assertIn("(./swarm-dag-playbook.md)", cockpit_text)
+        self.assertIn("(../../ask-matt/SKILL.md)", cockpit_text)
+
+        self.assertIn("(../SKILL.md)", starter_text)
+        self.assertIn("(../../to-tickets/references/swarm-dag-playbook.md)", starter_text)
+
+        for label, text in (
+            ("skills/to-tickets/SKILL.md", to_tickets_text),
+            ("skills/to-tickets/references/command-center-routing-and-cockpit.md", cockpit_text),
+        ):
+            self.assertIn("Lazy Verifier Activation", text, f"Missing Lazy Verifier Activation in {label}")
+            self.assertIn("run_workflow", text, f"Missing run_workflow scope in {label}")
+            self.assertIn("parallel()", text, f"Missing parallel() cancellation constraint in {label}")
+            self.assertIn("maintenance-only fallback", text.lower(), f"Missing maintenance-only fallback in {label}")
+
+    def test_dual_handoff_01_standardized_four_backtick_swarm_block_parity(self) -> None:
+        """[DUAL-HANDOFF-01] [EDGE-DUAL-HANDOFF-01] Standardized 4-backtick /swarm block matches across all 3 docs."""
+        paths = (
+            REPO_ROOT / "skills" / "to-tickets" / "SKILL.md",
+            REPO_ROOT / "skills" / "to-tickets" / "references" / "command-center-routing-and-cockpit.md",
+            REPO_ROOT / "skills" / "ask-matt" / "references" / "STARTER-PROMPTS.md",
+        )
+        extracted = {p.name: self._extract_four_backtick_swarm_block(p.read_text(encoding="utf-8")) for p in paths}
+        for name, block in extracted.items():
+            self.assertTrue(block, f"Missing 4-backtick /swarm starter block in {name}")
+            self.assertIn("<feature-slug>", block)
+            self.assertIn(".scratch/<slug>/task-graph.md", block)
+            self.assertIn(".agents/plugins/agy-matt/skills/to-tickets/references/swarm-dag-playbook.md", block)
+            self.assertIn(".agents/plugins/agy-matt/scripts/agy-matt status --json --feature <slug>", block)
+            self.assertIn("DAG_COMPLETE", block)
+            self.assertNotIn("/implement-spawn", block)
+
+        blocks = list(extracted.values())
+        self.assertEqual(blocks[0], blocks[1], "to-tickets/SKILL.md and cockpit /swarm starter blocks must match")
+        self.assertEqual(blocks[0], blocks[2], "to-tickets/SKILL.md and STARTER-PROMPTS.md /swarm starter blocks must match")
+
+        to_tickets_text = paths[0].read_text(encoding="utf-8")
+        self.assertIn("/implement .scratch/<feature-slug>/issues/<NN>-<slug>.md", to_tickets_text)
+        self.assertIn("suppress", to_tickets_text.lower())
+
+    def test_err_dual_eng_01_navigation_backlink_anchor_and_line_ceiling(self) -> None:
+        """[ERR-DUAL-ENG-01] Rejects missing backlink, heading anchor collision, and >250-line primary skills."""
+        fv = FrontmatterValidator()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            skill_dir = Path(tmpdir) / "skills" / "to-tickets"
+            refs_dir = skill_dir / "references"
+            refs_dir.mkdir(parents=True)
+            skill_file = skill_dir / "SKILL.md"
+            skill_file.write_text(
+                (REPO_ROOT / "skills" / "to-tickets" / "SKILL.md").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            playbook = refs_dir / "swarm-dag-playbook.md"
+            playbook.write_text("# Playbook Without Backlink\n\nNo parent link here.\n", encoding="utf-8")
+            errs = fv.validate_skill_reference_navigation(skill_file)
+            self.assertTrue(
+                any(e.category == "MISSING_BACKLINK" and e.file_path.name == "swarm-dag-playbook.md" for e in errs),
+                f"Expected MISSING_BACKLINK, got: {errs}",
+            )
+
+            playbook.write_text("# Playbook\n\n[Back](../SKILL.md)\n\n## Core Invariants\n\nCollision.\n", encoding="utf-8")
+            errs_col = fv.validate_skill_reference_navigation(skill_file)
+            self.assertTrue(
+                any(e.category == "ANCHOR_COLLISION" and e.file_path.name == "swarm-dag-playbook.md" for e in errs_col),
+                f"Expected ANCHOR_COLLISION, got: {errs_col}",
+            )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for primary in ("implement", "diagnosing-bugs"):
+                p_dir = Path(tmpdir) / "skills" / primary
+                p_dir.mkdir(parents=True)
+                p_file = p_dir / "SKILL.md"
+                base_text = (REPO_ROOT / "skills" / primary / "SKILL.md").read_text(encoding="utf-8")
+                padded = base_text + ("\n<!-- line -->" * 260)
+                p_file.write_text(padded, encoding="utf-8")
+                errs_line = fv.validate_skill(p_file)
+                self.assertTrue(
+                    any(e.category == "SKILL_LINE_COUNT_EXCEEDED" for e in errs_line),
+                    f"Expected SKILL_LINE_COUNT_EXCEEDED for {primary}, got: {errs_line}",
+                )
+
+    def test_err_dual_handoff_01_broken_link_and_anchor_in_handoff_docs(self) -> None:
+        """[ERR-DUAL-HANDOFF-01] LinkIntegrityValidator emits BROKEN_INTERNAL_LINK and BROKEN_ANCHOR with file/line."""
+        liv = LinkIntegrityValidator()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "skills" / "to-tickets" / "references").mkdir(parents=True)
+            (root / "skills" / "ask-matt" / "references").mkdir(parents=True)
+
+            (root / "skills" / "to-tickets" / "SKILL.md").write_text("# To-Tickets\n", encoding="utf-8")
+            (root / "skills" / "ask-matt" / "SKILL.md").write_text("# Ask Matt\n", encoding="utf-8")
+            cockpit = root / "skills" / "to-tickets" / "references" / "command-center-routing-and-cockpit.md"
+            cockpit.write_text("# Cockpit\n\n[Back](../SKILL.md#nonexistent-anchor)\n", encoding="utf-8")
+            starter = root / "skills" / "ask-matt" / "references" / "STARTER-PROMPTS.md"
+            starter.write_text("# Starter\n\n[Missing](./does-not-exist.md)\n", encoding="utf-8")
+
+            _, _, errs = liv.validate_all(root)
+            self.assertTrue(
+                any(e.category == "BROKEN_ANCHOR" and e.file_path.name == "command-center-routing-and-cockpit.md" and e.line == 3 for e in errs),
+                f"Expected BROKEN_ANCHOR at line 3, got: {[e.format() for e in errs]}",
+            )
+            self.assertTrue(
+                any(e.category == "BROKEN_INTERNAL_LINK" and e.file_path.name == "STARTER-PROMPTS.md" and e.line == 3 for e in errs),
+                f"Expected BROKEN_INTERNAL_LINK at line 3, got: {[e.format() for e in errs]}",
+            )
+
+    def test_err_model_guide_01_agent_inherit_and_rule_size_live_and_negative(self) -> None:
+        """[ERR-MODEL-GUIDE-01] Live agents inherit, live rules/AGENTS.md <= 7000B, and violations fail cleanly."""
+        fv = FrontmatterValidator()
+        mv = ManifestValidator()
+
+        for af in sorted((REPO_ROOT / "agents").glob("*.md")):
+            self.assertEqual(fv.validate_agent(af), [], f"Live agent failed validation: {af.name}")
+
+        rule_bytes, rule_errs = mv.validate_rule_size_limit(REPO_ROOT)
+        self.assertLessEqual(rule_bytes, 7000)
+        self.assertEqual(rule_errs, [])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "agents").mkdir()
+            (root / "rules").mkdir()
+            bad_agent = root / "agents" / "code-reviewer.md"
+            bad_agent.write_text("---\nname: code-reviewer\ndescription: Reviewer\nmodel: flash\n---\n# Prompt\n", encoding="utf-8")
+            self.assertTrue(any(e.category == "AGENT_MODEL_POLICY_VIOLATION" for e in fv.validate_agent(bad_agent)))
+
+            (root / "rules" / "AGENTS.md").write_bytes(b"x" * 7001)
+            _, size_errs = mv.validate_rule_size_limit(root)
+            self.assertTrue(any(e.category == "RULE_SIZE_LIMIT_EXCEEDED" for e in size_errs))
+
+    def test_architecture_and_project_state_track_70_sync(self) -> None:
+        """[SPAWN-FREEZE-01] ARCHITECTURE.md and PROJECT_STATE.md reflect Track 70, ADR 0065, and spawner freeze."""
+        arch = (REPO_ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
+        state = (REPO_ROOT / "PROJECT_STATE.md").read_text(encoding="utf-8")
+        adr_count = len(list((REPO_ROOT / "docs" / "adr").glob("*.md")))
+
+        self.assertIn("swarm-dag-playbook.md", arch)
+        self.assertIn("maintenance-only fallback", arch.lower())
+        self.assertIn("skills/ask-matt/SKILL.md", arch)
+
+        self.assertIn(f"ADRs (`{adr_count}` records:", state)
+        self.assertIn("Track 70", state)
+        self.assertIn("dag-aware-native-swarm", state)
+        self.assertIn("0065", state)
+        self.assertIn("maintenance-only", state.lower())
 
 
 if __name__ == "__main__":

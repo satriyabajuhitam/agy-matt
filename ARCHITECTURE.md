@@ -40,7 +40,7 @@ flowchart TD
     CLI --> State["state.json + issues/*.md -> task-graph.md"]
     CLI --> SpecEngine["spec.py (validate, --preflight, --reconcile, drift)"]
     CLI --> Updater["updater.py (GitHub 9-asset atomic self-update)"]
-    CLI --> Spawner["spawner.py (tab spawner & --watch quiescence)"]
+    CLI --> Spawner["spawner.py (maintenance-only fallback tab spawner)"]
 ```
 
 ---
@@ -48,15 +48,16 @@ flowchart TD
 ## 4. Core Subsystems
 
 ### 4.1 Orchestration & Subagent Swarms
-- **Single-Ticket Execution ([`/implement`](./skills/implement/SKILL.md))**: Pipeline Coordinator dispatches [`agents/spec-implementer.md`](./agents/spec-implementer.md) in `Workspace: "share"` (worktree isolation), optionally runs a Stage 2 improvement worker, enforces the Double-Verification Gate, commits on HEAD, and resolves via `agy-matt resolve`.
-- **Fast-Track Lite Execution ([`/lite`](./skills/lite/SKILL.md))**: Guarded 5-phase single-session workflow (*Critique Pause* -> *Checklist* -> *Exec* -> *Fresh Diff Review* -> *Triage & Close*) for scoped 1–3 file fixes and local refactors without overloading `/implement`.
-- **Multi-Ticket Execution**: Uses native `/swarm` (`workspace: "share"`) for parallel waves or [`/implement-spawn`](./skills/implement-spawn/SKILL.md) (`agy-matt spawn --watch`) for isolated sidebar tabs with claim authorization tokens and worker quiescence detection.
-- **Worktree Utilities**: [`scripts/prune-worktrees.sh`](./scripts/prune-worktrees.sh) and [`scripts/setup-worktree-env.sh`](./scripts/setup-worktree-env.sh) keep isolated worktrees clean and provisioned.
+- **Single-Ticket ([`/implement`](./skills/implement/SKILL.md))**: Dispatches [`spec-implementer.md`](./agents/spec-implementer.md) (`Workspace: "inherit"`), runs optional Stage 2 review, Double-Verification Gate, commits on `HEAD`, and resolves via `agy-matt resolve` (Orchestrator Mode per [`ask-matt`](./skills/ask-matt/SKILL.md)).
+- **Fast-Track Lite ([`/lite`](./skills/lite/SKILL.md))**: 5-phase single-session workflow for scoped 1–3 file fixes.
+- **DAG-Aware Native `/swarm` ([`swarm-dag-playbook.md`](./skills/to-tickets/references/swarm-dag-playbook.md))**: Primary engine for `>= 2` orthogonal tickets (`<= 8`-ticket soft cap), paired with [`/to-tickets`](./skills/to-tickets/SKILL.md) Dual Handoff and Single Strong Model Coordinator (`skills/ask-matt/SKILL.md`). Runs `workspace: "share"` worktrees, Worktree-Commit-Then-Land, multi-wave auto-chaining (`DAG_COMPLETE`), and Risk-Gated Lazy `@verifier` (no Turn 1 spawn; 1 `@verifier` per 2–4 `@author`; Fast Path on clean 2-ticket leaf waves).
+- **Maintenance-Only Fallback ([`/implement-spawn`](./skills/implement-spawn/SKILL.md) & [`spawner.py`](./scripts/agy_matt/spawner.py))**: Frozen as a **maintenance-only fallback** (bugfixes only, zero new parallel-orchestration features) for `> 8`-ticket sequential sidebar-tab DAGs or unattended terminal runs (`--frontier --auto`, serial `concurrency=1`).
+- **`run_workflow` & Worktrees**: `run_workflow` is read-only only (permission-preset pause; `parallel()` failure cancels siblings). [`prune-worktrees.sh`](./scripts/prune-worktrees.sh) & [`setup-worktree-env.sh`](./scripts/setup-worktree-env.sh) maintain worktrees.
 
 ### 4.2 Adaptive Quality Gate & Polyglot Tooling
-- **4-Tier Cascade (`scripts/internal/adaptive_gate.py`)**: Evaluates (1) `./scripts/verify-build.sh` / `./scripts/verify-plugin-integrity.sh`, (2) `.agents/matt-gate.json` & [`templates/CONSTRAINTS.md`](./templates/CONSTRAINTS.md), (3) ecosystem toolchains (`tsconfig.json` -> `tsc --noEmit`, `pyproject.toml`/`pytest`, `Cargo.toml`, `go.mod`), and (4) clean no-op `{}` on non-project or inactive workspaces.
-- **Polyglot Refactoring & Fixtures**: [`skills/codemod/`](./skills/codemod/) ([`scripts/codemod.sh`](./scripts/codemod.sh)) supports TypeScript (`ts-morph`) and Python (`LibCST`/stdlib `ast`) transforms behind a 3-step auto-rollback gate. [`skills/scenario/`](./skills/scenario/) generates type-safe `--memory` and `--db` domain factories.
-- **Visual Reports**: [`skills/improve-codebase-architecture/`](./skills/improve-codebase-architecture/) and [`skills/prototype/`](./skills/prototype/) render inline HTML via Antigravity `generative_ui` / HTML Artifacts using [`templates/report-template.html`](./templates/report-template.html), [`templates/report-tokens.css`](./templates/report-tokens.css), and [`templates/prototype-switcher.html`](./templates/prototype-switcher.html).
+- **4-Tier Cascade (`scripts/internal/adaptive_gate.py`)**: Runs (1) `./scripts/verify-build.sh` / `./scripts/verify-plugin-integrity.sh`, (2) `.agents/matt-gate.json` & [`CONSTRAINTS.md`](./templates/CONSTRAINTS.md), (3) ecosystem toolchains (`tsc --noEmit`, `pytest`, `Cargo.toml`, `go.mod`), and (4) `{}` no-op on non-project workspaces.
+- **Polyglot Refactoring & Fixtures**: [`codemod`](./skills/codemod/) ([`codemod.sh`](./scripts/codemod.sh)) supports TS (`ts-morph`) and Python (`LibCST`/stdlib `ast`) with 3-step auto-rollback. [`scenario`](./skills/scenario/) generates `--memory`/`--db` domain factories.
+- **Visual Reports**: [`improve-codebase-architecture`](./skills/improve-codebase-architecture/) and [`prototype`](./skills/prototype/) render inline HTML via `generative_ui` / HTML Artifacts ([`report-template.html`](./templates/report-template.html), [`report-tokens.css`](./templates/report-tokens.css), [`prototype-switcher.html`](./templates/prototype-switcher.html)).
 
 ### 4.3 Review, Security & Living Specs
 - **Two-Axis Review ([`/code-review`](./skills/code-review/SKILL.md))**: Dispatches [`agents/code-reviewer.md`](./agents/code-reviewer.md) across Standards (Fowler smells & typing) and Spec conformance, writing `.scratch/<feature-slug>/code-review.md`.

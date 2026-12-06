@@ -958,7 +958,19 @@ _Avoid_: Frozen Wave-1 Command Center transcripts during multi-wave execution, g
 The standardized 3-bullet Markdown list (`- 📊 **Progress**: ...`, `- 🛠️ **Active**: ...`, `- 📁 **Task Graph**: ...`) hydrated strictly from live `agy-matt status --json --feature <slug>` output whenever the Command Center reports spawn status, wave transitions, or progress inquiries—preventing CommonMark single-newline paragraph collapse and stale ticket references.
 _Avoid_: Unstructured ad-hoc status prose, single-newline non-bullet blocks that collapse onto one line, recycling prior turn ticket links without querying live state
 
+**DAG-Aware Native Swarm**:
+The primary multi-wave parallel execution protocol combining Antigravity's native `/swarm` (`workspace: "share"`) with `agy-matt` DAG state management (`state.json`, `agy-matt claim`, `agy-matt resolve`, and `agy-matt status --json`), packaged as a focused reference playbook (`skills/to-tickets/references/swarm-dag-playbook.md`) rather than a separate skill, auto-chaining orthogonal waves (Wave 1 to Wave N) up to an advisory `<= 8`-ticket soft cap before handing off to `/code-review --fix`.
+_Avoid_: Generic ungrounded `/swarm`, custom 28th `/swarm-dag` skill, manual per-wave operator report-back
 
+**Worktree-Commit-Then-Land Contract**:
+The ownership boundary governing isolated `workspace: "share"` workers inside a DAG-Aware Native Swarm: each `@author` worker commits verified TDD changes atomically on its isolated worktree branch (without calling `agy-matt resolve`), while the Swarm Coordinator merges or cherry-picks the branch onto `feat/<feature-slug>`, passes the physical Double-Verification Gate on `HEAD`, executes `agy-matt resolve`, and only then terminates the worker via `swarm{action: "kill"}`.
+_Avoid_: Uncommitted patch scraping across worktrees, worker-side `agy-matt resolve`, conflating `/implement` `[PRUNE-01]` shared-branch commit bans with isolated `share` worktrees
 
+**Antigravity Orchestrator Mode**:
+Antigravity's native dual-model conversation setting pairing a top-tier Planner model (read-only design, planning, and escalation review) with a faster, token-efficient Executor model (edits, builds, tests, and `model: inherit` subagent dispatch), empirically verified as the primary mode for single-session execution (`/implement`, `/implement --direct`, `/lite`, `/diagnosing-bugs`), whereas Single Strong Model sessions remain preferred for `/swarm` Coordinators (avoiding double orchestration) and pure reasoning/review phases.
+_Avoid_: Confusing Antigravity's model-selector Orchestrator with `/implement`'s Pipeline Coordinator, hardcoding vendor model IDs in `agents/*.md`, running `/swarm` Coordinators under double orchestration
 
+**Maintenance-Only Spawner Fallback**:
+The frozen operational posture of `/implement-spawn` (`scripts/agy_matt/spawner.py`) retained for backward compatibility and bugfixes only, reserved specifically for long sequential DAGs (`> 8` tickets) requiring fresh top-level sidebar tabs per ticket or unattended headless terminal execution (`agy-matt spawn --frontier --auto`), while new parallel-orchestration investment targets DAG-Aware Native Swarm.
+_Avoid_: Parallel shared-tree tab spawning as primary engine, deleting `spawner.py` prematurely, expanding `spawner.py` feature scope
 

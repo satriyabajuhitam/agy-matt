@@ -40,7 +40,7 @@ flowchart TD
         MF2_A --> MF3["/to-tickets<br/>(Tracer-bullet DAG task graph)"]
         MF2_B --> MF3
         MF3 -->|Single ticket| E_SINGLE["/implement<br/>(Two-Stage Micro-Swarm)"]
-        MF3 -->|Multi-ticket graph| E_SWARM["/implement-spawn or native /swarm<br/>(Command Center tabs / parallel swarm)"]
+        MF3 -->|Multi-ticket graph| E_SWARM["Native /swarm (primary) or /implement-spawn<br/>(Parallel worktrees / maintenance-only fallback)"]
         ROUTER -- "Scoped 1-3 file quick fix" --> LITE["/lite<br/>(5-phase single-session fast track)"]
         E_SINGLE --> MF4["/code-review<br/>(Two-Axis Standards & Spec)"]
         E_SWARM --> MF4
@@ -98,8 +98,8 @@ Before running engineering flows in a fresh repository, run `/setup-matt-pocock-
 3. **`/to-tickets`**: Deconstructs the spec into a tracer-bullet ticket DAG (`[PRUNE]` Ticket 01 if `REMOVED` requirements exist).
 4. **Implementation Phase**:
    - **Frontier Size `1` $\to$ `/implement`**: Lean Pipeline Coordinator driving the Two-Stage Micro-Swarm (`Workspace: "inherit"`): Stage 1 `spec-implementer` with Skeptical Reporting, Stage 2 `code-reviewer` active improvement worker, and Stage 3 Double-Verification Gate (`[POLY-01]`, `[TYPE-01]`), enforcing Native Progress Telemetry and `--direct` escape hatch.
-   - **Parallel Wave (`>= 2` orthogonal tickets) $\to$ Native `/swarm` (`workspace: "share"`)**: Primary parallel engine with isolated worktrees, `Owns`/`Must Not Touch` boundaries, 1 `@verifier` per 2–4 `@author` workers, and **Lazy Verifier Activation** (never spawn `@verifier` on Turn 1).
-   - **Standalone Sidebar-Tab Engine $\to$ `/implement-spawn` (`.agents/plugins/agy-matt/scripts/agy-matt spawn --feature <slug>`)**: Persistent sidebar tabs via `agentapi new-conversation` (safe default `concurrency=1`, `--allow-shared-tree` for `> 1`, `--native-watch` multi-wave loop, `stall_timeout=600s`).
+   - **Parallel Wave (`>= 2` orthogonal tickets) $\to$ Native `/swarm` (`workspace: "share"`) — Primary Parallel Engine**: Executes the wave-by-wave protocol in `swarm-dag-playbook.md` (`.agents/plugins/agy-matt/skills/to-tickets/references/swarm-dag-playbook.md`) with isolated Git worktrees, `<= 8`-ticket advisory soft cap, `Owns`/`Must Not Touch` boundaries, 1 `@verifier` per 2–4 `@author` workers, and **Lazy Verifier Activation** (never spawn `@verifier` on Turn 1).
+   - **Maintenance-Only Fallback $\to$ `/implement-spawn` (`.agents/plugins/agy-matt/scripts/agy-matt spawn --frontier --auto --feature <slug>`)**: **Maintenance-only fallback** (bugfixes only, zero new parallel-orchestration features), reserved for `> 8`-ticket sequential sidebar-tab DAGs or unattended standalone terminal runs via `agentapi new-conversation` (safe default `concurrency=1`, `--allow-shared-tree` for `> 1`, `--native-watch` multi-wave loop, `--single-wave` opt-in, `stall_timeout=600s`).
    - **Scoped `1–3` File Single-Session Work $\to$ `/lite`**: Standalone fast-track workflow (*Critique Pause* $\to$ *Checklist* $\to$ *Exec* $\to$ *Fresh Diff Review* $\to$ *Triage & Close*) without `/to-spec`/`/to-tickets` ceremony; escalates automatically at `>= 4` production files or cross-domain migrations.
    - **`run_workflow` — Read-Only Discovery & Evaluation Only**: Scoped to read-only research or 2-axis review + security audit fan-outs. Workflow agents follow the active permission preset and pause in their own conversation for ungranted approvals; any failure inside `parallel()` cancels siblings. Mutable implementation waves are barred.
 5. **`/code-review`**: Two-axis diff audit (Axis A Standards + 13 Fowler smells; Axis B Spec conformance) persisted to `.scratch/<feature-slug>/code-review.md`.
@@ -128,6 +128,23 @@ For explicit multi-line starter templates when requested, see [Starter Prompts R
 
 ---
 
+## 6. Antigravity Model Mode Guidance
+
+- **Antigravity Orchestrator Mode** (Planner + Executor dual-model conversation setting; `model: inherit` subagents invoked during execution turns inherit the Executor model without double orchestration): Recommended for single-session execution phases — `/implement`, `/implement --direct`, `/lite`, and `/diagnosing-bugs`.
+- **Single Strong Model**: Recommended for `/swarm` Coordinators (avoiding redundant Plan-Execute handoffs on every board message) and pure reasoning/review phases — `/grill-with-docs`, `/to-spec`, `/to-tickets`, `/code-review`, and `/security-audit`.
+- **Non-Hardcoded `/swarm` Worker Routing**: All 8 `agents/*.md` manifests stay strictly at `model: inherit` (enforced by `FrontmatterValidator.validate_agent()`). `/swarm` Coordinators MUST default to omitting `model` (`inherit`) in `swarm{action: "add"}`. Only upon an explicit operator request for a faster/lighter worker tier on an orthogonal wave, query `swarm{action: "models"}` dynamically to select a live available model identifier — never hardcode vendor model strings in `skills/` or `agents/*.md`.
+
+---
+
+## 7. Multi-Phase `/swarm` Fit Matrix
+
+| Classification | Applicable Phases & Workloads | Rationale |
+| :--- | :--- | :--- |
+| **High-Value `/swarm` Fits** | Parallel multi-ticket implementation waves (`>= 2` orthogonal tickets up to `<= 8`-ticket advisory soft cap); large cross-domain review + security + fix sweeps; 3-variant UI `/prototype` exploration; parallel `/diagnosing-bugs` hypothesis falsification; large-repo `/improve-codebase-architecture` module deepening. | Work partitions cleanly across independent branches/worktrees (`workspace: "share"`) or orthogonal targets with high parallel speedup. |
+| **Avoid `/swarm` (Prefer Single-Session)** | Sequential conversational/reasoning phases (`/grill-with-docs`, `/to-spec`, `/to-tickets`), single-ticket `/implement` (frontier size `1`), scoped 1–3 file `/lite`, and `/pr` final reconciliation. | High conversational coupling or small scope makes multi-agent board coordination counterproductive. |
+
+---
+
 ## Routing Quick-Reference Matrix
 
 | Situation / User Goal | Recommended Category | Primary Command / Action |
@@ -141,7 +158,9 @@ For explicit multi-line starter templates when requested, see [Starter Prompts R
 | Spec is ready, need task breakdown & DAG | `main-flow` | Run `/to-tickets` |
 | Assigned a single ticket to build test-first | `main-flow` | Run `/implement <ticket>` (Two-Stage Micro-Swarm) |
 | Scoped 1–3 file quick fix / local refactor | `main-flow` | Run `/lite` (5-phase fast-track single session) |
-| Ready to build multi-ticket spec in parallel | `engineering` | Run `/implement-spawn` (or opt-in native `/swarm`) |
+| Ready to build multi-ticket spec in parallel | `engineering` | Run Native `/swarm` (`workspace: "share"`, `>= 2` orthogonal tickets) |
+| Long `> 8`-ticket sequential sidebar-tab DAG or unattended standalone terminal run | `engineering` | Run `/implement-spawn` (**maintenance-only fallback**, bugfixes only; `.agents/plugins/agy-matt/scripts/agy-matt spawn --frontier --auto`) |
+| Choosing Antigravity model mode or evaluating `/swarm` fit | `getting-started` | Consult Sections 6 & 7 above (`Antigravity Model Mode Guidance` & `Multi-Phase /swarm Fit Matrix`) |
 | Code written, need strict 2-axis quality audit | `main-flow` | Run `/code-review` |
 | Feature ready to ship, need visual PR body | `reference-skills` | Run `/pr` |
 | Periodic audit of living specs vs live code | `engineering` | Run `/spec-drift` (on-demand or `/schedule`) |

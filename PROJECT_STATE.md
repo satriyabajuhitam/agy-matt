@@ -11,7 +11,7 @@
 - **Architectural Blueprint**: [`ARCHITECTURE.md`](./ARCHITECTURE.md)
 - **Coding Standards & Glossary**: [`CODING_STANDARDS.md`](./CODING_STANDARDS.md) · [`GLOSSARY.md`](./GLOSSARY.md)
 - **Primary Living Specification**: [`docs/specs/agy-matt/spec.md`](./docs/specs/agy-matt/spec.md)
-- **ADRs (`65` records: `0001`–`0064`, incl. `0050-A`/`0050-B`)**: [`docs/adr/`](./docs/adr/)
+- **ADRs (`66` records: `0001`–`0065`, incl. `0050-A`/`0050-B`)**: [`docs/adr/`](./docs/adr/)
 - **Verification Gate**: `./scripts/verify-plugin-integrity.sh --run-tests` (`verify_integrity.py`, `agy plugin validate --json`, `verify_routing.py`, `verify_research.py`, `mypy --strict`, `unittest discover`, behavioral shell suites)
 
 ### Active Component Inventory
@@ -28,7 +28,7 @@
 
 ## Active Track
 
-*No active track — Track 69 completed and merged to `main` via [PR #67](https://github.com/satriyabajuhitam/agy-matt/pull/67) (`096d987`).*
+- **Track 70 (`dag-aware-native-swarm`) — In Progress (`feat/dag-aware-native-swarm`)**: Codifying **DAG-Aware Native `/swarm`** (`skills/to-tickets/references/swarm-dag-playbook.md`, Worktree-Commit-Then-Land, multi-wave auto-chaining, Risk-Gated Lazy `@verifier`), centralized **Antigravity Model Mode Guidance** (`skills/ask-matt/SKILL.md`), **Dual Handoff Output** (`skills/to-tickets/SKILL.md`, `command-center-routing-and-cockpit.md`, `STARTER-PROMPTS.md`), and the **Maintenance-Only Spawner Fallback** freeze (`skills/implement-spawn/SKILL.md`, `scripts/agy_matt/spawner.py` — bugfixes only, zero new parallel-orchestration features, reserved for `> 8`-ticket sequential sidebar-tab DAGs or unattended standalone terminal runs) per [ADR 0065](./docs/adr/0065-dag-aware-native-swarm-orchestration-and-model-mode-guidance.md).
 
 ---
 
