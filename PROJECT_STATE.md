@@ -28,11 +28,11 @@
 
 ## Active Track
 
-- **Track 70 (`dag-aware-native-swarm`) — In Progress (`feat/dag-aware-native-swarm`)**: Codifying **DAG-Aware Native `/swarm`** (`skills/to-tickets/references/swarm-dag-playbook.md`, Worktree-Commit-Then-Land, multi-wave auto-chaining, Risk-Gated Lazy `@verifier`), centralized **Antigravity Model Mode Guidance** (`skills/ask-matt/SKILL.md`), **Dual Handoff Output** (`skills/to-tickets/SKILL.md`, `command-center-routing-and-cockpit.md`, `STARTER-PROMPTS.md`), and the **Maintenance-Only Spawner Fallback** freeze (`skills/implement-spawn/SKILL.md`, `scripts/agy_matt/spawner.py` — bugfixes only, zero new parallel-orchestration features, reserved for `> 8`-ticket sequential sidebar-tab DAGs or unattended standalone terminal runs) per [ADR 0065](./docs/adr/0065-dag-aware-native-swarm-orchestration-and-model-mode-guidance.md).
+*No active track — Track 70 completed and merged to `main` via [PR #68](https://github.com/satriyabajuhitam/agy-matt/pull/68) (`79a67ae`).*
 
 ---
 
-## Recent Completed Milestones (Tracks 47–69)
+## Recent Completed Milestones (Tracks 47–70)
 
 | Track | Scope | Governing ADR / PR | Status |
 | :--- | :--- | :--- | :--- |
@@ -57,3 +57,4 @@
 | **67** | EGM Adversarial Hardening, Hybrid Spec Drift (`agy-matt spec drift` + `/spec-drift`), `/lite` Fast-Track, `NOT_RUN` & `[⚠️ UNVERIFIED]` Gates, Opt-In TRIZ Lens (`27` skills) | [ADR 0060](./docs/adr/0060-egm-adversarial-hardening-spec-drift-and-lite-mode.md) ([PR #65](https://github.com/satriyabajuhitam/agy-matt/pull/65), `6/6` tickets) | Completed |
 | **68** | Post-Track-67 Hardening: Living Spec Drift Reconciliation (`CLEAN` exit `0`), `<!-- drift-ignore -->` & `SEC-01` Bounded Reads, Spawner Production Parity & Unified `--auto` Watch, `SEC-02` Signal Hygiene, Sandbox-Native Test Transport (`0 skipped`) | [ADR 0061](./docs/adr/0061-spec-drift-hygiene-spawner-parity-and-sandbox-test-transport.md) ([PR #66](https://github.com/satriyabajuhitam/agy-matt/pull/66), `4/4` tickets) | Completed |
 | **69** | Security Gate Bypass & PR Clearance (`phase.py` + `cli.py` + Stale-Bypass Trigger H Guard), Native Progress Telemetry (retiring manual milestone blockquotes), `TicketState.conversationId`, Per-Wave CC Sync (`--single-wave`), & 3-Bullet Canonical Progress Card | [ADR 0062](./docs/adr/0062-explicit-security-gate-bypass-and-pr-clearance-contract.md), [ADR 0063](./docs/adr/0063-native-antigravity-progress-telemetry-and-milestone-retirement.md), [ADR 0064](./docs/adr/0064-per-wave-command-center-sync-and-canonical-progress-card.md) ([PR #67](https://github.com/satriyabajuhitam/agy-matt/pull/67), `6/6` tickets) | Completed |
+| **70** | DAG-Aware Native `/swarm` Playbook (`swarm-dag-playbook.md`, Worktree-Commit-Then-Land, Multi-Wave Auto-Chaining, Risk-Gated Lazy `@verifier` Fast Path), Centralized Antigravity Model Mode Guidance & Multi-Phase `/swarm` Fit Matrix, Dual Handoff Output in `/to-tickets`, & Maintenance-Only Spawner Fallback Freeze | [ADR 0065](./docs/adr/0065-dag-aware-native-swarm-orchestration-and-model-mode-guidance.md) ([PR #68](https://github.com/satriyabajuhitam/agy-matt/pull/68), `3/3` tickets) | Completed |
