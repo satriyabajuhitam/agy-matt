@@ -32,6 +32,18 @@ from scripts.internal.verify_integrity import (
     run_integrity_check,
 )
 
+FORBIDDEN_VENDOR_MODEL_SLUGS: tuple[str, ...] = (
+    "gemini-2",
+    "gemini-3",
+    "gemini-4",
+    "claude-3",
+    "claude-4",
+    "gpt-4",
+    "gpt-5",
+    'Model: "pro"',
+    "--model=flash",
+)
+
 
 class TestFrontmatterParser(unittest.TestCase):
     def setUp(self) -> None:
@@ -4666,17 +4678,6 @@ class TestModelModeGuidanceAndSpawnerFreeze(unittest.TestCase):
         self.assertRegex(ask_matt, r"(?is)(?:never|avoid|not)[^.\n]*Orchestrator Mode[^.\n]*/swarm")
         self.assertNotRegex(ask_matt, r"(?is)Recommended for[^.\n]*/swarm[^.\n]*Orchestrator Mode")
 
-        forbidden_ids = (
-            "gemini-2",
-            "gemini-3",
-            "gemini-4",
-            "claude-3",
-            "claude-4",
-            "gpt-4",
-            "gpt-5",
-            'Model: "pro"',
-            "--model=flash",
-        )
         targets = [
             ("skills/ask-matt/SKILL.md", ask_matt),
             ("skills/ask-matt/references/STARTER-PROMPTS.md", starter),
@@ -4689,8 +4690,13 @@ class TestModelModeGuidanceAndSpawnerFreeze(unittest.TestCase):
             targets.append((f"agents/{af.name}", af.read_text(encoding="utf-8")))
 
         for label, text in targets:
-            for forbidden in forbidden_ids:
-                self.assertNotIn(forbidden, text, f"Forbidden hardcoded model token {forbidden!r} in {label}")
+            lowered_text = text.lower()
+            for forbidden in FORBIDDEN_VENDOR_MODEL_SLUGS:
+                self.assertNotIn(
+                    forbidden.lower(),
+                    lowered_text,
+                    f"Forbidden hardcoded model token {forbidden!r} in {label}",
+                )
 
     def test_spawn_freeze_01_maintenance_only_fallback_and_preserved_constraints(self) -> None:
         """[SPAWN-FREEZE-01] Both ask-matt and implement-spawn classify /implement-spawn as maintenance-only fallback."""
@@ -4730,11 +4736,6 @@ class TestDualHandoffWiringAndArchitectureSync(unittest.TestCase):
                 return tip_line, dedented
         return "", ""
 
-    @classmethod
-    def _extract_four_backtick_swarm_block(cls, text: str) -> str:
-        _, block = cls._extract_four_backtick_swarm_block_and_tip(text)
-        return block
-
     @staticmethod
     def _audit_swarm_handoff_parity(docs: dict[str, str]) -> list[str]:
         """Return validation errors if tip placement, fence parity, stale directives, or vendor slugs fail."""
@@ -4749,22 +4750,12 @@ class TestDualHandoffWiringAndArchitectureSync(unittest.TestCase):
             "Orchestrator Mode",
             "Model-Picker Tip",
         )
-        forbidden_vendor_slugs = (
-            "gemini-2",
-            "gemini-3",
-            "gemini-4",
-            "claude-3",
-            "claude-4",
-            "gpt-4",
-            "gpt-5",
-            'Model: "pro"',
-            "--model=flash",
-        )
         tips: dict[str, str] = {}
         blocks: dict[str, str] = {}
         for name, content in docs.items():
-            for slug in forbidden_vendor_slugs:
-                if slug in content:
+            lowered_content = content.lower()
+            for slug in FORBIDDEN_VENDOR_MODEL_SLUGS:
+                if slug.lower() in lowered_content:
                     errors.append(f"HARDCODED_VENDOR_SLUG:{name}:{slug}")
             tip, block = TestDualHandoffWiringAndArchitectureSync._extract_four_backtick_swarm_block_and_tip(content)
             if not block:
@@ -4869,25 +4860,25 @@ class TestDualHandoffWiringAndArchitectureSync(unittest.TestCase):
         valid_block = "/swarm\nFeature: <feature-slug>\n1. Use `{Neon, Hydrogen}`."
         base_doc = f"{valid_tip}\n````markdown\n{valid_block}\n````\n"
 
-        # 1. Cross-doc divergence
         drifted_doc = f"{valid_tip}\n````markdown\n{valid_block}\nExtra line\n````\n"
         self.assertIn("SWARM_BLOCK_PARITY_MISMATCH", self._audit_swarm_handoff_parity({"a": base_doc, "b": drifted_doc}))
 
-        # 2. Tip prose leakage inside 4-backtick fence
         leaked_doc = f"{valid_tip}\n````markdown\n/swarm\nOpen a fresh tab on Single Strong Model.\n````\n"
         errs_leaked = self._audit_swarm_handoff_parity({"a": leaked_doc})
         self.assertTrue(any(e.startswith("FORBIDDEN_INSIDE_FENCE:a:fresh tab") for e in errs_leaked))
 
-        # 3. Stale directives inside /swarm block
         stale_doc = f"{valid_tip}\n````markdown\n/swarm\nSpawn workers omitting model so workers inherit, then emit /code-review --fix.\n````\n"
         errs_stale = self._audit_swarm_handoff_parity({"a": stale_doc})
         self.assertTrue(any("omitting model so workers inherit" in e for e in errs_stale))
         self.assertTrue(any("/code-review --fix" in e for e in errs_stale))
 
-        # 4. Hardcoded vendor slug
         slug_doc = f"{valid_tip}\n````markdown\n/swarm\nUse gemini-4 here.\n````\n"
         errs_slug = self._audit_swarm_handoff_parity({"a": slug_doc})
         self.assertIn("HARDCODED_VENDOR_SLUG:a:gemini-4", errs_slug)
+
+        mixed_case_slug_doc = f"{valid_tip}\n````markdown\n/swarm\nUse Gemini-4 here.\n````\n"
+        errs_mixed_slug = self._audit_swarm_handoff_parity({"a": mixed_case_slug_doc})
+        self.assertIn("HARDCODED_VENDOR_SLUG:a:gemini-4", errs_mixed_slug)
 
     def test_err_dual_eng_01_navigation_backlink_anchor_and_line_ceiling(self) -> None:
         """[ERR-DUAL-ENG-01] Rejects missing backlink, heading anchor collision, and >250-line primary skills."""

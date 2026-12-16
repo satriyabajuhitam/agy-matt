@@ -18,6 +18,7 @@ from scripts.internal.verify_integrity import (
     FrontmatterValidator,
     LinkIntegrityValidator,
 )
+from tests.test_verify_integrity import FORBIDDEN_VENDOR_MODEL_SLUGS
 
 
 class TestPruneMultiWorkerSplitAndMandatoryReview(unittest.TestCase):
@@ -627,21 +628,11 @@ class TestDagAwareNativeSwarmPlaybookAndWorktreeContract(unittest.TestCase):
         self.assertIn("[ERR-SWARM-DAG-03]", playbook)
         self.assertIn("[EDGE-SWARM-DAG-03]", playbook)
 
-        forbidden_slugs = (
-            "gemini-2",
-            "gemini-3",
-            "gemini-4",
-            "claude-3",
-            "claude-4",
-            "gpt-4",
-            "gpt-5",
-            'Model: "pro"',
-            "--model=flash",
-        )
-        for slug in forbidden_slugs:
+        lowered_playbook = playbook.lower()
+        for slug in FORBIDDEN_VENDOR_MODEL_SLUGS:
             self.assertNotIn(
                 slug.lower(),
-                playbook.lower(),
+                lowered_playbook,
                 f"swarm-dag-playbook.md must not contain hardcoded vendor slug: {slug}",
             )
 

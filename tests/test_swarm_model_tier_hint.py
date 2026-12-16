@@ -270,7 +270,6 @@ class TestSwarmModelTierHint(unittest.TestCase):
                         f"Expected TEMPLATE_MISSING_METADATA when omitting {required_key}, got: {errors}",
                     )
 
-        # Also verify malformed/excluded hint values do not break parse_ticket_markdown()
         with tempfile.TemporaryDirectory() as tmpdir:
             for idx, bad_hint in enumerate(("carbon", "sonnet", "opus", ""), start=1):
                 ticket_file = Path(tmpdir) / f"{idx:02d}-malformed.md"
