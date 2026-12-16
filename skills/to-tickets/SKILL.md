@@ -33,7 +33,7 @@ Deconstruct a plan, technical specification (`spec.md`), or architecture convers
 - Tickets are tagged `ready-for-agent`; **never run `/triage` on them**.
 - Never ask permission to emit starter commands. Per ADR 0015 and ADR 0065:
   - **Task Graph Cockpit (`[DASH-01]`)**: Visual progress only (zero starter prompt blocks).
-  - **Command Center Chat (`[DASH-02]`, `[DUAL-HANDOFF-01]`, `[EDGE-DUAL-HANDOFF-01]`)**: Emits explicit 1-line `/implement .scratch/<feature-slug>/issues/<NN>-<slug>.md` commands for active unblocked frontier tickets (suppressing `/swarm` when frontier size is `1`), and adds a single standardized 4-backtick `/swarm` starter block when frontier size is `>= 2` orthogonal tickets (omitting `/implement-spawn` from default chat output).
+  - **Command Center Chat (`[DASH-02]`, `[DUAL-HANDOFF-01]`, `[EDGE-DUAL-HANDOFF-01]`)**: Emits explicit 1-line `/implement .scratch/<feature-slug>/issues/<NN>-<slug>.md` commands for active unblocked frontier tickets (suppressing both the model-picker tip and `/swarm` starter block when frontier size is `1`), and adds a 1-line pre-fence `Neon` fresh-tab model-picker tip immediately above a single standardized 4-backtick `/swarm` starter block when frontier size is `>= 2` orthogonal tickets (omitting `/implement-spawn` from default chat output).
 
 ### 5. Execution Contracts & Cohesive Slice Sizing (`[UP-01]`, `[UP-02]`, `[OWN-01]`, `[SEAM-MUTEX-01]`)
 - **`**Seam:**` (`[UP-01]`, `[OWN-01]`)**: Exact file path + symbol (`path/to/file.ts#symbol_or_handler`); broad directories prohibited.
@@ -67,29 +67,30 @@ Read `spec.md` / issue / conversation. Identify Ticket 01 `[PRUNE]` (from `## RE
 - **Local Markdown (`.scratch/`)**:
   - Write each ticket to `.scratch/<feature-slug>/issues/<NN>-<slug>.md` strictly following [`ticket-template-local.md`](./resources/ticket-template-local.md) (never clone arbitrary `.scratch/` issues `[CLONE-01]`).
   - Persist `.scratch/<feature-slug>/state.json` (`feature`, `createdAt`, `activePhase: "implementation"`, `fixLoopCount: 0`, `reviewedCommits: []`) (`[ANCH-01]`, `[STATE-01]`).
-  - Include `Context` (`#Lxx-Lyy`), `Seam` (`#symbol`), `Must Not Touch`, `Verification`, `Guardrails`, 4–6 BDD scenarios, and `## Completion Protocol` (`[UP-03]`): targeted verification exit 0, static typecheck exit 0, `git commit`, `.agents/plugins/agy-matt/scripts/agy-matt resolve <ticket-id> <commit-sha> --feature <feature-slug>`, and Recommend-and-Stop.
+  - Include `Context` (`#Lxx-Lyy`), `Seam` (`#symbol`), `Must Not Touch`, `Verification`, `Guardrails`, optional `**Model Tier:**` (`fast | strong` — `fast` for standard vertical leaf slices on `Hydrogen`; `strong` for Foundation-First schema/migrations, Domain A/B attack surfaces, or complex concurrency/state seams on `Neon` / `inherit`, subject to Coordinator High-Risk Floor), 4–6 BDD scenarios, and `## Completion Protocol` (`[UP-03]`): targeted verification exit 0, static typecheck exit 0, `git commit`, `.agents/plugins/agy-matt/scripts/agy-matt resolve <ticket-id> <commit-sha> --feature <feature-slug>`, and Recommend-and-Stop.
 - **GitHub Issues**: Publish via `gh issue create --parent ...` following [`ticket-template-github.md`](./resources/ticket-template-github.md), set `blocked_by` dependencies, and label `ready-for-agent`.
 
 ### Step 5: Command Center Handoff & Report-Back Loop
 1. **Branch Check (`[DISK-01]`)**: Verify `git branch --show-current` is `feat/<feature-slug>` (checkout/create if on `main`).
 2. **Frontier Filtering & Dual Handoff Output (`[DASH-02]`, `[DASH-03]`, `[DUAL-HANDOFF-01]`, `[EDGE-DUAL-HANDOFF-01]`)**:
    - Inspect `.scratch/<feature-slug>/issues/*.md` `Status:`; if all frontier tickets are `in-progress`, emit standby notice instead of `/implement` or `/swarm` commands.
-   - **Frontier Size `1` (`[EDGE-DUAL-HANDOFF-01]`)**: Emit strictly the single 1-line `/implement` command inside a 4-backtick bash block and suppress the multi-ticket `/swarm` starter block:
+   - **Frontier Size `1` (`[EDGE-DUAL-HANDOFF-01]`)**: Emit strictly the single 1-line `/implement` command inside a 4-backtick bash block and suppress both the model-picker tip line and the multi-ticket `/swarm` starter block:
      ````bash
      /implement .scratch/<feature-slug>/issues/<NN>-<slug>.md
      ````
-   - **Frontier Size `>= 2` Orthogonal Tickets (`[DUAL-HANDOFF-01]`)**: Emit **both** individual 1-line `/implement .scratch/<feature-slug>/issues/<NN>-<slug>.md` commands (each in a 4-backtick bash block) **and** a single copy-pasteable 4-backtick `/swarm` starter block below (omitting `/implement-spawn` from default chat handoff output):
+   - **Frontier Size `>= 2` Orthogonal Tickets (`[DUAL-HANDOFF-01]`)**: Emit **both** individual 1-line `/implement .scratch/<feature-slug>/issues/<NN>-<slug>.md` commands (each in a 4-backtick bash block) **and** a single concise model-picker tip line immediately above (outside) a single copy-pasteable 4-backtick `/swarm` starter block below (omitting `/implement-spawn` from default chat handoff output):
+     > **Model-Picker Tip:** Open a **fresh tab** on a **Single Strong Model (`Neon`)** (never inside Command Center or Antigravity Orchestrator Mode—worker tiering across `{Neon, Hydrogen}` is handled dynamically by the playbook).
      ````markdown
      /swarm
      Feature: <feature-slug>
      Task Graph: .scratch/<slug>/task-graph.md
      Playbook: .agents/plugins/agy-matt/skills/to-tickets/references/swarm-dag-playbook.md
      Instructions:
-     1. Verify current branch is `feat/<feature-slug>` and query `.agents/plugins/agy-matt/scripts/agy-matt status --json --feature <slug>`.
-     2. Follow `.agents/plugins/agy-matt/skills/to-tickets/references/swarm-dag-playbook.md` strictly: filter `readyFrontier` by `[SEAM-MUTEX-01]` (`<= 8`-ticket advisory soft cap), run `agy-matt claim`, and spawn parallel `@author` workers (`workspace: "share"`, omitting `model` so workers `inherit`).
-     3. Enforce Lazy Verifier Activation (forbid Turn 1 `swarm{action: "add"}` for `@verifier`; scale 1 `@verifier` per 2–4 `@author` workers; Coordinator Fast Path only on clean 2-ticket leaf waves).
+     1. Verify current branch is `feat/<feature-slug>`, query `.agents/plugins/agy-matt/scripts/agy-matt status --json --feature <slug>`, and run `swarm{action: "models"}` once at Wave 1 strictly within `{Neon, Hydrogen}` (never auto-select `Carbon`, `Sonnet`, or `Opus`; degrade safely to `inherit` if unavailable).
+     2. Follow `.agents/plugins/agy-matt/skills/to-tickets/references/swarm-dag-playbook.md` strictly: filter `readyFrontier` by `[SEAM-MUTEX-01]` (`<= 8`-ticket advisory soft cap), run `agy-matt claim`, and spawn parallel `@author` workers (`workspace: "share"`) via Work-Type Dynamic Model Tiering (`Hydrogen` for standard leaf slices; `Neon` / `inherit` for High-Risk / Foundation-First slices; escalate non-trivial cycle-1 failures in-place via `swarm{action: "model"}` `Hydrogen` -> `Neon`).
+     3. Enforce Lazy Verifier Activation (forbid Turn 1 `swarm{action: "add"}` for `@verifier`; spawn Lazy `@verifier` strictly on `Neon` / `inherit` at 1 `@verifier` per 2–4 `@author` workers; Coordinator Fast Path only on clean 2-ticket leaf waves).
      4. Land branches sequentially onto `feat/<feature-slug>`, run the physical Double-Verification Gate on `HEAD`, run `agy-matt resolve`, and clean up landed workers (`swarm{action: "kill"}`).
-     5. Auto-chain Wave 1..N via `.agents/plugins/agy-matt/scripts/agy-matt status --json --feature <slug>` until `DAG_COMPLETE`, then emit `/code-review --fix`.
+     5. Auto-chain Wave 1..N via `.agents/plugins/agy-matt/scripts/agy-matt status --json --feature <slug>` until `DAG_COMPLETE`, then emit a concise summary and report `DAG_COMPLETE` back to the Command Center tab (Strict CC Hub handoff; never emit downstream review prompts inside `/swarm`).
      ````
 3. **Report-Back, Phase Routing & Dual-Engine Execution (`[DUAL-ENG-01]`, `[DUAL-ENG-02]`, `[EDGE-DUAL-ENG-01]`)**:
    - When operators report completed tickets, Command Center refreshes `task-graph.md` via `rescan_and_refresh_dashboard` / `agy-matt render`, emits the Lean 3-Line Summary (`[SUMM-01]`, `[SUMM-02]`), updates `activePhase` in `.scratch/<feature-slug>/state.json` (`[SYNC-01]`), and drives post-implementation routing (`/code-review --fix` $\to$ Dual-Domain Security Gate $\to$ `/security-audit --fix` or `/pr`, with `fixLoopCount > 2` circuit breaker).
