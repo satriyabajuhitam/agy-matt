@@ -4986,12 +4986,10 @@ class TestDualHandoffWiringAndArchitectureSync(unittest.TestCase):
         self.assertIn("0066", arch)
 
         self.assertIn(f"ADRs (`{adr_count}` records:", state)
-        self.assertIn("Track 70", state)
-        self.assertIn("Track 71", state)
-        self.assertIn("dag-aware-native-swarm", state)
-        self.assertIn("swarm-dynamic-model-tiering", state)
-        self.assertIn("0065", state)
-        self.assertIn("0066", state)
+        self.assertRegex(state, r"(?:Track 70|\|\s*\*\*70\*\*\s*\|)")
+        self.assertRegex(state, r"(?:Track 71|\|\s*\*\*71\*\*\s*\|)")
+        self.assertIn("0065-dag-aware-native-swarm", state)
+        self.assertIn("0066-work-type-dynamic-model-tiering-for-native-swarm", state)
         self.assertIn("maintenance-only", state.lower())
 
 
