@@ -975,10 +975,10 @@ The frozen operational posture of `/implement-spawn` (`scripts/agy_matt/spawner.
 _Avoid_: Parallel shared-tree tab spawning as primary engine, deleting `spawner.py` prematurely, expanding `spawner.py` feature scope
 
 **Work-Type Dynamic Model Tiering**:
-The native `/swarm` worker routing discipline that discovers live available models once at Wave 1 via `swarm{action: "models"}` and assigns workers across two capability tiers—a Fast/Executor tier for standard vertical/leaf tickets and a Strong/Reasoning tier (`inherit`) for the Swarm Coordinator, high-risk tickets (Foundation-First schema/migrations, Domain A/B attack surfaces, complex concurrency/state machines), and Lazy `@verifier` workers—with graceful fallback to `inherit` and zero hardcoded vendor model identifiers.
-_Avoid_: Hardcoded vendor model IDs, uniform heavy-model worker sprawl, always-omit-model swarm routing
+The native `/swarm` worker routing discipline that discovers live available models once at Wave 1 via `swarm{action: "models"}` and assigns workers strictly within the `{Neon, Hydrogen}` model-family allowlist (explicitly excluding `Carbon`, `Sonnet`, and `Opus`) across two capability tiers—the Fast/Executor tier (`Hydrogen`) for standard vertical/leaf tickets and the Strong/Reasoning tier (`Neon` / `inherit`) for the Swarm Coordinator, high-risk tickets (Foundation-First schema/migrations, Domain A/B attack surfaces, complex concurrency/state machines), and Lazy `@verifier` workers—with graceful fallback to `inherit` and zero hardcoded versioned vendor model IDs.
+_Avoid_: Hardcoded versioned vendor model IDs, selecting Carbon/Sonnet/Opus for swarm workers, uniform heavy-model worker sprawl, always-omit-model swarm routing
 
 **In-Place Worker Escalation**:
-The native `/swarm` recovery protocol using `swarm{action: "model"}` to upgrade a Fast/Executor-tier `@author` worker in-place to the Strong/Reasoning tier after a single reasoning-driven verification failure, preserving conversation context and isolated worktree progress without invoking `swarm{action: "kill"}` while remaining bounded by the two-failure Attack-the-Premise circuit breaker.
-_Avoid_: Kill-and-respawn model upgrade, blind fast-tier retry thrashing, bypassing two-failure circuit breaker
+The native `/swarm` recovery protocol using `swarm{action: "model"}` to upgrade a Fast/Executor-tier (`Hydrogen`) `@author` worker in-place to the Strong/Reasoning tier (`Neon`) after a single reasoning-driven verification failure, preserving conversation context and isolated worktree progress without invoking `swarm{action: "kill"}` and without ever escalating to excluded families (`Carbon`, `Sonnet`, `Opus`), while remaining bounded by the two-failure Attack-the-Premise circuit breaker.
+_Avoid_: Kill-and-respawn model upgrade, escalating to Carbon/Sonnet/Opus, blind fast-tier retry thrashing, bypassing two-failure circuit breaker
 
