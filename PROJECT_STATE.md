@@ -28,11 +28,11 @@
 
 ## Active Track
 
-**Track 71 (`swarm-dynamic-model-tiering`)** *(follows Track 70 [PR #68](https://github.com/satriyabajuhitam/agy-matt/pull/68))*: Work-Type Dynamic Model Tiering & In-Place Escalation for Native `/swarm` — proactive Wave-1 `swarm{action: "models"}` strictly within `{Neon, Hydrogen}` (excluding `Carbon`/`Sonnet`/`Opus`, safe `inherit` fallback), in-place `swarm{action: "model"}` escalation (`Hydrogen` -> `Neon`), optional `**Model Tier:**` ticket hints, 3-doc fresh-tab `Neon` pre-fence tip + Strict CC Hub `DAG_COMPLETE` report-back, and sharpened `ask-matt` Section 6 guidance ([ADR 0066](./docs/adr/0066-work-type-dynamic-model-tiering-for-native-swarm.md)).
+*No active track — Track 71 completed and merged to `main` via [PR #69](https://github.com/satriyabajuhitam/agy-matt/pull/69) (`d26c17a`).*
 
 ---
 
-## Recent Completed Milestones (Tracks 47–70)
+## Recent Completed Milestones (Tracks 47–71)
 
 | Track | Scope | Governing ADR / PR | Status |
 | :--- | :--- | :--- | :--- |
@@ -58,3 +58,4 @@
 | **68** | Post-Track-67 Hardening: Living Spec Drift Reconciliation (`CLEAN` exit `0`), `<!-- drift-ignore -->` & `SEC-01` Bounded Reads, Spawner Production Parity & Unified `--auto` Watch, `SEC-02` Signal Hygiene, Sandbox-Native Test Transport (`0 skipped`) | [ADR 0061](./docs/adr/0061-spec-drift-hygiene-spawner-parity-and-sandbox-test-transport.md) ([PR #66](https://github.com/satriyabajuhitam/agy-matt/pull/66), `4/4` tickets) | Completed |
 | **69** | Security Gate Bypass & PR Clearance (`phase.py` + `cli.py` + Stale-Bypass Trigger H Guard), Native Progress Telemetry (retiring manual milestone blockquotes), `TicketState.conversationId`, Per-Wave CC Sync (`--single-wave`), & 3-Bullet Canonical Progress Card | [ADR 0062](./docs/adr/0062-explicit-security-gate-bypass-and-pr-clearance-contract.md), [ADR 0063](./docs/adr/0063-native-antigravity-progress-telemetry-and-milestone-retirement.md), [ADR 0064](./docs/adr/0064-per-wave-command-center-sync-and-canonical-progress-card.md) ([PR #67](https://github.com/satriyabajuhitam/agy-matt/pull/67), `6/6` tickets) | Completed |
 | **70** | DAG-Aware Native `/swarm` Playbook (`swarm-dag-playbook.md`, Worktree-Commit-Then-Land, Multi-Wave Auto-Chaining, Risk-Gated Lazy `@verifier` Fast Path), Centralized Antigravity Model Mode Guidance & Multi-Phase `/swarm` Fit Matrix, Dual Handoff Output in `/to-tickets`, & Maintenance-Only Spawner Fallback Freeze | [ADR 0065](./docs/adr/0065-dag-aware-native-swarm-orchestration-and-model-mode-guidance.md) ([PR #68](https://github.com/satriyabajuhitam/agy-matt/pull/68), `3/3` tickets) | Completed |
+| **71** | Work-Type Dynamic Model Tiering & In-Place Escalation for Native `/swarm` (`{Neon, Hydrogen}` allowlist excluding `Carbon`/`Sonnet`/`Opus`, `Hydrogen` -> `Neon` via `swarm{action: "model"}`, High-Risk Floor precedence, optional `**Model Tier:**` ticket hints, fresh-tab `Neon` tip, Strict CC Hub `DAG_COMPLETE` report-back, & sharpened `ask-matt` Section 6 contrast) | [ADR 0066](./docs/adr/0066-work-type-dynamic-model-tiering-for-native-swarm.md) ([PR #69](https://github.com/satriyabajuhitam/agy-matt/pull/69), `3/3` tickets) | Completed |
