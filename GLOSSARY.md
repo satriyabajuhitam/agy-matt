@@ -815,7 +815,7 @@ The calibrated Antigravity 2.x execution model pairing native `/swarm` (`workspa
 _Avoid_: Unisolated parallel tabs on shared working tree, single-ticket wakeup thrashing, interactive mutations inside `run_workflow`
 
 **Inherit-First Model Policy**:
-The default model routing invariant requiring all bundled subagents (`agents/*.md`) and spawned worker sessions to inherit the operator's active model tier without hardcoded legacy pins (`pro`/`flash`), reserving explicit model selection strictly for opt-in CLI overrides.
+The default model routing invariant requiring all bundled subagents (`agents/*.md`) and `/implement-spawn` fallback sessions to inherit the operator's active model tier without hardcoded legacy pins (`pro`/`flash`), reserving explicit model selection for opt-in CLI overrides and native `/swarm` **Work-Type Dynamic Model Tiering** via `swarm{action: "models"}`.
 _Avoid_: Hardcoded legacy tier pinning, silent model downgrading, forced `--model=flash` default
 
 **Unified Plugin CLI**:
@@ -973,4 +973,12 @@ _Avoid_: Confusing Antigravity's model-selector Orchestrator with `/implement`'s
 **Maintenance-Only Spawner Fallback**:
 The frozen operational posture of `/implement-spawn` (`scripts/agy_matt/spawner.py`) retained for backward compatibility and bugfixes only, reserved specifically for long sequential DAGs (`> 8` tickets) requiring fresh top-level sidebar tabs per ticket or unattended headless terminal execution (`agy-matt spawn --frontier --auto`), while new parallel-orchestration investment targets DAG-Aware Native Swarm.
 _Avoid_: Parallel shared-tree tab spawning as primary engine, deleting `spawner.py` prematurely, expanding `spawner.py` feature scope
+
+**Work-Type Dynamic Model Tiering**:
+The native `/swarm` worker routing discipline that discovers live available models once at Wave 1 via `swarm{action: "models"}` and assigns workers across two capability tiers—a Fast/Executor tier for standard vertical/leaf tickets and a Strong/Reasoning tier (`inherit`) for the Swarm Coordinator, high-risk tickets (Foundation-First schema/migrations, Domain A/B attack surfaces, complex concurrency/state machines), and Lazy `@verifier` workers—with graceful fallback to `inherit` and zero hardcoded vendor model identifiers.
+_Avoid_: Hardcoded vendor model IDs, uniform heavy-model worker sprawl, always-omit-model swarm routing
+
+**In-Place Worker Escalation**:
+The native `/swarm` recovery protocol using `swarm{action: "model"}` to upgrade a Fast/Executor-tier `@author` worker in-place to the Strong/Reasoning tier after a single reasoning-driven verification failure, preserving conversation context and isolated worktree progress without invoking `swarm{action: "kill"}` while remaining bounded by the two-failure Attack-the-Premise circuit breaker.
+_Avoid_: Kill-and-respawn model upgrade, blind fast-tier retry thrashing, bypassing two-failure circuit breaker
 
