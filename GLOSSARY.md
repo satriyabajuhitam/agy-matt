@@ -959,8 +959,8 @@ The standardized 3-bullet Markdown list (`- 📊 **Progress**: ...`, `- 🛠️ 
 _Avoid_: Unstructured ad-hoc status prose, single-newline non-bullet blocks that collapse onto one line, recycling prior turn ticket links without querying live state
 
 **DAG-Aware Native Swarm**:
-The primary multi-wave parallel execution protocol combining Antigravity's native `/swarm` (`workspace: "share"`) with `agy-matt` DAG state management (`state.json`, `agy-matt claim`, `agy-matt resolve`, and `agy-matt status --json`), packaged as a focused reference playbook (`skills/to-tickets/references/swarm-dag-playbook.md`) rather than a separate skill, auto-chaining orthogonal waves (Wave 1 to Wave N) up to an advisory `<= 8`-ticket soft cap before handing off to `/code-review --fix`.
-_Avoid_: Generic ungrounded `/swarm`, custom 28th `/swarm-dag` skill, manual per-wave operator report-back
+The primary multi-wave parallel execution protocol combining Antigravity's native `/swarm` (`workspace: "share"`) in a fresh tab with `agy-matt` DAG state management (`state.json`, `agy-matt claim`, `agy-matt resolve`, and `agy-matt status --json`), packaged as a focused reference playbook (`skills/to-tickets/references/swarm-dag-playbook.md`) rather than a separate skill, auto-chaining orthogonal waves (Wave 1 to Wave N) up to an advisory `<= 8`-ticket soft cap before reporting `DAG_COMPLETE` back to the Command Center tab (Strict CC Hub).
+_Avoid_: Generic ungrounded `/swarm`, custom 28th `/swarm-dag` skill, emitting `/code-review --fix` directly inside the `/swarm` tab, running `/swarm` inside the Command Center tab
 
 **Worktree-Commit-Then-Land Contract**:
 The ownership boundary governing isolated `workspace: "share"` workers inside a DAG-Aware Native Swarm: each `@author` worker commits verified TDD changes atomically on its isolated worktree branch (without calling `agy-matt resolve`), while the Swarm Coordinator merges or cherry-picks the branch onto `feat/<feature-slug>`, passes the physical Double-Verification Gate on `HEAD`, executes `agy-matt resolve`, and only then terminates the worker via `swarm{action: "kill"}`.

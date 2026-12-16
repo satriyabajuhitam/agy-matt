@@ -1,7 +1,7 @@
 # ADR 0066: Work-Type Dynamic Model Tiering and In-Place Escalation for Native `/swarm`
 
 ## Status
-Accepted — Amends [ADR 0065](./0065-dag-aware-native-swarm-orchestration-and-model-mode-guidance.md) Decision #5 (Swarm Worker Model Routing) while preserving ADR 0065's Single Strong Model Coordinator guidance and `agents/*.md` `model: inherit` invariant.
+Accepted — Amends [ADR 0065](./0065-dag-aware-native-swarm-orchestration-and-model-mode-guidance.md) Decision #3 (`DAG_COMPLETE` Handoff) and Decision #5 (Swarm Worker Model Routing) while preserving ADR 0065's Single Strong Model Coordinator guidance and `agents/*.md` `model: inherit` invariant.
 
 ## Context
 Under [ADR 0065](./0065-dag-aware-native-swarm-orchestration-and-model-mode-guidance.md), `/swarm` Coordinators run on a **Single Strong Model** (e.g., Gemini 4 Neon) to avoid redundant Plan-Execute handoffs on every swarm board message, while `swarm{action: "add"}` defaulted to omitting `model` (`inherit`) unless the operator explicitly requested a faster tier. In practice, this caused every parallel `@author` worker—including routine vertical/leaf implementation tickets, tests, UI/CLI slices, and `[PRUNE]` cleanups—to inherit the Coordinator's heavy reasoning model, losing the speed and quota efficiency that single-session `/implement` already achieves through Antigravity Orchestrator Mode (Planner + fast Executor).
@@ -33,10 +33,14 @@ Under [ADR 0065](./0065-dag-aware-native-swarm-orchestration-and-model-mode-guid
    - Routing precedence is strictly deterministic:
      `Explicit Operator Override` > `Coordinator High-Risk Floor (Domain A/B attack surfaces or Foundation-First schema/migrations auto-elevate to strong)` > `Ticket **Model Tier:** Hint` > `Default fast (standard leaf @author)`.
 
-5. **Model-Picker Handoff Tip & Swarm Board Observability**:
-   - When `/to-tickets` emits the multi-ticket `/swarm` starter block (frontier `>= 2`), it includes a single concise model-picker tip immediately above the 4-backtick fence reminding the operator to run the `/swarm` tab on a **Single Strong Model** (avoiding Antigravity Orchestrator double-orchestration because worker tiering is handled dynamically by the playbook), while preserving copy-paste purity of the 4-backtick block across `skills/to-tickets/SKILL.md`, `skills/to-tickets/references/command-center-routing-and-cockpit.md`, and `skills/ask-matt/references/STARTER-PROMPTS.md`.
+5. **Fresh-Tab Model-Picker Handoff Tip & Swarm Board Observability**:
+   - When `/to-tickets` emits the multi-ticket `/swarm` starter block (frontier `>= 2`), it includes a single concise model-picker tip immediately above the 4-backtick fence reminding the operator to open a **fresh tab** on a **Single Strong Model (`Neon`)** (never inside the Command Center tab, and avoiding Antigravity Orchestrator double-orchestration because worker tiering across `{Neon, Hydrogen}` is handled dynamically by the playbook), while preserving copy-paste purity of the 4-backtick block across `skills/to-tickets/SKILL.md`, `skills/to-tickets/references/command-center-routing-and-cockpit.md`, and `skills/ask-matt/references/STARTER-PROMPTS.md`.
    - `skills/ask-matt/SKILL.md` Section 6 sharpens the explicit contrast between **Antigravity Orchestrator Mode** (single-session `/implement`, `/implement --direct`, `/lite`, `/diagnosing-bugs`) and **Single Strong Model + Work-Type Dynamic Model Tiering** (`/swarm`), adding zero bytes to `rules/AGENTS.md`.
    - During each wave dispatch (and upon any in-place escalation), the Coordinator logs the resolved worker model tier assignments directly on the swarm board (e.g., `ticket-01 -> strong (Neon / inherit)`, `ticket-02 -> fast (Hydrogen)`, or `ticket-02 escalated fast (Hydrogen) -> strong (Neon)`) without mutating `.scratch/<slug>/state.json` schema.
+
+6. **Strict Command Center Hub (`DAG_COMPLETE` Report-Back — Amends ADR 0065 Decision #3)**:
+   - Because `/swarm` runs in an isolated fresh tab to protect the Command Center context window, upon reaching `DAG_COMPLETE` (all tickets landed on `feat/<feature-slug>` and resolved via `agy-matt resolve`, leaving `.scratch/<slug>/state.json` and `task-graph.md` synchronized at `N/N resolved`), the Swarm Coordinator MUST NOT emit `/code-review --fix` or any downstream starter prompt block inside the `/swarm` tab.
+   - Instead, restoring [ADR 0044](./0044-command-center-prompt-exclusivity-and-worker-termination-protocol.md) Command Center Prompt Exclusivity across both `/implement` and `/swarm`, the Coordinator emits a concise `DAG_COMPLETE` completion summary (`N/N` tickets resolved, landed commits, model-tier summary) and directs the operator back to the **Command Center (CC) tab**, where CC queries live `.agents/plugins/agy-matt/scripts/agy-matt status --json --feature <slug>` and owns Stage III routing (`/code-review --fix` -> Dual-Domain Security Gate -> `/pr`).
 
 ## Considered Options
 - **Retain Default `inherit` for All `/swarm` Workers (Rejected)**: Forces every parallel leaf ticket onto the heavy Coordinator model unless operators manually repeat override instructions every session.
