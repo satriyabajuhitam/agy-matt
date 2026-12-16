@@ -815,7 +815,7 @@ The calibrated Antigravity 2.x execution model pairing native `/swarm` (`workspa
 _Avoid_: Unisolated parallel tabs on shared working tree, single-ticket wakeup thrashing, interactive mutations inside `run_workflow`
 
 **Inherit-First Model Policy**:
-The default model routing invariant requiring all bundled subagents (`agents/*.md`) and spawned worker sessions to inherit the operator's active model tier without hardcoded legacy pins (`pro`/`flash`), reserving explicit model selection strictly for opt-in CLI overrides.
+The default model routing invariant requiring all bundled subagents (`agents/*.md`) and `/implement-spawn` fallback sessions to inherit the operator's active model tier without hardcoded legacy pins (`pro`/`flash`), reserving explicit model selection for opt-in CLI overrides and native `/swarm` **Work-Type Dynamic Model Tiering** via `swarm{action: "models"}`.
 _Avoid_: Hardcoded legacy tier pinning, silent model downgrading, forced `--model=flash` default
 
 **Unified Plugin CLI**:
@@ -959,8 +959,8 @@ The standardized 3-bullet Markdown list (`- 📊 **Progress**: ...`, `- 🛠️ 
 _Avoid_: Unstructured ad-hoc status prose, single-newline non-bullet blocks that collapse onto one line, recycling prior turn ticket links without querying live state
 
 **DAG-Aware Native Swarm**:
-The primary multi-wave parallel execution protocol combining Antigravity's native `/swarm` (`workspace: "share"`) with `agy-matt` DAG state management (`state.json`, `agy-matt claim`, `agy-matt resolve`, and `agy-matt status --json`), packaged as a focused reference playbook (`skills/to-tickets/references/swarm-dag-playbook.md`) rather than a separate skill, auto-chaining orthogonal waves (Wave 1 to Wave N) up to an advisory `<= 8`-ticket soft cap before handing off to `/code-review --fix`.
-_Avoid_: Generic ungrounded `/swarm`, custom 28th `/swarm-dag` skill, manual per-wave operator report-back
+The primary multi-wave parallel execution protocol combining Antigravity's native `/swarm` (`workspace: "share"`) in a fresh tab with `agy-matt` DAG state management (`state.json`, `agy-matt claim`, `agy-matt resolve`, and `agy-matt status --json`), packaged as a focused reference playbook (`skills/to-tickets/references/swarm-dag-playbook.md`) rather than a separate skill, auto-chaining orthogonal waves (Wave 1 to Wave N) up to an advisory `<= 8`-ticket soft cap before reporting `DAG_COMPLETE` back to the Command Center tab (Strict CC Hub).
+_Avoid_: Generic ungrounded `/swarm`, custom 28th `/swarm-dag` skill, emitting `/code-review --fix` directly inside the `/swarm` tab, running `/swarm` inside the Command Center tab
 
 **Worktree-Commit-Then-Land Contract**:
 The ownership boundary governing isolated `workspace: "share"` workers inside a DAG-Aware Native Swarm: each `@author` worker commits verified TDD changes atomically on its isolated worktree branch (without calling `agy-matt resolve`), while the Swarm Coordinator merges or cherry-picks the branch onto `feat/<feature-slug>`, passes the physical Double-Verification Gate on `HEAD`, executes `agy-matt resolve`, and only then terminates the worker via `swarm{action: "kill"}`.
@@ -973,4 +973,12 @@ _Avoid_: Confusing Antigravity's model-selector Orchestrator with `/implement`'s
 **Maintenance-Only Spawner Fallback**:
 The frozen operational posture of `/implement-spawn` (`scripts/agy_matt/spawner.py`) retained for backward compatibility and bugfixes only, reserved specifically for long sequential DAGs (`> 8` tickets) requiring fresh top-level sidebar tabs per ticket or unattended headless terminal execution (`agy-matt spawn --frontier --auto`), while new parallel-orchestration investment targets DAG-Aware Native Swarm.
 _Avoid_: Parallel shared-tree tab spawning as primary engine, deleting `spawner.py` prematurely, expanding `spawner.py` feature scope
+
+**Work-Type Dynamic Model Tiering**:
+The native `/swarm` worker routing discipline that discovers live available models once at Wave 1 via `swarm{action: "models"}` and assigns workers strictly within the `{Neon, Hydrogen}` model-family allowlist (explicitly excluding `Carbon`, `Sonnet`, and `Opus`) across two capability tiers—the Fast/Executor tier (`Hydrogen`) for standard vertical/leaf tickets and the Strong/Reasoning tier (`Neon` / `inherit`) for the Swarm Coordinator, high-risk tickets (Foundation-First schema/migrations, Domain A/B attack surfaces, complex concurrency/state machines), and Lazy `@verifier` workers—with graceful fallback to `inherit` and zero hardcoded versioned vendor model IDs.
+_Avoid_: Hardcoded versioned vendor model IDs, selecting Carbon/Sonnet/Opus for swarm workers, uniform heavy-model worker sprawl, always-omit-model swarm routing
+
+**In-Place Worker Escalation**:
+The native `/swarm` recovery protocol using `swarm{action: "model"}` to upgrade a Fast/Executor-tier (`Hydrogen`) `@author` worker in-place to the Strong/Reasoning tier (`Neon`) after a single reasoning-driven verification failure, preserving conversation context and isolated worktree progress without invoking `swarm{action: "kill"}` and without ever escalating to excluded families (`Carbon`, `Sonnet`, `Opus`), while remaining bounded by the two-failure Attack-the-Premise circuit breaker.
+_Avoid_: Kill-and-respawn model upgrade, escalating to Carbon/Sonnet/Opus, blind fast-tier retry thrashing, bypassing two-failure circuit breaker
 

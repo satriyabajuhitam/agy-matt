@@ -32,6 +32,18 @@ from scripts.internal.verify_integrity import (
     run_integrity_check,
 )
 
+FORBIDDEN_VENDOR_MODEL_SLUGS: tuple[str, ...] = (
+    "gemini-2",
+    "gemini-3",
+    "gemini-4",
+    "claude-3",
+    "claude-4",
+    "gpt-4",
+    "gpt-5",
+    'Model: "pro"',
+    "--model=flash",
+)
+
 
 class TestFrontmatterParser(unittest.TestCase):
     def setUp(self) -> None:
@@ -4522,10 +4534,10 @@ class TestUpstreamShapingAndRuleGuardrails(unittest.TestCase):
 
 
 class TestModelModeGuidanceAndSpawnerFreeze(unittest.TestCase):
-    """[MODEL-GUIDE-01] [MODEL-GUIDE-02] [ERR-MODEL-GUIDE-01] [EDGE-MODEL-GUIDE-01] [SPAWN-FREEZE-01]"""
+    """[MODEL-GUIDE-01] [MODEL-GUIDE-02] [ERR-MODEL-GUIDE-01] [ERR-MODEL-GUIDE-02] [EDGE-MODEL-GUIDE-01] [SPAWN-FREEZE-01]"""
 
     def test_model_guide_01_centralized_model_mode_and_swarm_fit_matrix(self) -> None:
-        """[MODEL-GUIDE-01] ask-matt centralizes Antigravity Model Mode Guidance and Multi-Phase /swarm Fit Matrix."""
+        """[MODEL-GUIDE-01] ask-matt contrasts Orchestrator Mode vs Single Strong Model + Dynamic Model Tiering."""
         ask_matt = (REPO_ROOT / "skills" / "ask-matt" / "SKILL.md").read_text(encoding="utf-8")
 
         for token in (
@@ -4535,7 +4547,15 @@ class TestModelModeGuidanceAndSpawnerFreeze(unittest.TestCase):
             "/lite",
             "/diagnosing-bugs",
             "Single Strong Model",
+            "Work-Type Dynamic Model Tiering",
             "/swarm",
+            "fresh tab",
+            "Neon",
+            "Hydrogen",
+            "{Neon, Hydrogen}",
+            "Carbon",
+            "Sonnet",
+            "Opus",
             "/grill-with-docs",
             "/to-spec",
             "/to-tickets",
@@ -4543,7 +4563,10 @@ class TestModelModeGuidanceAndSpawnerFreeze(unittest.TestCase):
             "/security-audit",
             'swarm{action: "add"}',
             'swarm{action: "models"}',
+            'swarm{action: "model"}',
             "inherit",
+            "High-Risk",
+            "@verifier",
             "Multi-Phase `/swarm` Fit Matrix",
             "High-Value `/swarm` Fits",
             "Avoid `/swarm`",
@@ -4569,7 +4592,7 @@ class TestModelModeGuidanceAndSpawnerFreeze(unittest.TestCase):
             self.assertEqual(data.get("model"), "inherit", f"{af.name} must remain model: inherit")
             self.assertEqual(fv.validate_agent(af), [])
 
-        for rel in ("skills/ask-matt/SKILL.md", "skills/implement-spawn/SKILL.md"):
+        for rel in ("skills/ask-matt/SKILL.md", "skills/to-tickets/SKILL.md", "skills/implement-spawn/SKILL.md"):
             skill_path = REPO_ROOT / rel
             self.assertLessEqual(len(skill_path.read_bytes()), 24000, f"{rel} exceeds 24,000 UTF-8 bytes")
             self.assertEqual(fv.validate_skill(skill_path), [])
@@ -4639,31 +4662,41 @@ class TestModelModeGuidanceAndSpawnerFreeze(unittest.TestCase):
             self.assertIn("RULE_SIZE_LIMIT_EXCEEDED", proc.stdout + proc.stderr)
 
     def test_edge_model_guide_01_dynamic_swarm_models_and_zero_hardcoded_vendor_ids(self) -> None:
-        """[EDGE-MODEL-GUIDE-01] Dynamic swarm{action: 'models'} override and zero hardcoded vendor model IDs."""
+        """[EDGE-MODEL-GUIDE-01] [ERR-MODEL-GUIDE-02] Dynamic {Neon, Hydrogen} tiering, exclusion, safe inherit fallback, no Orchestrator for /swarm, and zero vendor slugs."""
         ask_matt = (REPO_ROOT / "skills" / "ask-matt" / "SKILL.md").read_text(encoding="utf-8")
+        starter = (REPO_ROOT / "skills" / "ask-matt" / "references" / "STARTER-PROMPTS.md").read_text(encoding="utf-8")
+        to_tickets = (REPO_ROOT / "skills" / "to-tickets" / "SKILL.md").read_text(encoding="utf-8")
+        cockpit = (REPO_ROOT / "skills" / "to-tickets" / "references" / "command-center-routing-and-cockpit.md").read_text(encoding="utf-8")
+        playbook = (REPO_ROOT / "skills" / "to-tickets" / "references" / "swarm-dag-playbook.md").read_text(encoding="utf-8")
         implement_spawn = (REPO_ROOT / "skills" / "implement-spawn" / "SKILL.md").read_text(encoding="utf-8")
 
         self.assertIn('swarm{action: "models"}', ask_matt)
+        self.assertIn('swarm{action: "model"}', ask_matt)
+        self.assertIn("{Neon, Hydrogen}", ask_matt)
         self.assertRegex(ask_matt, r"omitting\s+`model`\s*\(`inherit`\)")
+        self.assertRegex(ask_matt, r"(?is)exclud(?:e|ing)[^.\n]*Carbon[^.\n]*Sonnet[^.\n]*Opus")
+        self.assertRegex(ask_matt, r"(?is)(?:never|avoid|not)[^.\n]*Orchestrator Mode[^.\n]*/swarm")
+        self.assertNotRegex(ask_matt, r"(?is)Recommended for[^.\n]*/swarm[^.\n]*Orchestrator Mode")
 
-        forbidden_ids = (
-            "gemini-2",
-            "gemini-3",
-            "gemini-4",
-            "claude-3",
-            "claude-4",
-            "gpt-4",
-            "gpt-5",
-            'Model: "pro"',
-            "--model=flash",
-        )
-        targets = [("skills/ask-matt/SKILL.md", ask_matt), ("skills/implement-spawn/SKILL.md", implement_spawn)]
+        targets = [
+            ("skills/ask-matt/SKILL.md", ask_matt),
+            ("skills/ask-matt/references/STARTER-PROMPTS.md", starter),
+            ("skills/to-tickets/SKILL.md", to_tickets),
+            ("skills/to-tickets/references/command-center-routing-and-cockpit.md", cockpit),
+            ("skills/to-tickets/references/swarm-dag-playbook.md", playbook),
+            ("skills/implement-spawn/SKILL.md", implement_spawn),
+        ]
         for af in sorted((REPO_ROOT / "agents").glob("*.md")):
             targets.append((f"agents/{af.name}", af.read_text(encoding="utf-8")))
 
         for label, text in targets:
-            for forbidden in forbidden_ids:
-                self.assertNotIn(forbidden, text, f"Forbidden hardcoded model token {forbidden!r} in {label}")
+            lowered_text = text.lower()
+            for forbidden in FORBIDDEN_VENDOR_MODEL_SLUGS:
+                self.assertNotIn(
+                    forbidden.lower(),
+                    lowered_text,
+                    f"Forbidden hardcoded model token {forbidden!r} in {label}",
+                )
 
     def test_spawn_freeze_01_maintenance_only_fallback_and_preserved_constraints(self) -> None:
         """[SPAWN-FREEZE-01] Both ask-matt and implement-spawn classify /implement-spawn as maintenance-only fallback."""
@@ -4690,16 +4723,59 @@ class TestModelModeGuidanceAndSpawnerFreeze(unittest.TestCase):
 
 
 class TestDualHandoffWiringAndArchitectureSync(unittest.TestCase):
-    """Structural, navigation, link, and parity tests for Ticket 03 (dag-aware-native-swarm)."""
+    """Structural, navigation, link, and parity tests for Dual Handoff, Dynamic Tiering, and Architecture Sync."""
 
     @staticmethod
-    def _extract_four_backtick_swarm_block(text: str) -> str:
-        matches = re.findall(r"^([ \t]*)````[^\n]*\n(.*?)^\1````", text, flags=re.DOTALL | re.MULTILINE)
-        for _indent, block in matches:
-            dedented = textwrap.dedent(block).strip()
+    def _extract_four_backtick_swarm_block_and_tip(text: str) -> tuple[str, str]:
+        pattern = re.compile(r"^([ \t]*)````[^\n]*\n(.*?)^\1````", flags=re.DOTALL | re.MULTILINE)
+        for match in pattern.finditer(text):
+            dedented = textwrap.dedent(match.group(2)).strip()
             if dedented.startswith("/swarm") or "\n/swarm\n" in dedented:
-                return dedented
-        return ""
+                prefix_lines = [ln.strip() for ln in text[: match.start()].splitlines() if ln.strip()]
+                tip_line = prefix_lines[-1] if prefix_lines else ""
+                return tip_line, dedented
+        return "", ""
+
+    @staticmethod
+    def _audit_swarm_handoff_parity(docs: dict[str, str]) -> list[str]:
+        """Return validation errors if tip placement, fence parity, stale directives, or vendor slugs fail."""
+        errors: list[str] = []
+        forbidden_inside_fence = (
+            "omitting model so workers inherit",
+            "omitting `model` so workers `inherit`",
+            "/code-review --fix",
+            "/implement-spawn",
+            "fresh tab",
+            "Single Strong Model",
+            "Orchestrator Mode",
+            "Model-Picker Tip",
+        )
+        tips: dict[str, str] = {}
+        blocks: dict[str, str] = {}
+        for name, content in docs.items():
+            lowered_content = content.lower()
+            for slug in FORBIDDEN_VENDOR_MODEL_SLUGS:
+                if slug.lower() in lowered_content:
+                    errors.append(f"HARDCODED_VENDOR_SLUG:{name}:{slug}")
+            tip, block = TestDualHandoffWiringAndArchitectureSync._extract_four_backtick_swarm_block_and_tip(content)
+            if not block:
+                errors.append(f"MISSING_SWARM_BLOCK:{name}")
+                continue
+            tips[name] = tip
+            blocks[name] = block
+            if not tip or "Model-Picker Tip" not in tip or "fresh tab" not in tip or "Neon" not in tip or "Orchestrator Mode" not in tip:
+                errors.append(f"MISSING_OR_INVALID_PRE_FENCE_TIP:{name}:{tip!r}")
+            for token in forbidden_inside_fence:
+                if token in block:
+                    errors.append(f"FORBIDDEN_INSIDE_FENCE:{name}:{token}")
+
+        unique_blocks = set(blocks.values())
+        if len(unique_blocks) > 1:
+            errors.append("SWARM_BLOCK_PARITY_MISMATCH")
+        unique_tips = set(tips.values())
+        if len(unique_tips) > 1:
+            errors.append("PRE_FENCE_TIP_PARITY_MISMATCH")
+        return errors
 
     def test_dual_eng_01_02_to_tickets_navigation_and_links(self) -> None:
         """[DUAL-ENG-01] [DUAL-ENG-02] Verified navigation, backlinks, byte caps, and relative links."""
@@ -4739,29 +4815,70 @@ class TestDualHandoffWiringAndArchitectureSync(unittest.TestCase):
             self.assertIn("maintenance-only fallback", text.lower(), f"Missing maintenance-only fallback in {label}")
 
     def test_dual_handoff_01_standardized_four_backtick_swarm_block_parity(self) -> None:
-        """[DUAL-HANDOFF-01] [EDGE-DUAL-HANDOFF-01] Standardized 4-backtick /swarm block matches across all 3 docs."""
+        """[DUAL-HANDOFF-01] [EDGE-DUAL-HANDOFF-01] Pre-fence tip and 4-backtick /swarm block match across all 3 docs."""
         paths = (
             REPO_ROOT / "skills" / "to-tickets" / "SKILL.md",
             REPO_ROOT / "skills" / "to-tickets" / "references" / "command-center-routing-and-cockpit.md",
             REPO_ROOT / "skills" / "ask-matt" / "references" / "STARTER-PROMPTS.md",
         )
-        extracted = {p.name: self._extract_four_backtick_swarm_block(p.read_text(encoding="utf-8")) for p in paths}
-        for name, block in extracted.items():
+        docs = {p.name: p.read_text(encoding="utf-8") for p in paths}
+        parity_errors = self._audit_swarm_handoff_parity(docs)
+        self.assertEqual(parity_errors, [], f"Dual Handoff parity audit failed: {parity_errors}")
+
+        for name, text in docs.items():
+            tip, block = self._extract_four_backtick_swarm_block_and_tip(text)
+            self.assertTrue(tip, f"Missing pre-fence tip line in {name}")
             self.assertTrue(block, f"Missing 4-backtick /swarm starter block in {name}")
-            self.assertIn("<feature-slug>", block)
-            self.assertIn(".scratch/<slug>/task-graph.md", block)
-            self.assertIn(".agents/plugins/agy-matt/skills/to-tickets/references/swarm-dag-playbook.md", block)
-            self.assertIn(".agents/plugins/agy-matt/scripts/agy-matt status --json --feature <slug>", block)
-            self.assertIn("DAG_COMPLETE", block)
-            self.assertNotIn("/implement-spawn", block)
+            for required in (
+                "<feature-slug>",
+                ".scratch/<slug>/task-graph.md",
+                ".agents/plugins/agy-matt/skills/to-tickets/references/swarm-dag-playbook.md",
+                ".agents/plugins/agy-matt/scripts/agy-matt status --json --feature <slug>",
+                'swarm{action: "models"}',
+                "{Neon, Hydrogen}",
+                "Carbon",
+                "Sonnet",
+                "Opus",
+                'swarm{action: "model"}',
+                "Hydrogen",
+                "Neon",
+                "Lazy Verifier Activation",
+                "DAG_COMPLETE",
+                "Command Center",
+            ):
+                self.assertIn(required, block, f"Missing {required!r} inside /swarm starter block of {name}")
 
-        blocks = list(extracted.values())
-        self.assertEqual(blocks[0], blocks[1], "to-tickets/SKILL.md and cockpit /swarm starter blocks must match")
-        self.assertEqual(blocks[0], blocks[2], "to-tickets/SKILL.md and STARTER-PROMPTS.md /swarm starter blocks must match")
-
-        to_tickets_text = paths[0].read_text(encoding="utf-8")
+        to_tickets_text = docs["SKILL.md"]
+        self.assertIn("**Model Tier:**", to_tickets_text)
+        self.assertIn("fast | strong", to_tickets_text)
         self.assertIn("/implement .scratch/<feature-slug>/issues/<NN>-<slug>.md", to_tickets_text)
         self.assertIn("suppress", to_tickets_text.lower())
+
+    def test_err_dual_handoff_02_parity_anti_leakage_and_slug_rejection(self) -> None:
+        """[ERR-DUAL-HANDOFF-02] Rejects fence drift, tip leakage inside fence, stale directives, and vendor slugs."""
+        valid_tip = '> **Model-Picker Tip:** Open a **fresh tab** on a **Single Strong Model (`Neon`)** (never inside Command Center or Antigravity Orchestrator Mode—worker tiering across `{Neon, Hydrogen}` is handled dynamically by the playbook).'
+        valid_block = "/swarm\nFeature: <feature-slug>\n1. Use `{Neon, Hydrogen}`."
+        base_doc = f"{valid_tip}\n````markdown\n{valid_block}\n````\n"
+
+        drifted_doc = f"{valid_tip}\n````markdown\n{valid_block}\nExtra line\n````\n"
+        self.assertIn("SWARM_BLOCK_PARITY_MISMATCH", self._audit_swarm_handoff_parity({"a": base_doc, "b": drifted_doc}))
+
+        leaked_doc = f"{valid_tip}\n````markdown\n/swarm\nOpen a fresh tab on Single Strong Model.\n````\n"
+        errs_leaked = self._audit_swarm_handoff_parity({"a": leaked_doc})
+        self.assertTrue(any(e.startswith("FORBIDDEN_INSIDE_FENCE:a:fresh tab") for e in errs_leaked))
+
+        stale_doc = f"{valid_tip}\n````markdown\n/swarm\nSpawn workers omitting model so workers inherit, then emit /code-review --fix.\n````\n"
+        errs_stale = self._audit_swarm_handoff_parity({"a": stale_doc})
+        self.assertTrue(any("omitting model so workers inherit" in e for e in errs_stale))
+        self.assertTrue(any("/code-review --fix" in e for e in errs_stale))
+
+        slug_doc = f"{valid_tip}\n````markdown\n/swarm\nUse gemini-4 here.\n````\n"
+        errs_slug = self._audit_swarm_handoff_parity({"a": slug_doc})
+        self.assertIn("HARDCODED_VENDOR_SLUG:a:gemini-4", errs_slug)
+
+        mixed_case_slug_doc = f"{valid_tip}\n````markdown\n/swarm\nUse Gemini-4 here.\n````\n"
+        errs_mixed_slug = self._audit_swarm_handoff_parity({"a": mixed_case_slug_doc})
+        self.assertIn("HARDCODED_VENDOR_SLUG:a:gemini-4", errs_mixed_slug)
 
     def test_err_dual_eng_01_navigation_backlink_anchor_and_line_ceiling(self) -> None:
         """[ERR-DUAL-ENG-01] Rejects missing backlink, heading anchor collision, and >250-line primary skills."""
@@ -4855,8 +4972,8 @@ class TestDualHandoffWiringAndArchitectureSync(unittest.TestCase):
             _, size_errs = mv.validate_rule_size_limit(root)
             self.assertTrue(any(e.category == "RULE_SIZE_LIMIT_EXCEEDED" for e in size_errs))
 
-    def test_architecture_and_project_state_track_70_sync(self) -> None:
-        """[SPAWN-FREEZE-01] ARCHITECTURE.md and PROJECT_STATE.md reflect Track 70, ADR 0065, and spawner freeze."""
+    def test_architecture_and_project_state_track_70_and_71_sync(self) -> None:
+        """[SPAWN-FREEZE-01] ARCHITECTURE.md and PROJECT_STATE.md reflect Track 70, Track 71, ADR 0065/0066, and spawner freeze."""
         arch = (REPO_ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
         state = (REPO_ROOT / "PROJECT_STATE.md").read_text(encoding="utf-8")
         adr_count = len(list((REPO_ROOT / "docs" / "adr").glob("*.md")))
@@ -4864,11 +4981,17 @@ class TestDualHandoffWiringAndArchitectureSync(unittest.TestCase):
         self.assertIn("swarm-dag-playbook.md", arch)
         self.assertIn("maintenance-only fallback", arch.lower())
         self.assertIn("skills/ask-matt/SKILL.md", arch)
+        self.assertIn("{Neon, Hydrogen}", arch)
+        self.assertIn('swarm{action: "model"}', arch)
+        self.assertIn("0066", arch)
 
         self.assertIn(f"ADRs (`{adr_count}` records:", state)
         self.assertIn("Track 70", state)
+        self.assertIn("Track 71", state)
         self.assertIn("dag-aware-native-swarm", state)
+        self.assertIn("swarm-dynamic-model-tiering", state)
         self.assertIn("0065", state)
+        self.assertIn("0066", state)
         self.assertIn("maintenance-only", state.lower())
 
 

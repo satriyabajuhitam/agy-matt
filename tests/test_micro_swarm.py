@@ -18,6 +18,7 @@ from scripts.internal.verify_integrity import (
     FrontmatterValidator,
     LinkIntegrityValidator,
 )
+from tests.test_verify_integrity import FORBIDDEN_VENDOR_MODEL_SLUGS
 
 
 class TestPruneMultiWorkerSplitAndMandatoryReview(unittest.TestCase):
@@ -321,8 +322,13 @@ class TestDagAwareNativeSwarmPlaybookAndWorktreeContract(unittest.TestCase):
         self.assertIn('swarm{action: "models"}', playbook)
         self.assertRegex(
             playbook,
-            r"(?is)default\s+to\s+`?inherit`?.*?omitting\s+`?model`?",
-            "Playbook must keep workers on inherit by omitting model by default",
+            r"(?is)\{Neon,\s*Hydrogen\}.*?swarm\{action:\s*\"model\"",
+            "Playbook must define {Neon, Hydrogen} dynamic tiering and in-place swarm model escalation",
+        )
+        self.assertRegex(
+            playbook,
+            r"(?is)log.*?swarm\s+board.*?state\.json",
+            "Playbook must log resolved tier assignments on the swarm board without mutating state.json",
         )
 
         nav_errors = self.frontmatter_validator.validate_skill_reference_navigation(
@@ -426,7 +432,7 @@ class TestDagAwareNativeSwarmPlaybookAndWorktreeContract(unittest.TestCase):
         )
 
     def test_swarm_wave_01_multi_wave_auto_chaining_fast_path_and_dag_complete(self) -> None:
-        """[SWARM-WAVE-01] Documents Wave 1..N auto-chaining, <= 8 soft cap, clean 2-ticket Fast Path, and 4-backtick /code-review --fix."""
+        """[SWARM-WAVE-01] Documents Wave 1..N auto-chaining, <= 8 soft cap, clean 2-ticket Fast Path, and Strict CC Hub report-back."""
         playbook = self._read_playbook()
         self.assertRegex(playbook, r"Wave 1.*Wave N")
         self.assertIn("agy-matt status --json --feature <slug>", playbook)
@@ -435,10 +441,24 @@ class TestDagAwareNativeSwarmPlaybookAndWorktreeContract(unittest.TestCase):
         self.assertIn("<= 1", playbook)
         self.assertIn("100% Deep Verification", playbook)
         self.assertIn("DAG_COMPLETE", playbook)
+
+        handoff_sec = self._extract_section(playbook, "Multi-Wave Auto-Chaining & DAG Complete Handoff")
+        self.assertIn("state.json", handoff_sec)
+        self.assertIn("task-graph.md", handoff_sec)
         self.assertRegex(
+            handoff_sec,
+            r"(?is)Command Center\s*\(CC\)\s*tab",
+            "DAG_COMPLETE handoff must direct the operator back to the Command Center (CC) tab",
+        )
+        self.assertRegex(
+            handoff_sec,
+            r"(?is)(?:prohibit|forbid|never).*?/code-review --fix.*?(?:starter prompt|inside the `/swarm` tab)",
+            "DAG_COMPLETE handoff must prohibit emitting /code-review --fix or downstream starter prompts inside /swarm",
+        )
+        self.assertNotRegex(
             playbook,
-            r"````bash\s*\n\s*/code-review --fix\s*\n\s*````",
-            "Playbook must conclude DAG_COMPLETE with 1-line /code-review --fix in a 4-backtick bash block",
+            r"````(?:bash|markdown)?\s*\n\s*/code-review --fix\s*\n\s*````",
+            "Playbook must NOT emit a 4-backtick /code-review --fix starter block",
         )
 
     def test_err_swarm_dag_01_merge_conflict_abort_and_isolated_resolution(self) -> None:
@@ -505,6 +525,124 @@ class TestDagAwareNativeSwarmPlaybookAndWorktreeContract(unittest.TestCase):
             "Playbook must emit > 8 ticket advisory recommending /implement-spawn or wave-batched /swarm without hard-aborting",
         )
 
+    def test_tier_disc_01_and_tier_route_01_proactive_discovery_matrix_and_board_logging(self) -> None:
+        """[TIER-DISC-01][TIER-ROUTE-01] Enforces Wave-1 {Neon, Hydrogen} discovery, 2-tier routing matrix, and board logging."""
+        playbook = self._read_playbook()
+        tier_sec = self._extract_section(playbook, "Work-Type Dynamic Model Tiering & In-Place Escalation")
+        for tag in ("[TIER-DISC-01]", "[TIER-ROUTE-01]"):
+            self.assertIn(tag, tier_sec)
+
+        self.assertRegex(
+            tier_sec,
+            r'(?is)Wave[- ]?1.*?swarm\{action:\s*"models"\}.*?\{Neon,\s*Hydrogen\}',
+            "Playbook must call swarm{action: 'models'} once at Wave 1 within {Neon, Hydrogen}",
+        )
+        self.assertIn('model: "<resolved-hydrogen>"', tier_sec)
+        for leaf_signal in ("Given/When/Then", "CRUD", "CLI", "[PRUNE]", "[SUBTRACT]"):
+            self.assertIn(leaf_signal, tier_sec, f"Fast tier must cover leaf signal: {leaf_signal}")
+        for risk_signal in (
+            "Foundation-First",
+            "Domain A/B",
+            "auth",
+            "middleware",
+            "scripts/*.py",
+            "hooks.json",
+            "concurrency",
+            "Lazy `@verifier`",
+        ):
+            self.assertIn(risk_signal, tier_sec, f"Strong tier must cover high-risk signal: {risk_signal}")
+
+        for log_example in (
+            "ticket-01 -> strong (Neon / inherit)",
+            "ticket-02 -> fast (Hydrogen)",
+            "ticket-02 escalated fast (Hydrogen) -> strong (Neon)",
+        ):
+            self.assertIn(log_example, tier_sec, f"Playbook must document board tier log format: {log_example}")
+        self.assertIn("SCHEMA_VERSION == 2", tier_sec)
+
+    def test_tier_esc_01_and_edge_tier_breaker_01_in_place_escalation_and_circuit_breaker(self) -> None:
+        """[TIER-ESC-01][EDGE-TIER-BREAKER-01] Enforces Hydrogen->Neon in-place escalation, trivial lint stay-fast, and 2-failure breaker."""
+        playbook = self._read_playbook()
+        tier_sec = self._extract_section(playbook, "Work-Type Dynamic Model Tiering & In-Place Escalation")
+        for tag in ("[TIER-ESC-01]", "[EDGE-TIER-BREAKER-01]"):
+            self.assertIn(tag, tier_sec)
+
+        self.assertRegex(
+            tier_sec,
+            r'(?is)swarm\{action:\s*"model",\s*name:\s*"ticket-<NN>",\s*model:\s*"<resolved-neon>"\}',
+            "Playbook must escalate in-place via swarm{action: 'model'} to <resolved-neon>",
+        )
+        self.assertRegex(
+            tier_sec,
+            r'(?is)(?:never|forbid).*?swarm\{action:\s*"kill"\}.*?escalat',
+            "Playbook must forbid calling swarm kill during in-place escalation",
+        )
+        self.assertRegex(
+            tier_sec,
+            r"(?is)trivial\s+syntax/lint/import\s+typos?.*?remain\s+on\s+`?Hydrogen`?",
+            "Trivial syntax/lint/import typos on retry cycle 1 must remain on Hydrogen",
+        )
+        self.assertRegex(
+            tier_sec,
+            r"(?is)second\s+consecutive.*?Attack-the-Premise.*?agy-matt claim <NN> --unclaim --feature <slug>",
+            "Second consecutive failure must trip Attack-the-Premise circuit breaker with --unclaim",
+        )
+
+    def test_err_tier_excl_01_and_err_tier_floor_01_safe_degradation_and_routing_precedence(self) -> None:
+        """[ERR-TIER-EXCL-01][ERR-TIER-FLOOR-01] Excludes Carbon/Sonnet/Opus, degrades safely to inherit, and enforces precedence."""
+        playbook = self._read_playbook()
+        tier_sec = self._extract_section(playbook, "Work-Type Dynamic Model Tiering & In-Place Escalation")
+        for tag in ("[ERR-TIER-EXCL-01]", "[ERR-TIER-FLOOR-01]"):
+            self.assertIn(tag, tier_sec)
+
+        for excluded in ("Carbon", "Sonnet", "Opus"):
+            self.assertRegex(
+                tier_sec,
+                rf"(?is)(?:never|exclude|forbid).*?{excluded}",
+                f"Playbook must explicitly exclude {excluded} from auto-selection",
+            )
+        self.assertRegex(
+            tier_sec,
+            r'(?is)swarm\{action:\s*"models"\}`?\s*fails.*?empty.*?omits\s+`?Hydrogen`?.*?inherit',
+            "Playbook must degrade safely to inherit when swarm models fails, returns empty, or omits Hydrogen",
+        )
+        self.assertRegex(
+            tier_sec,
+            r"(?is)`?Neon`?\s+is\s+(?:missing|unavailable).*?remain\s+safely\s+on.*?current\s+tier",
+            "Missing Neon during escalation must remain safely on current tier without kill",
+        )
+        self.assertRegex(
+            tier_sec,
+            r"Explicit Operator Override.*?Coordinator High-Risk Floor.*?Ticket `\*\*Model Tier:\*\*` Hint.*?Default `fast`",
+            "Playbook must enforce deterministic routing precedence chain",
+        )
+        self.assertRegex(
+            tier_sec,
+            r"(?is)invalid/excluded.*?hint.*?never\s+forward(?:ed|ing)\s+raw",
+            "Playbook must ignore invalid/excluded **Model Tier:** hints and never forward raw values",
+        )
+
+    def test_err_swarm_dag_03_and_edge_swarm_dag_03_no_vendor_slugs_and_strong_lazy_verifier(self) -> None:
+        """[ERR-SWARM-DAG-03][EDGE-SWARM-DAG-03] Bans hardcoded vendor slugs and keeps Lazy @verifier on Strong tier."""
+        playbook = self._read_playbook()
+        self.assertIn("[ERR-SWARM-DAG-03]", playbook)
+        self.assertIn("[EDGE-SWARM-DAG-03]", playbook)
+
+        lowered_playbook = playbook.lower()
+        for slug in FORBIDDEN_VENDOR_MODEL_SLUGS:
+            self.assertNotIn(
+                slug.lower(),
+                lowered_playbook,
+                f"swarm-dag-playbook.md must not contain hardcoded vendor slug: {slug}",
+            )
+
+        verifier_sec = self._extract_section(playbook, "Risk-Gated Lazy Verifier & Clean Leaf Fast Path")
+        self.assertRegex(
+            verifier_sec,
+            r"(?is)Lazy\s+`?@verifier`?.*?(?:Strong|Neon\s*/\s*inherit)",
+            "Lazy @verifier must always run on Strong tier (Neon / inherit)",
+        )
+
     def test_swarm_dag_mutation_sensitivity_guards(self) -> None:
         """Mutation checks verify key contract guards fail when excised from playbook or agent."""
         playbook = self._read_playbook()
@@ -512,11 +650,11 @@ class TestDagAwareNativeSwarmPlaybookAndWorktreeContract(unittest.TestCase):
 
         self.assertNotIn("git merge --abort", playbook.replace("git merge --abort", "git reset"))
         self.assertNotIn("--unclaim", playbook.replace("--unclaim", "--reset-only"))
-        self.assertNotRegex(
-            playbook.replace("````bash\n/code-review --fix\n````", "```bash\n/code-review --fix\n```"),
-            r"````bash\s*\n\s*/code-review --fix\s*\n\s*````",
-        )
         self.assertNotIn('swarm{action: "models"}', playbook.replace('swarm{action: "models"}', "hardcoded"))
+        self.assertNotIn('swarm{action: "model"', playbook.replace('swarm{action: "model"', 'swarm{action: "kill"'))
+        self.assertNotIn("{Neon, Hydrogen}", playbook.replace("{Neon, Hydrogen}", "{Carbon, Opus}"))
+        self.assertNotIn("Coordinator High-Risk Floor", playbook.replace("Coordinator High-Risk Floor", "None"))
+        self.assertNotIn("Command Center (CC) tab", playbook.replace("Command Center (CC) tab", "/code-review --fix"))
         self.assertNotIn("[GATE-01]", agent_text.replace("[GATE-01]", "[MUTATED]"))
         self.assertNotIn("[PRUNE-01]", agent_text.replace("[PRUNE-01]", "[MUTATED]"))
 

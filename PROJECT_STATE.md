@@ -11,7 +11,7 @@
 - **Architectural Blueprint**: [`ARCHITECTURE.md`](./ARCHITECTURE.md)
 - **Coding Standards & Glossary**: [`CODING_STANDARDS.md`](./CODING_STANDARDS.md) · [`GLOSSARY.md`](./GLOSSARY.md)
 - **Primary Living Specification**: [`docs/specs/agy-matt/spec.md`](./docs/specs/agy-matt/spec.md)
-- **ADRs (`66` records: `0001`–`0065`, incl. `0050-A`/`0050-B`)**: [`docs/adr/`](./docs/adr/)
+- **ADRs (`67` records: `0001`–`0066`, incl. `0050-A`/`0050-B`)**: [`docs/adr/`](./docs/adr/)
 - **Verification Gate**: `./scripts/verify-plugin-integrity.sh --run-tests` (`verify_integrity.py`, `agy plugin validate --json`, `verify_routing.py`, `verify_research.py`, `mypy --strict`, `unittest discover`, behavioral shell suites)
 
 ### Active Component Inventory
@@ -28,7 +28,7 @@
 
 ## Active Track
 
-*No active track — Track 70 completed and merged to `main` via [PR #68](https://github.com/satriyabajuhitam/agy-matt/pull/68) (`79a67ae`).*
+**Track 71 (`swarm-dynamic-model-tiering`)** *(follows Track 70 [PR #68](https://github.com/satriyabajuhitam/agy-matt/pull/68))*: Work-Type Dynamic Model Tiering & In-Place Escalation for Native `/swarm` — proactive Wave-1 `swarm{action: "models"}` strictly within `{Neon, Hydrogen}` (excluding `Carbon`/`Sonnet`/`Opus`, safe `inherit` fallback), in-place `swarm{action: "model"}` escalation (`Hydrogen` -> `Neon`), optional `**Model Tier:**` ticket hints, 3-doc fresh-tab `Neon` pre-fence tip + Strict CC Hub `DAG_COMPLETE` report-back, and sharpened `ask-matt` Section 6 guidance ([ADR 0066](./docs/adr/0066-work-type-dynamic-model-tiering-for-native-swarm.md)).
 
 ---
 

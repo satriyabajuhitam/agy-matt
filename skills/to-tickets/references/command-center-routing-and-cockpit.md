@@ -81,20 +81,21 @@ Generated deterministically by `.agents/plugins/agy-matt/scripts/agy-matt render
 
 ## Step 5 Dual Handoff Output Specification (`[DUAL-HANDOFF-01]`, `[EDGE-DUAL-HANDOFF-01]`)
 
-- **Frontier Size `1`**: Emit strictly the single 1-line command in a 4-backtick bash block and suppress the multi-ticket `/swarm` starter block:
+- **Frontier Size `1`**: Emit strictly the single 1-line command in a 4-backtick bash block and suppress both the model-picker tip line and the multi-ticket `/swarm` starter block:
   ````bash
   /implement .scratch/<feature-slug>/issues/<NN>-<slug>.md
   ````
-- **Frontier Size `>= 2` Orthogonal Tickets**: Emit **both** individual 1-line `/implement .scratch/<feature-slug>/issues/<NN>-<slug>.md` commands (preserving `[DASH-02]`) **and** the standardized 4-backtick `/swarm` starter block below (identical field-for-field with [`SKILL.md`](../SKILL.md) and [`STARTER-PROMPTS.md`](../../ask-matt/references/STARTER-PROMPTS.md)), while omitting `/implement-spawn` from default chat handoff output:
+- **Frontier Size `>= 2` Orthogonal Tickets**: Emit **both** individual 1-line `/implement .scratch/<feature-slug>/issues/<NN>-<slug>.md` commands (preserving `[DASH-02]`), the single concise model-picker tip line immediately above (outside) the fence, **and** the standardized 4-backtick `/swarm` starter block below (identical field-for-field with [`SKILL.md`](../SKILL.md) and [`STARTER-PROMPTS.md`](../../ask-matt/references/STARTER-PROMPTS.md)), while omitting `/implement-spawn` from default chat handoff output:
+  > **Model-Picker Tip:** Open a **fresh tab** on a **Single Strong Model (`Neon`)** (never inside Command Center or Antigravity Orchestrator Mode—worker tiering across `{Neon, Hydrogen}` is handled dynamically by the playbook).
   ````markdown
   /swarm
   Feature: <feature-slug>
   Task Graph: .scratch/<slug>/task-graph.md
   Playbook: .agents/plugins/agy-matt/skills/to-tickets/references/swarm-dag-playbook.md
   Instructions:
-  1. Verify current branch is `feat/<feature-slug>` and query `.agents/plugins/agy-matt/scripts/agy-matt status --json --feature <slug>`.
-  2. Follow `.agents/plugins/agy-matt/skills/to-tickets/references/swarm-dag-playbook.md` strictly: filter `readyFrontier` by `[SEAM-MUTEX-01]` (`<= 8`-ticket advisory soft cap), run `agy-matt claim`, and spawn parallel `@author` workers (`workspace: "share"`, omitting `model` so workers `inherit`).
-  3. Enforce Lazy Verifier Activation (forbid Turn 1 `swarm{action: "add"}` for `@verifier`; scale 1 `@verifier` per 2–4 `@author` workers; Coordinator Fast Path only on clean 2-ticket leaf waves).
+  1. Verify current branch is `feat/<feature-slug>`, query `.agents/plugins/agy-matt/scripts/agy-matt status --json --feature <slug>`, and run `swarm{action: "models"}` once at Wave 1 strictly within `{Neon, Hydrogen}` (never auto-select `Carbon`, `Sonnet`, or `Opus`; degrade safely to `inherit` if unavailable).
+  2. Follow `.agents/plugins/agy-matt/skills/to-tickets/references/swarm-dag-playbook.md` strictly: filter `readyFrontier` by `[SEAM-MUTEX-01]` (`<= 8`-ticket advisory soft cap), run `agy-matt claim`, and spawn parallel `@author` workers (`workspace: "share"`) via Work-Type Dynamic Model Tiering (`Hydrogen` for standard leaf slices; `Neon` / `inherit` for High-Risk / Foundation-First slices; escalate non-trivial cycle-1 failures in-place via `swarm{action: "model"}` `Hydrogen` -> `Neon`).
+  3. Enforce Lazy Verifier Activation (forbid Turn 1 `swarm{action: "add"}` for `@verifier`; spawn Lazy `@verifier` strictly on `Neon` / `inherit` at 1 `@verifier` per 2–4 `@author` workers; Coordinator Fast Path only on clean 2-ticket leaf waves).
   4. Land branches sequentially onto `feat/<feature-slug>`, run the physical Double-Verification Gate on `HEAD`, run `agy-matt resolve`, and clean up landed workers (`swarm{action: "kill"}`).
-  5. Auto-chain Wave 1..N via `.agents/plugins/agy-matt/scripts/agy-matt status --json --feature <slug>` until `DAG_COMPLETE`, then emit `/code-review --fix`.
+  5. Auto-chain Wave 1..N via `.agents/plugins/agy-matt/scripts/agy-matt status --json --feature <slug>` until `DAG_COMPLETE`, then emit a concise summary and report `DAG_COMPLETE` back to the Command Center tab (Strict CC Hub handoff; never emit downstream review prompts inside `/swarm`).
   ````
