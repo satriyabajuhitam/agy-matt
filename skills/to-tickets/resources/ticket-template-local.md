@@ -7,6 +7,7 @@
 **Must Not Touch:** {Comma-separated list of physical file paths owned by sibling active-frontier tickets to prevent boundary collisions during concurrent execution, or "None (sole active frontier ticket — restrict edits strictly to declared Seam and its corresponding test file)".}
 **Verification:** <Targeted test command (e.g., npm test -- tests/<target>.test.ts -t "<scenario>" --bail 1 or pytest <file> -k "<tag>" --maxfail=1). Broad repository test suites strictly prohibited.>
 **Guardrails:** Follow TDD Red-Green-Refactor, zero any, no internal mocking, verify tsc --noEmit.
+**Model Tier:** {Optional advisory hint (`fast | strong`; omit if unspecified): `fast` for standard vertical leaf slices (`Hydrogen`); `strong` for Foundation-First schema/migrations, Domain A/B attack surfaces, or complex concurrency/state-machine seams (`Neon` / `inherit`), subject to Coordinator High-Risk Floor and explicit operator override. Excluded or arbitrary values (`carbon`, `sonnet`, `opus`, or blank) are disallowed and fall back safely to Coordinator High-Risk Floor / default-`fast` heuristics.}
 
 ## What to build:
 {Describe the end-to-end demonstrable behavior this ticket makes work, written from the user's perspective, not a layer-by-layer technical checklist.}
