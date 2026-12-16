@@ -130,9 +130,12 @@ For explicit multi-line starter templates when requested, see [Starter Prompts R
 
 ## 6. Antigravity Model Mode Guidance
 
-- **Antigravity Orchestrator Mode** (Planner + Executor dual-model conversation setting; `model: inherit` subagents invoked during execution turns inherit the Executor model without double orchestration): Recommended for single-session execution phases — `/implement`, `/implement --direct`, `/lite`, and `/diagnosing-bugs`.
-- **Single Strong Model**: Recommended for `/swarm` Coordinators (avoiding redundant Plan-Execute handoffs on every board message) and pure reasoning/review phases — `/grill-with-docs`, `/to-spec`, `/to-tickets`, `/code-review`, and `/security-audit`.
-- **Non-Hardcoded `/swarm` Worker Routing**: All 8 `agents/*.md` manifests stay strictly at `model: inherit` (enforced by `FrontmatterValidator.validate_agent()`). `/swarm` Coordinators MUST default to omitting `model` (`inherit`) in `swarm{action: "add"}`. Only upon an explicit operator request for a faster/lighter worker tier on an orthogonal wave, query `swarm{action: "models"}` dynamically to select a live available model identifier — never hardcode vendor model strings in `skills/` or `agents/*.md`.
+- **Antigravity Orchestrator Mode** (Planner + Executor dual-model conversation setting; `model: inherit` subagents invoked during execution turns inherit the Executor model without double orchestration): Recommended for single-session execution phases — `/implement`, `/implement --direct`, `/lite`, and `/diagnosing-bugs`. **Never** use Antigravity Orchestrator Mode for `/swarm` Coordinators (it introduces redundant Planner-Executor handoffs on every swarm board message).
+- **Single Strong Model + Work-Type Dynamic Model Tiering (`/swarm`)**: Open `/swarm` in a **fresh tab** on a **Single Strong Model (`Neon`)** (never inside Command Center or Orchestrator Mode). At Wave 1 startup, the Coordinator runs `swarm{action: "models"}` once strictly within the **`{Neon, Hydrogen}`** allowlist — explicitly excluding `Carbon`, `Sonnet`, and `Opus` (and with zero hardcoded versioned vendor slugs; all 8 `agents/*.md` manifests stay strictly at `model: inherit` via `FrontmatterValidator.validate_agent()`):
+  - **Fast / Executor (`Hydrogen`)**: Standard vertical leaf `@author` slices via `swarm{action: "add"}` (falling back safely to omitting `model` (`inherit`) whenever `Hydrogen` is unavailable in `swarm{action: "models"}`).
+  - **Strong / Reasoning (`Neon` / `inherit`)**: Swarm Coordinator (`Neon`), High-Risk / Foundation-First `@author` slices (schema/migrations, Domain A/B attack surfaces, complex concurrency/state seams), and Lazy `@verifier` (never spawned on Turn 1).
+  - **In-Place Escalation (`swarm{action: "model"}`)**: Escalate struggling `Hydrogen` `@author` workers in-place (`Hydrogen` -> `Neon`) on non-trivial cycle-1 failures without `swarm{action: "kill"}`, governed by `swarm-dag-playbook.md`.
+- **Single Strong Model (Reasoning & Review Phases)**: Recommended for pure reasoning/review phases — `/grill-with-docs`, `/to-spec`, `/to-tickets`, `/code-review`, and `/security-audit`.
 
 ---
 
