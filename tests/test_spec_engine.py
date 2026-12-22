@@ -2304,6 +2304,27 @@ class TestMultiContextSpecPreflightWhitelist(unittest.TestCase):
         ):
             self.assertIn(token, step1_section)
 
+    def test_sec_01_mixed_case_excluded_inception_subtrees_rejected(self) -> None:
+        from scripts.agy_matt.spec import _compile_custom_domain_pattern, _is_inception_doc
+
+        for blocked_path in (
+            ".SCRATCH/feat/GLOSSARY.md",
+            ".Agents/plugin/CONTEXT.md",
+            "DOCS/SPECS/domain/docs/adr/0001.md",
+            ".GIT/GLOSSARY.md",
+            "NODE_MODULES/pkg/GLOSSARY.md",
+            ".WORKTREES/w/CONTEXT.md",
+        ):
+            self.assertFalse(_is_inception_doc(blocked_path, []), f"Expected blocked: {blocked_path}")
+            self.assertIsNone(_compile_custom_domain_pattern(blocked_path), f"Expected rejected pattern: {blocked_path}")
+
+    def test_sec_03_adjacent_placeholders_rejected_in_custom_domain_pattern(self) -> None:
+        from scripts.agy_matt.spec import _compile_custom_domain_pattern
+
+        self.assertIsNone(_compile_custom_domain_pattern("docs/<a><b>.md"))
+        self.assertIsNone(_compile_custom_domain_pattern("src/<a><b><c><d><e>.md"))
+        self.assertIsNotNone(_compile_custom_domain_pattern("packages/<org>-<pkg>/GLOSSARY.md"))
+
 
 if __name__ == "__main__":
     unittest.main()

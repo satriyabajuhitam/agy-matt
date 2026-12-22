@@ -456,9 +456,10 @@ def _validate_and_build_state(raw: object, source: Path) -> FeatureState:
 
     for req_field in _REQUIRED_TOP_LEVEL_FIELDS:
         if req_field not in root:
+            raw_slug = source.parent.name
             slug = (
-                source.parent.name
-                if source.parent.name and source.parent.name not in (".", "..")
+                raw_slug
+                if raw_slug and raw_slug not in (".", "..") and _FEATURE_SLUG_RE.fullmatch(raw_slug)
                 else "<feature-slug>"
             )
             raise StateValidationError(

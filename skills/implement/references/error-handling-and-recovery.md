@@ -34,7 +34,7 @@ The Pipeline Coordinator autonomously routes intermediate builder results based 
 | :--- | :--- | :--- |
 | **Deep Verification** | 100% Deep Verification reported | Any Unverified warnings or mock boundaries |
 | **Retry Count** | `<= 1` retry cycle | `>= 2` retry cycles |
-| **Attack Surface** | Zero auth/tenancy, public attack surface, or destructive schema edits | Touches `**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`, or schema mutations/migrations |
+| **Attack Surface** | Zero auth/tenancy, public attack surface, or schema mutations/migrations | Touches `**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`, or schema mutations/migrations |
 | **Serial Chain Position** | Clean leaf or non-final intermediate slice in a serial single-file (`[SEAM-MUTEX-01]`) chain (**Intermediate Serial Fast Path**, `[ADAPT-01]`) | **Final slice** of a serial single-file chain (holistic review before Phase 5 `/code-review`) |
 | **Action** | Skip Stage 2; proceed directly to Step 4 (defer holistic cross-slice review to final slice and Phase 5 `/code-review`) | Dispatch Stage 2 Active Improvement Worker (`[ADAPT-02]`, `TypeName: "self"`, `code-reviewer`) |
 

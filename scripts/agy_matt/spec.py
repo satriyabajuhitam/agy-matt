@@ -2188,11 +2188,12 @@ def _has_windows_drive_prefix(path: str) -> bool:
 
 
 def _has_excluded_inception_segment(parts: Sequence[str]) -> bool:
-    if any(seg in ("", ".", "..") or seg in _EXCLUDED_INCEPTION_SEGMENTS for seg in parts):
+    lower_parts = tuple(seg.lower() for seg in parts)
+    if any(seg in ("", ".", "..") or seg in _EXCLUDED_INCEPTION_SEGMENTS for seg in lower_parts):
         return True
     return any(
-        parts[idx] == "docs" and parts[idx + 1] == "specs"
-        for idx in range(len(parts) - 1)
+        lower_parts[idx] == "docs" and lower_parts[idx + 1] == "specs"
+        for idx in range(len(lower_parts) - 1)
     )
 
 
@@ -2236,6 +2237,8 @@ def _compile_custom_domain_pattern(pattern: str) -> re.Pattern[str] | None:
     if _has_excluded_inception_segment(parts):
         return None
     if any(_TEMPLATE_SEGMENT_RE.match(seg) is None for seg in parts):
+        return None
+    if any("><" in seg for seg in parts):
         return None
 
     compiled_segments = [_compile_template_segment(seg) for seg in parts]

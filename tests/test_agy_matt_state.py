@@ -1921,6 +1921,17 @@ class TestFeatureStateStore(unittest.TestCase):
             str(ctx_fallback.exception),
         )
 
+        # Fallback slug when source parent name contains shell metacharacters (SEC-02)
+        for unsafe_dir in ("foo$(whoami)", "foo;id", "foo bar", "foo`id`", "foo'bar"):
+            with self.assertRaises(StateValidationError) as ctx_unsafe:
+                _validate_and_build_state({}, Path(".scratch") / unsafe_dir / "state.json")
+            msg = str(ctx_unsafe.exception)
+            self.assertIn(
+                ".agents/plugins/agy-matt/scripts/agy-matt render --feature <feature-slug>",
+                msg,
+            )
+            self.assertNotIn(f"--feature {unsafe_dir}", msg)
+
 
 if __name__ == "__main__":
     unittest.main()
