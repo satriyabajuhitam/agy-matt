@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -37,6 +38,7 @@ from .phase import ReconciliationSummary, _ticket_sort_key, reconcile_feature
 from .renderer import ScaffoldEmptyError, write_task_graph
 from .state import (
     FeatureState,
+    GitLockError,
     PathConfinementError,
     PhaseState,
     StateConflictError,
@@ -54,9 +56,12 @@ from .state import (
 )
 
 __all__ = [
+    "DEFAULT_GIT_LOCK_GRACE_SECONDS",
     "DEFAULT_HEARTBEAT_INTERVAL_SECONDS",
     "DEFAULT_MAX_CONCURRENCY",
     "DEFAULT_POLL_INTERVAL_SECONDS",
+    "DEFAULT_PREFLIGHT_GIT_LOCK_GRACE_SECONDS",
+    "DEFAULT_PREFLIGHT_GIT_LOCK_SLEEP_SECONDS",
     "DEFAULT_SAFE_CONCURRENCY",
     "DEFAULT_STALL_TIMEOUT_SECONDS",
     "ActivityProbeResult",
@@ -80,6 +85,9 @@ __all__ = [
 DEFAULT_STALL_TIMEOUT_SECONDS: int = 600
 DEFAULT_HEARTBEAT_INTERVAL_SECONDS: float = 60.0
 DEFAULT_POLL_INTERVAL_SECONDS: float = 2.0
+DEFAULT_GIT_LOCK_GRACE_SECONDS: float = 60.0
+DEFAULT_PREFLIGHT_GIT_LOCK_GRACE_SECONDS: float = 10.0
+DEFAULT_PREFLIGHT_GIT_LOCK_SLEEP_SECONDS: float = 0.5
 DEFAULT_MAX_CONCURRENCY: int = 5
 DEFAULT_SAFE_CONCURRENCY: int = 1
 
@@ -909,6 +917,8 @@ def run_multi_wave_loop(
     initial_spawned_conversations: Mapping[str, str] | None = None,
     workspace_root: Path | str | None = None,
     base_branch: str | None = None,
+    git_lock_grace_seconds: float = DEFAULT_GIT_LOCK_GRACE_SECONDS,
+    watch_attached: bool = False,
 ) -> WaveLoopOutcome:
     """
     Execute the in-process multi-wave auto-chaining and inactivity observability loop:
@@ -944,6 +954,25 @@ def run_multi_wave_loop(
         msg = (
             f"🛑 [ERR-CONFIG-FAILED] Invalid max_wall_timeout value ({max_wall_timeout}): "
             "must be greater than 0 seconds when provided."
+        )
+        _emit(out, msg)
+        return WaveLoopOutcome(
+            status="ERROR",
+            exit_code=1,
+            waves_completed=0,
+            resolved_tickets=[],
+            spawned_conversations=spawned_convs,
+            diagnostic=msg,
+        )
+
+    if (
+        isinstance(git_lock_grace_seconds, bool)
+        or not math.isfinite(git_lock_grace_seconds)
+        or git_lock_grace_seconds <= 0
+    ):
+        msg = (
+            f"🛑 [ERR-CONFIG-FAILED] Invalid git_lock_grace_seconds value "
+            f"({git_lock_grace_seconds}): must be greater than 0 seconds."
         )
         _emit(out, msg)
         return WaveLoopOutcome(
@@ -998,7 +1027,7 @@ def run_multi_wave_loop(
     reconciler = reconcile_fn if reconcile_fn is not None else _default_reconcile
 
     loop_started_at = float(clock())
-    waves_dispatched = 1 if spawned_convs else 0
+    waves_dispatched = 1 if (spawned_convs or (watch_attached and single_wave)) else 0
     waves_completed = 0
     active_started_at: dict[str, float] = {}
     last_heartbeat_at: dict[str, float] = {}
@@ -1009,6 +1038,9 @@ def run_multi_wave_loop(
         for tid in spawned_convs:
             active_started_at[tid] = loop_started_at
             last_heartbeat_at[tid] = loop_started_at
+
+    git_lock_started_at: float | None = None
+    last_lock_advisory_at: float | None = None
 
     while True:
         try:
@@ -1024,6 +1056,109 @@ def run_multi_wave_loop(
                 spawned_conversations=dict(spawned_convs),
                 diagnostic=msg,
             )
+        except GitLockError as exc:
+            lock_now = float(clock())
+            if git_lock_started_at is None:
+                git_lock_started_at = lock_now
+            lock_elapsed = max(0.0, lock_now - git_lock_started_at)
+            if lock_elapsed >= git_lock_grace_seconds:
+                msg = (
+                    "🛑 [ERR-RECONCILE-FAILED] Persistent Git lock contention exceeded "
+                    f"grace window ({int(git_lock_grace_seconds)}s): {exc}"
+                )
+                _emit(out, msg)
+                return WaveLoopOutcome(
+                    status="ERROR",
+                    exit_code=1,
+                    waves_completed=waves_completed,
+                    resolved_tickets=[],
+                    spawned_conversations=dict(spawned_convs),
+                    diagnostic=msg,
+                )
+            if (
+                last_lock_advisory_at is None
+                or (lock_now - last_lock_advisory_at) >= heartbeat_interval
+            ):
+                _emit(
+                    out,
+                    "[GIT_LOCK_WAIT] Deferring reconciliation due to transient "
+                    f".git/index.lock (waited={int(lock_elapsed)}s/{int(git_lock_grace_seconds)}s)",
+                )
+                last_lock_advisory_at = lock_now
+            try:
+                fallback_state = load_state(base_dir)
+            except (StateError, FileNotFoundError, OSError) as load_exc:
+                msg = f"🛑 [ERR-RECONCILE-FAILED] {load_exc}"
+                _emit(out, msg)
+                return WaveLoopOutcome(
+                    status="ERROR",
+                    exit_code=1,
+                    waves_completed=waves_completed,
+                    resolved_tickets=[],
+                    spawned_conversations=dict(spawned_convs),
+                    diagnostic=msg,
+                )
+            fallback_all_ids = sorted(fallback_state.tickets.keys(), key=_ticket_sort_key)
+            fallback_resolved_ids = sorted(
+                (
+                    tid
+                    for tid in fallback_all_ids
+                    if _is_resolved(fallback_state.tickets[tid].status)
+                ),
+                key=_ticket_sort_key,
+            )
+            fallback_in_progress_set = {
+                tid
+                for tid in fallback_all_ids
+                if _is_in_progress(fallback_state.tickets[tid].status)
+            }
+            tracked_active.update(fallback_in_progress_set)
+            fallback_active_wait_tids = sorted(
+                fallback_in_progress_set | pending_quiescence,
+                key=_ticket_sort_key,
+            )
+            for tid in fallback_active_wait_tids:
+                active_started_at.setdefault(tid, lock_now)
+                last_heartbeat_at.setdefault(tid, lock_now)
+            if max_wall_timeout is not None and (lock_now - loop_started_at) >= max_wall_timeout:
+                msg = (
+                    f"WATCH_TIMEOUT: Maximum wall-clock horizon of {max_wall_timeout}s reached "
+                    "without DAG completion."
+                )
+                _emit(out, msg)
+                return WaveLoopOutcome(
+                    status="WATCH_TIMEOUT",
+                    exit_code=0,
+                    waves_completed=waves_completed,
+                    resolved_tickets=fallback_resolved_ids,
+                    spawned_conversations=dict(spawned_convs),
+                    diagnostic=msg,
+                )
+            stall_msg = _monitor_active_tickets(
+                base_dir,
+                ws_root,
+                fallback_active_wait_tids,
+                spawned_convs,
+                active_started_at,
+                last_heartbeat_at,
+                now_mon=lock_now,
+                stall_timeout=stall_timeout,
+                heartbeat_interval=heartbeat_interval,
+                app_data_dir=app_data_dir,
+                out=out,
+            )
+            if stall_msg is not None:
+                _emit(out, stall_msg)
+                return WaveLoopOutcome(
+                    status="STALL_DETECTED",
+                    exit_code=0,
+                    waves_completed=waves_completed,
+                    resolved_tickets=fallback_resolved_ids,
+                    spawned_conversations=dict(spawned_convs),
+                    diagnostic=stall_msg,
+                )
+            sleeper(poll_interval)
+            continue
         except (StateError, FileNotFoundError, OSError) as exc:
             msg = f"🛑 [ERR-RECONCILE-FAILED] {exc}"
             _emit(out, msg)
@@ -1035,6 +1170,9 @@ def run_multi_wave_loop(
                 spawned_conversations=dict(spawned_convs),
                 diagnostic=msg,
             )
+
+        git_lock_started_at = None
+        last_lock_advisory_at = None
 
         state = summary.state
         if summary.task_graph_path is None and (base_dir / "issues").is_dir():
@@ -1833,8 +1971,12 @@ def spawn_main(
     *,
     env: Mapping[str, str] | None = None,
     executable: str | Sequence[str] | None = None,
+    clock_fn: Callable[[], float] | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
 ) -> int:
     """Native stdlib entrypoint for `agy-matt spawn`."""
+    clock: Callable[[], float] = clock_fn if clock_fn is not None else time.time
+    sleeper: Callable[[float], None] = sleep_fn if sleep_fn is not None else time.sleep
     arg_list = list(sys.argv[1:] if argv is None else argv)
     parser = build_spawn_parser()
     if any(arg in ("-h", "--help") for arg in arg_list):
@@ -1930,12 +2072,29 @@ def spawn_main(
     )
     is_live_test_dry_run = exec_mode.is_live_test_dry_run
     should_spawn = exec_mode.should_spawn
+    is_standalone_watch = bool(args.watch) and not is_frontier and not explicit_targets
 
     try:
         state = _bootstrap_spawn_state(feature_dir, ws_root, persist=not is_live_test_dry_run)
         if not is_live_test_dry_run:
-            summary = reconcile_feature(feature_dir, repo_dir=ws_root, render=True)
-            state = summary.state
+            if is_standalone_watch:
+                try:
+                    summary = reconcile_feature(feature_dir, repo_dir=ws_root, render=True)
+                    state = summary.state
+                except GitLockError:
+                    pass
+            else:
+                preflight_started_at = float(clock())
+                while True:
+                    try:
+                        summary = reconcile_feature(feature_dir, repo_dir=ws_root, render=True)
+                        state = summary.state
+                        break
+                    except GitLockError:
+                        elapsed = max(0.0, float(clock()) - preflight_started_at)
+                        if elapsed >= DEFAULT_PREFLIGHT_GIT_LOCK_GRACE_SECONDS:
+                            raise
+                        sleeper(DEFAULT_PREFLIGHT_GIT_LOCK_SLEEP_SECONDS)
     except (StateError, DagCycleError, ScaffoldEmptyError, FileNotFoundError, OSError) as exc:
         sys.stderr.write(f"🛑 [ERR-CLAIM-FAILED] {exc}\n")
         return 1
@@ -1946,20 +2105,29 @@ def spawn_main(
         sys.stderr.write(f"🛑 [ERR-DAG-CYCLE] {dag_check.diagnostic}\n")
         return 1
 
-    if args.watch and not is_frontier and not explicit_targets:
+    if is_standalone_watch:
         max_wall = float(args.timeout) if has_explicit_timeout else None
         max_conc = _resolve_watch_concurrency(
             allow_shared_tree=allow_shared_tree,
             limit=args.limit,
             force=bool(args.force),
         )
+        hydrated_convs: dict[str, str] = {
+            tid: t.conversationId
+            for tid, t in state.tickets.items()
+            if _is_in_progress(t.status) and t.conversationId
+        }
         outcome = run_multi_wave_loop(
             feature_dir,
+            clock_fn=clock_fn,
+            sleep_fn=sleep_fn,
             stall_timeout=float(args.stall_timeout),
             single_wave=bool(args.single_wave),
             allow_shared_tree=allow_shared_tree,
             max_concurrency=max_conc,
             max_wall_timeout=max_wall,
+            initial_spawned_conversations=hydrated_convs,
+            watch_attached=True,
             app_data_dir=args.app_data_dir or active_env.get("AGY_APP_DATA_DIR"),
             workspace_root=ws_root,
         )
@@ -2104,18 +2272,34 @@ def spawn_main(
                     raise RuntimeError(wave_errors[0] if wave_errors else "Failed spawning wave conversation tab(s)")
                 return wave_convs
 
-            outcome = run_multi_wave_loop(
-                feature_dir,
-                spawn_wave_fn=_spawn_wave if is_frontier else None,
-                stall_timeout=float(args.stall_timeout),
-                single_wave=bool(args.single_wave) or (not is_frontier),
-                allow_shared_tree=allow_shared_tree,
-                max_concurrency=max_conc,
-                max_wall_timeout=max_wall,
-                initial_spawned_conversations=spawned_convs,
-                app_data_dir=args.app_data_dir or active_env.get("AGY_APP_DATA_DIR"),
-                workspace_root=ws_root,
-            )
+            if clock_fn is not None or sleep_fn is not None:
+                outcome = run_multi_wave_loop(
+                    feature_dir,
+                    spawn_wave_fn=_spawn_wave if is_frontier else None,
+                    clock_fn=clock_fn,
+                    sleep_fn=sleep_fn,
+                    stall_timeout=float(args.stall_timeout),
+                    single_wave=bool(args.single_wave) or (not is_frontier),
+                    allow_shared_tree=allow_shared_tree,
+                    max_concurrency=max_conc,
+                    max_wall_timeout=max_wall,
+                    initial_spawned_conversations=spawned_convs,
+                    app_data_dir=args.app_data_dir or active_env.get("AGY_APP_DATA_DIR"),
+                    workspace_root=ws_root,
+                )
+            else:
+                outcome = run_multi_wave_loop(
+                    feature_dir,
+                    spawn_wave_fn=_spawn_wave if is_frontier else None,
+                    stall_timeout=float(args.stall_timeout),
+                    single_wave=bool(args.single_wave) or (not is_frontier),
+                    allow_shared_tree=allow_shared_tree,
+                    max_concurrency=max_conc,
+                    max_wall_timeout=max_wall,
+                    initial_spawned_conversations=spawned_convs,
+                    app_data_dir=args.app_data_dir or active_env.get("AGY_APP_DATA_DIR"),
+                    workspace_root=ws_root,
+                )
             return outcome.exit_code
 
         for line in advisories + success_diags:

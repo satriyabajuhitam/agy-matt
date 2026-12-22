@@ -25,17 +25,33 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import ParamSpec, TypeVar
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-from scripts.agy_matt import is_worker_quiescent as pkg_is_worker_quiescent
-from scripts.agy_matt.phase import ReconciliationSummary, reconcile_feature
+import scripts.agy_matt as agy_matt_pkg
+import scripts.agy_matt.spawner as spawner_mod
+from scripts.agy_matt import (
+    DEFAULT_GIT_LOCK_GRACE_SECONDS as pkg_default_git_lock_grace_seconds,
+    DEFAULT_PREFLIGHT_GIT_LOCK_GRACE_SECONDS as pkg_default_preflight_git_lock_grace_seconds,
+    DEFAULT_PREFLIGHT_GIT_LOCK_SLEEP_SECONDS as pkg_default_preflight_git_lock_sleep_seconds,
+    is_worker_quiescent as pkg_is_worker_quiescent,
+)
+from scripts.agy_matt.phase import (
+    ReconciliationSummary,
+    reconcile_feature,
+    report_phase,
+    start_phase,
+)
 from scripts.agy_matt.spawner import (
+    DEFAULT_GIT_LOCK_GRACE_SECONDS,
     DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
     DEFAULT_POLL_INTERVAL_SECONDS,
+    DEFAULT_PREFLIGHT_GIT_LOCK_GRACE_SECONDS,
+    DEFAULT_PREFLIGHT_GIT_LOCK_SLEEP_SECONDS,
     DEFAULT_STALL_TIMEOUT_SECONDS,
     ActivityProbeResult,
     WaveLoopOutcome,
@@ -51,12 +67,29 @@ from scripts.agy_matt.spawner import (
 )
 from scripts.agy_matt.state import (
     FeatureState,
+    GitLockError,
     PhaseState,
+    StateConflictError,
     TicketState,
     claim_ticket,
     load_state,
     save_state,
 )
+
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _wrap_call_spy(
+    fn: Callable[_P, _R],
+    on_call: Callable[[dict[str, object]], None],
+) -> Callable[_P, _R]:
+    def _wrapped(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        on_call(dict(kwargs))
+        return fn(*args, **kwargs)
+
+    return _wrapped
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -2665,6 +2698,446 @@ class TestCommandCenterSyncAndWaveEvents(unittest.TestCase):
                         json.dumps({"response": {"conversationId": bad_cid}})
                     )
                 )
+
+
+class TestGitLockDeferralAndWatchReattach(unittest.TestCase):
+    def test_git_lock_grace_constants_exported_in_spawner_and_package(self) -> None:
+        """Grace and pre-flight lock constants are exported with expected defaults in both __all__ lists."""
+        self.assertEqual(DEFAULT_GIT_LOCK_GRACE_SECONDS, 60.0)
+        self.assertEqual(DEFAULT_PREFLIGHT_GIT_LOCK_GRACE_SECONDS, 10.0)
+        self.assertEqual(DEFAULT_PREFLIGHT_GIT_LOCK_SLEEP_SECONDS, 0.5)
+        self.assertEqual(pkg_default_git_lock_grace_seconds, 60.0)
+        self.assertEqual(pkg_default_preflight_git_lock_grace_seconds, 10.0)
+        self.assertEqual(pkg_default_preflight_git_lock_sleep_seconds, 0.5)
+        for name in (
+            "DEFAULT_GIT_LOCK_GRACE_SECONDS",
+            "DEFAULT_PREFLIGHT_GIT_LOCK_GRACE_SECONDS",
+            "DEFAULT_PREFLIGHT_GIT_LOCK_SLEEP_SECONDS",
+        ):
+            self.assertIn(name, spawner_mod.__all__)
+            self.assertIn(name, agy_matt_pkg.__all__)
+
+    def test_gitlock_01_transient_lock_deferred_probes_continue_and_resets_on_recovery(self) -> None:
+        """[GITLOCK-01] Transient GitLockError defers cleanly, throttles advisories, runs probes, and resets timer on recovery."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            feat = _setup_feature_workspace(
+                ws,
+                "lock-demo",
+                [("01", "01-alpha.md", "Alpha", [], "src/alpha.py#run", "in-progress")],
+            )
+            cid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+            st = load_state(feat)
+            st.tickets["01"].conversationId = cid
+            save_state(feat, st)
+
+            clock = _FakeClock(0.0)
+            tick_idx = 0
+            tick_times = [0.0, 10.0, 35.0, 40.0, 50.0, 100.0, 105.0]
+            lock_ticks = {0, 1, 2, 4, 5}
+            probe_times: list[float] = []
+            _spy_probe = _wrap_call_spy(
+                probe_worker_activity,
+                lambda _kw: probe_times.append(clock.now),
+            )
+
+            def _fake_reconcile(fdir: Path) -> ReconciliationSummary:
+                nonlocal tick_idx
+                current = tick_times[min(tick_idx, len(tick_times) - 1)]
+                clock.now = current
+                idx = tick_idx
+                tick_idx += 1
+                if idx in lock_ticks:
+                    raise GitLockError("Transient .git/index.lock detected")
+                loaded = load_state(fdir)
+                if idx == 6:
+                    loaded.tickets["01"].status = "resolved"
+                    loaded.tickets["01"].commitSha = "1111111"
+                    save_state(fdir, loaded)
+                return ReconciliationSummary(
+                    feature_dir=fdir,
+                    state=loaded,
+                    reconciled_tickets=["01"] if idx == 6 else [],
+                    already_resolved=[],
+                    resolved_ticket_ids={"01"} if idx == 6 else set(),
+                    unresolved_tickets=[] if idx == 6 else ["01"],
+                    verified_commits={"01": "1111111"} if idx == 6 else {},
+                    unblocked_frontier=[],
+                    task_graph_path=None,
+                )
+
+            out = io.StringIO()
+            with mock.patch("scripts.agy_matt.spawner.probe_worker_activity", side_effect=_spy_probe):
+                outcome = run_multi_wave_loop(
+                    feat,
+                    reconcile_fn=_fake_reconcile,
+                    clock_fn=clock,
+                    sleep_fn=lambda _s: None,
+                    stream=out,
+                    stall_timeout=600.0,
+                    heartbeat_interval=30.0,
+                    poll_interval=2.0,
+                    git_lock_grace_seconds=60.0,
+                    initial_spawned_conversations={"01": cid},
+                    workspace_root=ws,
+                )
+
+            text = out.getvalue()
+            self.assertEqual(outcome.status, "DAG_COMPLETE")
+            self.assertEqual(outcome.exit_code, 0)
+            self.assertEqual(outcome.resolved_tickets, ["01"])
+            self.assertIn(
+                "[GIT_LOCK_WAIT] Deferring reconciliation due to transient .git/index.lock (waited=0s/60s)",
+                text,
+            )
+            self.assertNotIn("waited=10s/60s", text)
+            self.assertIn(
+                "[GIT_LOCK_WAIT] Deferring reconciliation due to transient .git/index.lock (waited=35s/60s)",
+                text,
+            )
+            # Second lock window at t=50s gets a fresh 60s budget (waited=0s/60s, then waited=50s/60s)
+            self.assertEqual(text.count("waited=0s/60s"), 2)
+            self.assertIn("waited=50s/60s", text)
+            # Probes ran on every lock tick (t=0, 10, 35, 50, 100)
+            for lock_t in (0.0, 10.0, 35.0, 50.0, 100.0):
+                self.assertIn(lock_t, probe_times)
+
+    def test_watch_reattach_01_single_wave_hydrates_conv_id_and_completes_cleanly(self) -> None:
+        """[WATCH-REATTACH-01] --watch --single-wave hydrates persisted conversationId and exits 0 without spawn_wave_fn crash."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            feat = _setup_feature_workspace(
+                ws,
+                "watch-reattach",
+                [
+                    ("01", "01-first.md", "First", [], "src/first.py#run", "in-progress"),
+                    ("02", "02-second.md", "Second", ["01"], "src/second.py#run", "ready-for-agent"),
+                ],
+            )
+            cid = "11111111-2222-3333-4444-555555555555"
+            st = load_state(feat)
+            st.tickets["01"].conversationId = cid
+            save_state(feat, st)
+
+            clock = _FakeClock(1000.0)
+            captured_kwargs: dict[str, object] = {}
+            sleep_count = 0
+            _capture_loop = _wrap_call_spy(run_multi_wave_loop, captured_kwargs.update)
+
+            def _sleep_and_resolve(_sec: float) -> None:
+                nonlocal sleep_count
+                sleep_count += 1
+                clock.advance(2.0)
+                if sleep_count == 1:
+                    _commit_ticket_change(ws, "01", "src/first.py", "def run() -> int:\n    return 1\n")
+
+            out = io.StringIO()
+            with (
+                mock.patch("scripts.agy_matt.spawner.run_multi_wave_loop", side_effect=_capture_loop),
+                contextlib.redirect_stdout(out),
+            ):
+                rc = spawn_main(
+                    ["--watch", "--single-wave", "--feature", "watch-reattach", "--root", str(ws)],
+                    clock_fn=clock,
+                    sleep_fn=_sleep_and_resolve,
+                )
+
+            text = out.getvalue()
+            self.assertEqual(rc, 0)
+            self.assertEqual(captured_kwargs.get("initial_spawned_conversations"), {"01": cid})
+            self.assertIs(captured_kwargs.get("watch_attached"), True)
+            self.assertIs(captured_kwargs.get("single_wave"), True)
+            self.assertIn("[TICKET_RESOLVED] Ticket 01 | progress=1/2 resolved", text)
+            self.assertIn("SINGLE_WAVE_COMPLETE", text)
+            final_state = load_state(feat)
+            self.assertEqual(final_state.tickets["01"].status, "resolved")
+            self.assertEqual(final_state.tickets["02"].status, "ready-for-agent")
+
+    def test_err_gitlock_01_persistent_lock_invalid_grace_and_standalone_fail_fast(self) -> None:
+        """[ERR-GITLOCK-01] Persistent lock aborts after grace, invalid grace fails fast, and standalone phase APIs raise GitLockError."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            feat = _setup_feature_workspace(
+                ws,
+                "lock-err",
+                [("01", "01-alpha.md", "Alpha", [], "src/alpha.py#run", "in-progress")],
+            )
+            lock_file = ws / ".git" / "index.lock"
+            lock_file.write_text("locked", encoding="utf-8")
+            state_bytes_before = (feat / "state.json").read_bytes()
+
+            # (a) persistent lock exceeding 60.0s grace
+            clock = _FakeClock(500.0)
+            out_a = io.StringIO()
+            outcome_a = run_multi_wave_loop(
+                feat,
+                clock_fn=clock,
+                sleep_fn=lambda _s: clock.advance(20.0),
+                stream=out_a,
+                git_lock_grace_seconds=60.0,
+                workspace_root=ws,
+            )
+            self.assertEqual(outcome_a.status, "ERROR")
+            self.assertEqual(outcome_a.exit_code, 1)
+            self.assertIn("🛑 [ERR-RECONCILE-FAILED]", outcome_a.diagnostic)
+            self.assertIn("Persistent Git lock contention exceeded grace window (60s)", outcome_a.diagnostic)
+            self.assertTrue(lock_file.exists())
+            self.assertEqual((feat / "state.json").read_bytes(), state_bytes_before)
+
+            # (b) invalid git_lock_grace_seconds values
+            for bad_grace in (0, -5, True, False, float("nan"), float("inf"), float("-inf")):
+                with self.subTest(bad_grace=bad_grace):
+                    out_b = io.StringIO()
+                    outcome_b = run_multi_wave_loop(
+                        feat,
+                        git_lock_grace_seconds=bad_grace,
+                        stream=out_b,
+                        workspace_root=ws,
+                    )
+                    self.assertEqual(outcome_b.status, "ERROR")
+                    self.assertEqual(outcome_b.exit_code, 1)
+                    self.assertIn("🛑 [ERR-CONFIG-FAILED]", outcome_b.diagnostic)
+
+            # (c) standalone reconcile_feature / start_phase / report_phase preserve fail-fast GitLockError
+            with self.assertRaises(GitLockError) as rec_ctx:
+                reconcile_feature(feat, repo_dir=ws, render=True)
+            self.assertIsInstance(rec_ctx.exception, StateConflictError)
+
+            with self.assertRaises(GitLockError) as start_ctx:
+                start_phase(feat, "code-review", repo_dir=ws, render=True)
+            self.assertIsInstance(start_ctx.exception, StateConflictError)
+
+            with self.assertRaises(GitLockError) as rep_ctx:
+                report_phase(feat, "code-review", "PASS", repo_dir=ws, render=True)
+            self.assertIsInstance(rep_ctx.exception, StateConflictError)
+
+            self.assertTrue(lock_file.exists())
+            self.assertEqual((feat / "state.json").read_bytes(), state_bytes_before)
+
+    def test_err_gitlock_02_non_lock_conflict_and_exhausted_preflight_lock(self) -> None:
+        """[ERR-GITLOCK-02] Non-lock StateConflictError aborts on tick 1 without [GIT_LOCK_WAIT]; pre-flight wave lock respects 10s grace."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            feat = _setup_feature_workspace(
+                ws,
+                "lock-nonlock",
+                [("01", "01-alpha.md", "Alpha", [], "src/alpha.py#run", "ready-for-agent")],
+            )
+            # (a) Detached HEAD raises bare StateConflictError (not GitLockError)
+            head_sha = _git(ws, "rev-parse", "HEAD")
+            _git(ws, "checkout", "--detach", head_sha)
+            out_a = io.StringIO()
+            sleep_calls_a: list[float] = []
+            outcome_a = run_multi_wave_loop(
+                feat,
+                sleep_fn=sleep_calls_a.append,
+                stream=out_a,
+                workspace_root=ws,
+            )
+            self.assertEqual(outcome_a.status, "ERROR")
+            self.assertEqual(outcome_a.exit_code, 1)
+            self.assertIn("🛑 [ERR-RECONCILE-FAILED]", outcome_a.diagnostic)
+            self.assertNotIn("[GIT_LOCK_WAIT]", out_a.getvalue())
+            self.assertEqual(sleep_calls_a, [])
+
+            # Non-lock StateConflictError on wave-spawn pre-flight fails immediately without retrying
+            stderr_detached = io.StringIO()
+            sleep_calls_detached: list[float] = []
+            with contextlib.redirect_stderr(stderr_detached):
+                rc_det = spawn_main(
+                    ["--frontier", "--feature", "lock-nonlock", "--root", str(ws)],
+                    clock_fn=_FakeClock(0.0),
+                    sleep_fn=sleep_calls_detached.append,
+                )
+            self.assertEqual(rc_det, 1)
+            self.assertIn("🛑 [ERR-CLAIM-FAILED]", stderr_detached.getvalue())
+            self.assertEqual(sleep_calls_detached, [])
+
+            # Return to branch for (b) pre-flight GitLockError test
+            _git(ws, "checkout", "feat/lock-nonlock")
+            lock_file = ws / ".git" / "index.lock"
+            lock_file.write_text("locked", encoding="utf-8")
+
+            clock_b = _FakeClock(100.0)
+            sleeps_b: list[float] = []
+
+            def _advance_b(sec: float) -> None:
+                sleeps_b.append(sec)
+                clock_b.advance(sec)
+
+            stderr_b = io.StringIO()
+            with contextlib.redirect_stderr(stderr_b):
+                rc_b = spawn_main(
+                    ["--frontier", "--feature", "lock-nonlock", "--root", str(ws)],
+                    clock_fn=clock_b,
+                    sleep_fn=_advance_b,
+                )
+            self.assertEqual(rc_b, 1)
+            self.assertIn("🛑 [ERR-CLAIM-FAILED]", stderr_b.getvalue())
+            self.assertTrue(sleeps_b)
+            self.assertTrue(all(s == 0.5 for s in sleeps_b))
+            self.assertGreaterEqual(clock_b.now - 100.0, 10.0)
+            self.assertTrue(lock_file.exists())
+            self.assertEqual(load_state(feat).tickets["01"].status, "ready-for-agent")
+
+            # Transient pre-flight lock clearing before 10s succeeds on wave spawn
+            clock_c = _FakeClock(200.0)
+            sleeps_c: list[float] = []
+
+            def _advance_and_clear(sec: float) -> None:
+                sleeps_c.append(sec)
+                clock_c.advance(sec)
+                if len(sleeps_c) == 2 and lock_file.exists():
+                    lock_file.unlink()
+
+            stdout_c = io.StringIO()
+            with contextlib.redirect_stdout(stdout_c):
+                rc_c = spawn_main(
+                    ["--frontier", "--feature", "lock-nonlock", "--root", str(ws)],
+                    env={"AGY_SPAWN_TABS": "0"},
+                    clock_fn=clock_c,
+                    sleep_fn=_advance_and_clear,
+                )
+            self.assertEqual(rc_c, 0)
+            self.assertEqual(len(sleeps_c), 2)
+
+    def test_err_gitlock_03_corrupt_execution_state_degrades_and_corrupt_state_aborts(self) -> None:
+        """[ERR-GITLOCK-03] Corrupt execution-state.json degrades to stage=unknown on tick-1 lock; corrupt state.json aborts cleanly."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            feat = _setup_feature_workspace(
+                ws,
+                "lock-io",
+                [("01", "01-alpha.md", "Alpha", [], "src/alpha.py#run", "in-progress")],
+            )
+            (feat / "execution-state.json").write_text('{"activeStage":', encoding="utf-8")
+
+            # (a) tick-1 GitLockError with initial_spawned_conversations=None and corrupt execution-state.json
+            clock = _FakeClock(0.0)
+            calls = 0
+
+            def _fake_reconcile(fdir: Path) -> ReconciliationSummary:
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    raise GitLockError("tick-1 lock")
+                st = load_state(fdir)
+                st.tickets["01"].status = "resolved"
+                st.tickets["01"].commitSha = "abcdef1"
+                save_state(fdir, st)
+                return ReconciliationSummary(
+                    feature_dir=fdir,
+                    state=st,
+                    reconciled_tickets=["01"],
+                    already_resolved=[],
+                    resolved_ticket_ids={"01"},
+                    unresolved_tickets=[],
+                    verified_commits={"01": "abcdef1"},
+                    unblocked_frontier=[],
+                    task_graph_path=None,
+                )
+
+            out_a = io.StringIO()
+            outcome_a = run_multi_wave_loop(
+                feat,
+                reconcile_fn=_fake_reconcile,
+                clock_fn=clock,
+                sleep_fn=lambda _s: clock.advance(2.0),
+                stream=out_a,
+                heartbeat_interval=0.0,
+                git_lock_grace_seconds=60.0,
+                initial_spawned_conversations=None,
+                workspace_root=ws,
+            )
+            self.assertEqual(outcome_a.status, "DAG_COMPLETE")
+            self.assertEqual(outcome_a.exit_code, 0)
+            text_a = out_a.getvalue()
+            self.assertIn("[GIT_LOCK_WAIT]", text_a)
+            self.assertIn("stage=unknown", text_a)
+
+            # (b) corrupt state.json during GitLockError fallback read aborts cleanly
+            (feat / "state.json").write_text('{"schemaVersion":', encoding="utf-8")
+
+            def _always_lock(_fdir: Path) -> ReconciliationSummary:
+                raise GitLockError("still locked")
+
+            out_b = io.StringIO()
+            outcome_b = run_multi_wave_loop(
+                feat,
+                reconcile_fn=_always_lock,
+                clock_fn=_FakeClock(0.0),
+                sleep_fn=lambda _s: None,
+                stream=out_b,
+                git_lock_grace_seconds=60.0,
+                workspace_root=ws,
+            )
+            self.assertEqual(outcome_b.status, "ERROR")
+            self.assertEqual(outcome_b.exit_code, 1)
+            self.assertIn("🛑 [ERR-RECONCILE-FAILED]", outcome_b.diagnostic)
+
+    def test_edge_watch_reattach_01_zero_in_progress_preflight_defer_and_skill_contract(self) -> None:
+        """[EDGE-WATCH-REATTACH-01] 0 in-progress watch exits 0, pre-flight lock defers into loop, and SKILL.md stays <= 20,000 body bytes."""
+        # (a) 2-ticket DAG: 01 resolved, 02 ready-for-agent (0 in-progress)
+        with tempfile.TemporaryDirectory() as tmpdir_a:
+            ws_a = Path(tmpdir_a)
+            _setup_feature_workspace(
+                ws_a,
+                "edge-zero-ip",
+                [
+                    ("01", "01-first.md", "First", [], "src/first.py#run", "resolved"),
+                    ("02", "02-second.md", "Second", ["01"], "src/second.py#run", "ready-for-agent"),
+                ],
+            )
+            out_a = io.StringIO()
+            with contextlib.redirect_stdout(out_a):
+                rc_a = spawn_main(
+                    ["--watch", "--single-wave", "--feature", "edge-zero-ip", "--root", str(ws_a)],
+                    clock_fn=_FakeClock(0.0),
+                    sleep_fn=lambda _s: None,
+                )
+            self.assertEqual(rc_a, 0)
+            self.assertIn("SINGLE_WAVE_COMPLETE", out_a.getvalue())
+
+        # (b) 1-ticket DAG: 01 resolved (0 in-progress) with transient pre-flight .git/index.lock
+        with tempfile.TemporaryDirectory() as tmpdir_b:
+            ws_b = Path(tmpdir_b)
+            _setup_feature_workspace(
+                ws_b,
+                "edge-preflight-defer",
+                [("01", "01-only.md", "Only", [], "src/only.py#run", "resolved")],
+            )
+            lock_b = ws_b / ".git" / "index.lock"
+            lock_b.write_text("locked", encoding="utf-8")
+
+            clock_b = _FakeClock(0.0)
+
+            def _clear_on_sleep(_sec: float) -> None:
+                clock_b.advance(2.0)
+                if lock_b.exists():
+                    lock_b.unlink()
+
+            out_b = io.StringIO()
+            with contextlib.redirect_stdout(out_b):
+                rc_b = spawn_main(
+                    ["--watch", "--single-wave", "--feature", "edge-preflight-defer", "--root", str(ws_b)],
+                    clock_fn=clock_b,
+                    sleep_fn=_clear_on_sleep,
+                )
+            self.assertEqual(rc_b, 0)
+            text_b = out_b.getvalue()
+            self.assertIn("[GIT_LOCK_WAIT]", text_b)
+            self.assertIn("DAG_COMPLETE", text_b)
+
+        # (c) skills/implement-spawn/SKILL.md audit
+        skill_path = REPO_ROOT / "skills" / "implement-spawn" / "SKILL.md"
+        skill_text = skill_path.read_text(encoding="utf-8")
+        self.assertIn("agy-matt status --json --feature <slug>", skill_text)
+        self.assertIn("agy-matt spawn --watch --single-wave --feature <slug>", skill_text)
+        self.assertIn("Maintenance-Only Fallback", skill_text)
+        parts = skill_text.split("---", 2)
+        self.assertEqual(len(parts), 3)
+        body_bytes = len(parts[2].lstrip("\r\n").encode("utf-8"))
+        self.assertLessEqual(body_bytes, 20000, msg=f"SKILL.md body {body_bytes} > 20000 bytes")
 
 
 if __name__ == "__main__":

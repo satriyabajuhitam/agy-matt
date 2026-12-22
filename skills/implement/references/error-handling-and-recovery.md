@@ -34,8 +34,11 @@ The Pipeline Coordinator autonomously routes intermediate builder results based 
 | :--- | :--- | :--- |
 | **Deep Verification** | 100% Deep Verification reported | Any Unverified warnings or mock boundaries |
 | **Retry Count** | `<= 1` retry cycle | `>= 2` retry cycles |
-| **Attack Surface** | Zero public attack surface touched | Touches `**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`, schema |
-| **Action** | Skip Stage 2; proceed directly to Step 4 | Dispatch Stage 2 Active Improvement Worker (`TypeName: "self"`, `code-reviewer`) |
+| **Attack Surface** | Zero auth/tenancy, public attack surface, or schema mutations/migrations | Touches `**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`, or schema mutations/migrations |
+| **Serial Chain Position** | Clean leaf or non-final intermediate slice in a serial single-file (`[SEAM-MUTEX-01]`) chain (**Intermediate Serial Fast Path**, `[ADAPT-01]`) | **Final slice** of a serial single-file chain (holistic review before Phase 5 `/code-review`) |
+| **Action** | Skip Stage 2; proceed directly to Step 4 (defer holistic cross-slice review to final slice and Phase 5 `/code-review`) | Dispatch Stage 2 Active Improvement Worker (`[ADAPT-02]`, `TypeName: "self"`, `code-reviewer`) |
+
+> **Strict Risk-Trigger Floor (`[ADAPT-02]`)**: Intermediate Serial Fast Path (`[ADAPT-01]`) applies ONLY when every Fast Path condition holds. Any slice—including non-final intermediate serial slices—exhibiting `>= 2` retry cycles, any `Unverified` warnings or mock boundaries, auth/tenancy or public attack-surface edits (`**/api/**`, `**/routes/**`, `'use server'`, `auth.ts`), or schema mutations/migrations MUST escalate to Stage 2 Active Improvement Worker (`[ADAPT-02]`) without exception. The **final slice** of a serial single-file chain stays outside the intermediate-slice Fast Path exemption so holistic review occurs before Phase 5 `/code-review`.
 
 ---
 

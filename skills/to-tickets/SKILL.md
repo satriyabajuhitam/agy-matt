@@ -39,7 +39,8 @@ Deconstruct a plan, technical specification (`spec.md`), or architecture convers
 - **`**Seam:**` (`[UP-01]`, `[OWN-01]`)**: Exact file path + symbol (`path/to/file.ts#symbol_or_handler`); broad directories prohibited.
 - **`**Must Not Touch:**` (`[OWN-01]`, `[EDGE-OWN-01]`)**: Physical paths owned by sibling active-frontier tickets, or `None (sole active frontier ticket — restrict edits strictly to declared Seam and its corresponding test file)`.
 - **`**Verification:**` (`[UP-01]`)**: Targeted test command isolating file/tag (e.g., `npm test -- tests/auth.test.ts -t "valid session" --bail 1` or `pytest <file> -k "<tag>" --maxfail=1`); broad repository test suites/global scripts prohibited.
-- **Cohesive Slice Sizing (`[UP-02]`)**: Target **4–6 related Given/When/Then scenarios** per cohesive single-seam slice; split with `Blocked by: N` only across distinct seams, conflicting files, or context bounds.
+- **Cohesive Slice Sizing (`[UP-02]`)**: Target **4–6 related Given/When/Then scenarios** per cohesive single-seam slice as the default for **multi-file features**; split with `Blocked by: N` only across distinct seams, conflicting files, or context bounds.
+- **Single-File Serial Coalescing (`[UP-02]`, `[SEAM-MUTEX-01]`)**: When a feature targets a single physical source file (zero parallel execution benefit under `[SEAM-MUTEX-01]`), coalesce requirements into **1 cohesive ticket** when `<= 8` scenarios fit comfortably in one clean session, or into **2–3 coarser sequential slices** (`Blocked by:`) when exceeding 8 scenarios, rather than fragmenting into `5+` micro-tickets.
 - **Physical Seam Mutual Exclusion (`[SEAM-MUTEX-01]`)**: Tickets sharing the same physical source file in `**Seam:**` MUST NEVER appear in the active unblocked frontier simultaneously; serialize via `Blocked by:`.
 
 ---
@@ -51,24 +52,23 @@ Read `spec.md` / issue / conversation. Identify Ticket 01 `[PRUNE]` (from `## RE
 
 ### Step 2: Establish the DAG & Active Frontier
 1. Number tracer-bullet tickets sequentially (`01`, `02`, ...), ensuring Ticket 01 is `[PRUNE]`/`[SUBTRACT]` when removing/refactoring existing behavior.
-2. Target 4–6 Given/When/Then scenarios per ticket (`[UP-02]`) and declare explicit `Blocked by` edges.
+2. Target 4–6 Given/When/Then scenarios per ticket for multi-file features (`[UP-02]`), or apply Single-File Serial Coalescing (`1` ticket for `<= 8` scenarios, `2–3` sequential slices otherwise) for single-file features, and declare explicit `Blocked by` edges.
 3. Enforce `[SEAM-MUTEX-01]` so the unblocked **Frontier** contains only orthogonal physical file seams.
 
-### Step 3: Deterministic CLI Cockpit Scaffolding (`[DISK-01]`, `[DISK-02]`, `[BAN-01]`, `[ERR-SCAFFOLD-EMPTY]`)
-- **Absolute Ban on Manual `task-graph.md` Drafting (`[DISK-01]`)** and **Brain UI Mirroring (`[DISK-02]`, `[BAN-01]`, ADR 0035)**: Never draft `task-graph.md` manually or write to `<appDataDir>/brain/`.
-- Immediately after writing `.scratch/<feature-slug>/issues/*.md`, run:
+### Step 3: Publish to Configured Tracker (`docs/agents/issue-tracker.md`)
+- **Local Markdown (`.scratch/`)**:
+  - Write each ticket to `.scratch/<feature-slug>/issues/<NN>-<slug>.md` strictly following [`ticket-template-local.md`](./resources/ticket-template-local.md) (never clone arbitrary `.scratch/` issues `[CLONE-01]`).
+  - Include `Context` (`#Lxx-Lyy`), `Seam` (`#symbol`), `Must Not Touch`, `Verification`, `Guardrails`, optional `**Model Tier:**` (`fast | strong` — `fast` for standard vertical leaf slices on `Hydrogen`; `strong` for Foundation-First schema/migrations, Domain A/B attack surfaces, or complex concurrency/state seams on `Neon` / `inherit`, subject to Coordinator High-Risk Floor), BDD scenarios (`4–6` multi-file default or coalesced single-file slice), and `## Completion Protocol` (`[UP-03]`): targeted verification exit 0, static typecheck exit 0, `git commit`, `.agents/plugins/agy-matt/scripts/agy-matt resolve <ticket-id> <commit-sha> --feature <feature-slug>`, and Recommend-and-Stop.
+- **GitHub Issues**: Publish via `gh issue create --parent ...` following [`ticket-template-github.md`](./resources/ticket-template-github.md), set `blocked_by` dependencies, and label `ready-for-agent`.
+
+### Step 4: CLI-Exclusive State Bootstrapping & Cockpit Scaffolding (`[ANCH-01]`, `[STATE-01]`, `[DISK-01]`, `[DISK-02]`, `[BAN-01]`, `[ERR-SCAFFOLD-EMPTY]`)
+- **Absolute Ban on Manual `state.json` & `task-graph.md` Authoring (`[DISK-01]`, `[STATE-01]`, `[STATE-BOOT-01]`)** and **Brain UI Mirroring (`[DISK-02]`, `[BAN-01]`, ADR 0035)**: Never hand-author `.scratch/<feature-slug>/state.json` manually, never draft `task-graph.md` manually, and never write to `<appDataDir>/brain/`.
+- Immediately after Step 3 publishes `.scratch/<feature-slug>/issues/*.md`, run the sole canonical schema v2 initializer and unidirectional cockpit projector:
   ```bash
   .agents/plugins/agy-matt/scripts/agy-matt render --feature <feature-slug>
   ```
-  (Aborts with `[ERR-SCAFFOLD-EMPTY]` if `issues/` is empty.) Renders Stage I (Phases 1–3), Stage II (progress count, Active Frontier links, 5-column status table), and Stage III (Phases 5–7, ending at `/pr`). Details in [Command Center Routing & Cockpit](./references/command-center-routing-and-cockpit.md).
+  (Aborts with `[ERR-SCAFFOLD-EMPTY]` if `issues/` is empty.) Atomically bootstraps schema v2 `.scratch/<feature-slug>/state.json` (`[ANCH-01]`, `[STATE-01]`) and renders Stage I (Phases 1–3), Stage II (progress count, Active Frontier links, 5-column status table), and Stage III (Phases 5–7, ending at `/pr`) to `task-graph.md`. Details in [Command Center Routing & Cockpit](./references/command-center-routing-and-cockpit.md).
 - Confirm granularity and minimal blocking edges with the user via `ask_question`.
-
-### Step 4: Publish to Configured Tracker (`docs/agents/issue-tracker.md`)
-- **Local Markdown (`.scratch/`)**:
-  - Write each ticket to `.scratch/<feature-slug>/issues/<NN>-<slug>.md` strictly following [`ticket-template-local.md`](./resources/ticket-template-local.md) (never clone arbitrary `.scratch/` issues `[CLONE-01]`).
-  - Persist `.scratch/<feature-slug>/state.json` (`feature`, `createdAt`, `activePhase: "implementation"`, `fixLoopCount: 0`, `reviewedCommits: []`) (`[ANCH-01]`, `[STATE-01]`).
-  - Include `Context` (`#Lxx-Lyy`), `Seam` (`#symbol`), `Must Not Touch`, `Verification`, `Guardrails`, optional `**Model Tier:**` (`fast | strong` — `fast` for standard vertical leaf slices on `Hydrogen`; `strong` for Foundation-First schema/migrations, Domain A/B attack surfaces, or complex concurrency/state seams on `Neon` / `inherit`, subject to Coordinator High-Risk Floor), 4–6 BDD scenarios, and `## Completion Protocol` (`[UP-03]`): targeted verification exit 0, static typecheck exit 0, `git commit`, `.agents/plugins/agy-matt/scripts/agy-matt resolve <ticket-id> <commit-sha> --feature <feature-slug>`, and Recommend-and-Stop.
-- **GitHub Issues**: Publish via `gh issue create --parent ...` following [`ticket-template-github.md`](./resources/ticket-template-github.md), set `blocked_by` dependencies, and label `ready-for-agent`.
 
 ### Step 5: Command Center Handoff & Report-Back Loop
 1. **Branch Check (`[DISK-01]`)**: Verify `git branch --show-current` is `feat/<feature-slug>` (checkout/create if on `main`).
@@ -96,7 +96,7 @@ Read `spec.md` / issue / conversation. Identify Ticket 01 `[PRUNE]` (from `## RE
    - When operators report completed tickets, Command Center refreshes `task-graph.md` via `rescan_and_refresh_dashboard` / `agy-matt render`, emits the Lean 3-Line Summary (`[SUMM-01]`, `[SUMM-02]`), updates `activePhase` in `.scratch/<feature-slug>/state.json` (`[SYNC-01]`), and drives post-implementation routing (`/code-review --fix` $\to$ Dual-Domain Security Gate $\to$ `/security-audit --fix` or `/pr`, with `fixLoopCount > 2` circuit breaker).
    - **Dual-Domain Security Gate Bypass Persistence (`[CCBYP-01]`, `[ERR-CCBYP-01]`)**: Never bypass when manual overrides (`audit_required: true`, `--audit`, `--force-audit`, `--all`) or Domain A / Domain B (`*.sh`, `scripts/**/*.py` with `subprocess`/`sqlite3`/`tempfile`, `hooks.json`) attack surfaces are modified. When zero Domain A/B matches exist and no manual override is active, emit the single-line `> 🛡️ Security Gate: Bypassed (0 attack surface files detected)` blockquote AND execute the standalone atomic CLI command (zero `&&`, `||`, `;`, `|` shell chaining) before emitting the `/pr` starter command:
      ```bash
-     .agents/plugins/agy-matt/scripts/agy-matt report security-audit PASS --bypassed --bypass-reason "0 attack surface files detected" --active-phase pr --feature <feature-slug>
+     .agents/plugins/agy-matt/scripts/agy-matt report security-audit PASS --bypassed --bypass-reason "0 attack surface files detected" --active-phase pr --feature <feature-slug> --from-cc
      ```
      Never edit `activePhase: "pr"` directly in `state.json` without persisting the Phase 6 bypass through `agy-matt report`.
    - **Dual-Engine Routing**:

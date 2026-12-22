@@ -982,3 +982,24 @@ _Avoid_: Hardcoded versioned vendor model IDs, selecting Carbon/Sonnet/Opus for 
 The native `/swarm` recovery protocol using `swarm{action: "model"}` to upgrade a Fast/Executor-tier (`Hydrogen`) `@author` worker in-place to the Strong/Reasoning tier (`Neon`) after a single reasoning-driven verification failure, preserving conversation context and isolated worktree progress without invoking `swarm{action: "kill"}` and without ever escalating to excluded families (`Carbon`, `Sonnet`, `Opus`), while remaining bounded by the two-failure Attack-the-Premise circuit breaker.
 _Avoid_: Kill-and-respawn model upgrade, escalating to Carbon/Sonnet/Opus, blind fast-tier retry thrashing, bypassing two-failure circuit breaker
 
+**Transient Git Lock Deferral**:
+The polling resilience invariant in the maintenance-only tab spawner where transient `.git/index.lock` contention during active worker commits is surfaced as a typed `GitLockError` (`StateConflictError` subclass) and tolerated across bounded retry ticks (emitting throttled wait advisories while maintaining JSON-based activity probes) before escalating persistent stale locks, while preserving strict fail-fast semantics for standalone reconciliation and phase-reporting commands.
+_Avoid_: Instant watcher crash on active commit lock, forced lockfile deletion, silent infinite spin on stale lock
+
+**Multi-Context Inception Whitelist**:
+The `/to-spec` preflight cleanliness extension to Branch-First Inception Commit that permits canonical domain inception documents at any confined bounded-context depth (`**/GLOSSARY.md`, `**/GLOSSARY-MAP.md`, `**/CONTEXT.md`, `**/docs/adr/*.md`) alongside single-segment `<placeholder>` path templates declared in `docs/agents/domain.md`, while continuing to block uncommitted source code, specs, and vendored/scratch directories.
+_Avoid_: Root-only `GLOSSARY.md` whitelist, skipping `<placeholder>` domain paths, staging arbitrary modified markdown files
+
+**CLI-Exclusive State Bootstrapping**:
+The single-writer persistence invariant prohibiting manual agent authoring of `.scratch/<feature-slug>/state.json`, designating `agy-matt render --feature <slug>` as the sole canonical initializer for schema v2 alongside unidirectional `task-graph.md` projection.
+_Avoid_: Hand-authored `state.json` snippets, schema v1 manual templates, redundant `init` CLI subcommand sprawl
+
+**Single-File Serial Coalescing**:
+The decomposition and review-calibration discipline for `[SEAM-MUTEX-01]` features targeting a single physical source file: coalescing requirements into fewer cohesive vertical slices in `/to-tickets` (avoiding micro-ticket fragmentation with zero parallelism gain) and permitting clean intermediate serial slices (`<= 1` retry, 100% Deep Verification, zero auth/tenancy/destructive schema edits) to take the Fast Path in `/implement` while reserving holistic multi-slice review for the final slice and Phase 5 `/code-review`.
+_Avoid_: Five-ticket single-file micro-slicing, redundant full Stage 2 review on every clean intermediate serial slice, skipping Stage 2 on genuine risk signals
+
+**Caller-Scoped Phase Reporting**:
+The explicit caller-context contract (`--from-cc`) on `agy-matt report` distinguishing direct Command Center orchestration calls (which emit a concise continuation confirmation) from isolated evaluation worker tabs (the default mode, preserving the mandatory `🛑 STOP TURN` return banner including worker-tab `/security-audit` Lean Bypass).
+_Avoid_: Auto-suppressing `STOP TURN` on `--bypassed`, misleading `STOP TURN` banners inside Command Center sessions
+
+

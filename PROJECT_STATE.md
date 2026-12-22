@@ -11,7 +11,7 @@
 - **Architectural Blueprint**: [`ARCHITECTURE.md`](./ARCHITECTURE.md)
 - **Coding Standards & Glossary**: [`CODING_STANDARDS.md`](./CODING_STANDARDS.md) · [`GLOSSARY.md`](./GLOSSARY.md)
 - **Primary Living Specification**: [`docs/specs/agy-matt/spec.md`](./docs/specs/agy-matt/spec.md)
-- **ADRs (`67` records: `0001`–`0066`, incl. `0050-A`/`0050-B`)**: [`docs/adr/`](./docs/adr/)
+- **ADRs (`68` records: `0001`–`0067`, incl. `0050-A`/`0050-B`)**: [`docs/adr/`](./docs/adr/)
 - **Verification Gate**: `./scripts/verify-plugin-integrity.sh --run-tests` (`verify_integrity.py`, `agy plugin validate --json`, `verify_routing.py`, `verify_research.py`, `mypy --strict`, `unittest discover`, behavioral shell suites)
 
 ### Active Component Inventory
@@ -28,7 +28,7 @@
 
 ## Active Track
 
-*No active track — Track 71 completed and merged to `main` via [PR #69](https://github.com/satriyabajuhitam/agy-matt/pull/69) (`d26c17a`).*
+- **Track 72 (`feat/brownfield-resilience-and-cc-ergonomics`)**: Brownfield Workflow Resilience, Multi-Context Preflight & Command Center Ergonomics — [ADR 0067](./docs/adr/0067-brownfield-workflow-resilience-multi-context-preflight-and-cc-ergonomics.md) (`In Progress`).
 
 ---
 

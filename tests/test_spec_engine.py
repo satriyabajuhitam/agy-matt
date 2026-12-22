@@ -26,14 +26,18 @@ from scripts.agy_matt.spec import (
     SpecBaselineDiffChecker,
     SpecDriftChecker,
     SpecDriftReport,
+    SpecPreflightError,
     SpecValidator,
     SpecReconciler,
     SpecCoverageChecker,
     Requirement,
     Scenario,
     SpecAST,
+    _extract_custom_domain_paths,
+    _is_inception_doc,
     _mask_markdown_exemptions,
     parse_spec_cli_args,
+    run_spec_preflight,
 )
 from scripts.internal.verify_integrity import ManifestValidator
 
@@ -2070,6 +2074,256 @@ class TestSpecDriftChecker(unittest.TestCase):
                     ("lingering_assumption_tag", "[⏳ ACK]", 19),
                 },
             )
+
+
+class TestMultiContextSpecPreflightWhitelist(unittest.TestCase):
+    """Behavior tests for Multi-Context Inception Whitelist & safety boundaries."""
+
+    def _init_repo(self, root: Path, *, with_domain_md: bool = False) -> str:
+        def git(*args: str) -> str:
+            proc = subprocess.run(
+                ["git", *args],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            return proc.stdout.strip()
+
+        git("init", "-b", "main")
+        git("config", "user.email", "tester@example.com")
+        git("config", "user.name", "Test User")
+        (root / "README.md").write_text("# Test Repo\n", encoding="utf-8")
+        if with_domain_md:
+            domain_md = root / "docs" / "agents" / "domain.md"
+            domain_md.parent.mkdir(parents=True, exist_ok=True)
+            domain_md.write_text(
+                "# Domain Layout\n"
+                "- Cooking glossary: `cooking/<project-id>/GLOSSARY.md`\n"
+                "- Service notes: `services/<context>/DOMAIN-NOTES.md`\n"
+                "- Order ADRs: `src/<context>/docs/adr/`\n",
+                encoding="utf-8",
+            )
+        git("add", "-A")
+        git("commit", "-m", "chore: initial commit")
+        return git("rev-parse", "HEAD")
+
+    def _git(self, root: Path, *args: str) -> str:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return proc.stdout.strip()
+
+    def test_preflight_ctx_01_nested_canonical_and_placeholder_templates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            main_sha = self._init_repo(repo, with_domain_md=True)
+            uncommitted_docs = [
+                "cooking/alpha/GLOSSARY.md",
+                "packages/core/GLOSSARY-MAP.md",
+                "services/billing/CONTEXT.md",
+                "services/billing/DOMAIN-NOTES.md",
+                "src/orders/docs/adr/0003-events.md",
+            ]
+            for rel in uncommitted_docs:
+                target = repo / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(f"# {rel}\n", encoding="utf-8")
+
+            res = run_spec_preflight("multi-ctx-test", root_dir=repo)
+            self.assertTrue(res.ok)
+            self.assertEqual(res.branch, "feat/multi-ctx-test")
+            self.assertEqual(res.action, "created")
+            self.assertEqual(sorted(res.committed_inception_docs), sorted(uncommitted_docs))
+            self.assertEqual(self._git(repo, "branch", "--show-current"), "feat/multi-ctx-test")
+            self.assertEqual(self._git(repo, "status", "--porcelain"), "")
+            self.assertEqual(self._git(repo, "rev-parse", "main"), main_sha)
+
+    def test_err_preflight_ctx_01_excluded_subtrees_specs_and_non_md_adrs(self) -> None:
+        dirty_cases = [
+            ".scratch/demo/GLOSSARY.md",
+            ".worktrees/wt-1/GLOSSARY.md",
+            ".agents/plugins/agy-matt/GLOSSARY.md",
+            "node_modules/pkg/GLOSSARY.md",
+            "docs/specs/core/spec.md",
+            "packages/auth/docs/specs/GLOSSARY.md",
+            "docs/adr/script.py",
+            "cooking/alpha/docs/adr/helper.sh",
+        ]
+        for rel in dirty_cases:
+            with self.subTest(dirty_path=rel):
+                with tempfile.TemporaryDirectory() as tmp:
+                    repo = Path(tmp)
+                    main_sha = self._init_repo(repo, with_domain_md=False)
+                    target = repo / rel
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text("dirty\n", encoding="utf-8")
+
+                    with self.assertRaises(SpecPreflightError) as ctx:
+                        run_spec_preflight("dirty-guard-test", root_dir=repo)
+
+                    self.assertEqual(ctx.exception.code, "ERR-BRANCH-DIRTY")
+                    self.assertEqual(ctx.exception.exit_code, 1)
+                    self.assertEqual(self._git(repo, "branch", "--show-current"), "main")
+                    self.assertEqual(self._git(repo, "rev-parse", "main"), main_sha)
+                    branches = self._git(repo, "branch", "--list", "feat/dirty-guard-test")
+                    self.assertEqual(branches, "")
+                    self.assertIn(rel, self._git(repo, "status", "--porcelain", "-uall"))
+
+        unsafe_direct_inputs = [
+            ".git/hooks/GLOSSARY.md",
+            "",
+            "a\x00b/GLOSSARY.md",
+            "/abs/GLOSSARY.md",
+            "C:\\repo\\GLOSSARY.md",
+            "services//GLOSSARY.md",
+        ]
+        for rel in unsafe_direct_inputs:
+            with self.subTest(unsafe_input=rel):
+                self.assertFalse(_is_inception_doc(rel, []))
+
+    def test_err_preflight_ctx_02_placeholder_safety_and_rejection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            domain_md = repo / "docs" / "agents" / "domain.md"
+            domain_md.parent.mkdir(parents=True, exist_ok=True)
+            domain_md.write_text(
+                "# Domain Layout\n"
+                "- `services/<context>/DOMAIN-NOTES.md`\n"
+                "- `src/<context>/docs/adr/`\n"
+                "- `<any-dir>/`\n"
+                "- `../outside/GLOSSARY.md`\n"
+                "- `.agents/<plugin>/GLOSSARY.md`\n"
+                "- `src/`\n"
+                "- `./services/<context>/EXTRA.md`\n",
+                encoding="utf-8",
+            )
+
+            extracted = _extract_custom_domain_paths(repo)
+            self.assertEqual(
+                extracted,
+                [
+                    "services/<context>/DOMAIN-NOTES.md",
+                    "services/<context>/EXTRA.md",
+                    "src/<context>/docs/adr/",
+                ],
+            )
+
+            rejected_candidates = [
+                "services/a/b/DOMAIN-NOTES.md",
+                "services/../DOMAIN-NOTES.md",
+                "services/./DOMAIN-NOTES.md",
+                "src/orders/docs/adr/migrate.py",
+                ".agents/custom/GLOSSARY.md",
+                "src/README.md",
+                "../outside/GLOSSARY.md",
+                "outside/DOMAIN.md",
+            ]
+            for rel in rejected_candidates:
+                with self.subTest(rejected=rel):
+                    self.assertFalse(_is_inception_doc(rel, extracted))
+            self.assertNotIn("outside/GLOSSARY.md", extracted)
+            self.assertNotIn("../outside/GLOSSARY.md", extracted)
+
+            for dirty_rel in (
+                "services/a/b/DOMAIN-NOTES.md",
+                "src/orders/docs/adr/migrate.py",
+                "src/README.md",
+            ):
+                with self.subTest(preflight_dirty=dirty_rel):
+                    with tempfile.TemporaryDirectory() as git_tmp:
+                        git_repo = Path(git_tmp)
+                        self._init_repo(git_repo, with_domain_md=False)
+                        dm = git_repo / "docs" / "agents" / "domain.md"
+                        dm.parent.mkdir(parents=True, exist_ok=True)
+                        dm.write_text(domain_md.read_text(encoding="utf-8"), encoding="utf-8")
+                        self._git(git_repo, "add", "docs/agents/domain.md")
+                        self._git(git_repo, "commit", "-m", "docs: add domain map")
+
+                        target = git_repo / dirty_rel
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_text("dirty\n", encoding="utf-8")
+
+                        with self.assertRaises(SpecPreflightError) as ctx:
+                            run_spec_preflight("bad-template-test", root_dir=git_repo)
+                        self.assertEqual(ctx.exception.code, "ERR-BRANCH-DIRTY")
+                        self.assertEqual(ctx.exception.exit_code, 1)
+                        self.assertEqual(self._git(git_repo, "branch", "--show-current"), "main")
+
+    def test_edge_preflight_ctx_01_no_domain_md_renames_and_skill_doc_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            self._init_repo(repo, with_domain_md=False)
+            glossary = repo / "apps" / "trading" / "GLOSSARY.md"
+            old_adr = repo / "apps" / "trading" / "docs" / "adr" / "0001-old.md"
+            glossary.parent.mkdir(parents=True, exist_ok=True)
+            old_adr.parent.mkdir(parents=True, exist_ok=True)
+            glossary.write_text("# Trading Glossary\n", encoding="utf-8")
+            old_adr.write_text("# ADR 0001\n", encoding="utf-8")
+            self._git(repo, "add", "-A")
+            self._git(repo, "commit", "-m", "docs: initial trading inception docs")
+            main_sha = self._git(repo, "rev-parse", "HEAD")
+
+            glossary.write_text("# Trading Glossary\n\n- Lot: trading unit\n", encoding="utf-8")
+            self._git(
+                repo,
+                "mv",
+                "apps/trading/docs/adr/0001-old.md",
+                "apps/trading/docs/adr/0001-new.md",
+            )
+
+            res = run_spec_preflight("no-domain-md", root_dir=repo)
+            self.assertTrue(res.ok)
+            self.assertEqual(res.branch, "feat/no-domain-md")
+            self.assertEqual(self._git(repo, "branch", "--show-current"), "feat/no-domain-md")
+            self.assertEqual(self._git(repo, "status", "--porcelain"), "")
+            self.assertEqual(self._git(repo, "rev-parse", "main"), main_sha)
+
+        skill_path = REPO_ROOT / "skills" / "to-spec" / "SKILL.md"
+        skill_text = skill_path.read_text(encoding="utf-8")
+        parts = skill_text.split("---", 2)
+        body = parts[2] if len(parts) == 3 else skill_text
+        self.assertLessEqual(len(body.encode("utf-8")), 24000)
+
+        step1_section = skill_text.split("### Step 2:", 1)[0]
+        for token in (
+            "**/GLOSSARY.md",
+            "**/GLOSSARY-MAP.md",
+            "**/CONTEXT.md",
+            "**/docs/adr/*.md",
+            "<placeholder>",
+            ".scratch/",
+            ".worktrees/",
+            ".agents/",
+            "node_modules/",
+            "docs/specs/",
+        ):
+            self.assertIn(token, step1_section)
+
+    def test_sec_01_mixed_case_excluded_inception_subtrees_rejected(self) -> None:
+        from scripts.agy_matt.spec import _compile_custom_domain_pattern, _is_inception_doc
+
+        for blocked_path in (
+            ".SCRATCH/feat/GLOSSARY.md",
+            ".Agents/plugin/CONTEXT.md",
+            "DOCS/SPECS/domain/docs/adr/0001.md",
+            ".GIT/GLOSSARY.md",
+            "NODE_MODULES/pkg/GLOSSARY.md",
+            ".WORKTREES/w/CONTEXT.md",
+        ):
+            self.assertFalse(_is_inception_doc(blocked_path, []), f"Expected blocked: {blocked_path}")
+            self.assertIsNone(_compile_custom_domain_pattern(blocked_path), f"Expected rejected pattern: {blocked_path}")
+
+    def test_sec_03_adjacent_placeholders_rejected_in_custom_domain_pattern(self) -> None:
+        from scripts.agy_matt.spec import _compile_custom_domain_pattern
+
+        self.assertIsNone(_compile_custom_domain_pattern("docs/<a><b>.md"))
+        self.assertIsNone(_compile_custom_domain_pattern("src/<a><b><c><d><e>.md"))
+        self.assertIsNotNone(_compile_custom_domain_pattern("packages/<org>-<pkg>/GLOSSARY.md"))
 
 
 if __name__ == "__main__":

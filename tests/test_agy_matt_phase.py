@@ -1859,6 +1859,177 @@ class TestStrictPhase6GateAndBypass(unittest.TestCase):
             self.assertEqual(res_pr_repeat.status, "✅ completed")
             self.assertEqual(load_state(feat_dir).phases["7"].verdict, "PASS")
 
+    def test_git_lock_error_standalone_parity_and_detached_head(self) -> None:
+        """GitLockError standalone parity on reconcile_feature, start_phase, report_phase vs bare StateConflictError on detached HEAD."""
+        from scripts.agy_matt.phase import GitLockError as PhaseGitLockError
+        from scripts.agy_matt.state import GitLockError
+
+        self.assertIs(PhaseGitLockError, GitLockError)
+        self.assertTrue(issubclass(GitLockError, StateConflictError))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            feat_dir, _ = self._seed_cleared_p4_repo(repo)
+            state_path = feat_dir / "state.json"
+            state_before = state_path.read_bytes()
+            lock_path = repo / ".git" / "index.lock"
+            lock_path.write_text("locked", encoding="utf-8")
+
+            for label, fn in (
+                ("reconcile_feature", lambda: reconcile_feature(feat_dir)),
+                ("start_phase", lambda: start_phase(feat_dir, "code-review")),
+                ("report_phase", lambda: report_phase(feat_dir, "code-review", "PASS")),
+            ):
+                with self.subTest(call=label):
+                    with self.assertRaises(GitLockError) as ctx:
+                        fn()
+                    self.assertIsInstance(ctx.exception, StateConflictError)
+                    self.assertTrue(lock_path.exists())
+                    self.assertEqual(state_path.read_bytes(), state_before)
+
+            lock_path.unlink()
+            _git(repo, "checkout", "--detach", "HEAD")
+            with self.assertRaises(StateConflictError) as ctx_detached:
+                reconcile_feature(feat_dir)
+            self.assertNotIsInstance(ctx_detached.exception, GitLockError)
+            self.assertIs(type(ctx_detached.exception), StateConflictError)
+
+    def test_from_cc_01_02_err_and_edge_report_phase_contract(self) -> None:
+        """[FROMCC-01], [FROMCC-02], [ERR-FROMCC-01], [EDGE-FROMCC-01] Caller-scoped report_phase(from_cc=...)."""
+        import scripts.agy_matt as agy_matt_pkg
+        import scripts.agy_matt.phase as phase_mod
+        from scripts.agy_matt.phase import CC_REPORT_CONTINUATION_NOTICE, GitLockError
+
+        expected_notice = "ℹ️ Recorded in Command Center context. Continue active CC orchestration."
+        self.assertEqual(CC_REPORT_CONTINUATION_NOTICE, expected_notice)
+        self.assertIn("CC_REPORT_CONTINUATION_NOTICE", phase_mod.__all__)
+        self.assertEqual(agy_matt_pkg.CC_REPORT_CONTINUATION_NOTICE, expected_notice)
+        self.assertIn("CC_REPORT_CONTINUATION_NOTICE", agy_matt_pkg.__all__)
+
+        # [FROMCC-01] vs [FROMCC-02]: state.json and task-graph.md parity
+        with tempfile.TemporaryDirectory() as tmp_cc, tempfile.TemporaryDirectory() as tmp_def:
+            repo_cc = Path(tmp_cc)
+            repo_def = Path(tmp_def)
+            feat_cc, _ = self._seed_cleared_p4_repo(
+                repo_cc,
+                p5_status="✅ completed",
+                p5_verdict="PASS",
+                p6_status="⏳ ready-for-audit",
+            )
+            feat_def, _ = self._seed_cleared_p4_repo(
+                repo_def,
+                p5_status="✅ completed",
+                p5_verdict="PASS",
+                p6_status="⏳ ready-for-audit",
+            )
+
+            res_cc = report_phase(
+                feat_cc,
+                "security-audit",
+                "PASS",
+                bypassed=True,
+                bypass_reason="0 attack surface files detected",
+                active_phase="pr",
+                from_cc=True,
+            )
+            res_def = report_phase(
+                feat_def,
+                "security-audit",
+                "PASS",
+                bypassed=True,
+                bypass_reason="0 attack surface files detected",
+                active_phase="pr",
+            )
+
+            self.assertEqual(res_cc.banner, "")
+            self.assertIn("SECURITY_AUDIT_RESULT", res_cc.payload)
+            self.assertIn("verdict: PASS", res_cc.payload)
+            self.assertIn(CC_REPORT_CONTINUATION_NOTICE, res_cc.message)
+            for forbidden in ("🛑 STOP TURN", "STOP TURN", "Return to the Command Center"):
+                self.assertNotIn(forbidden, res_cc.banner)
+                self.assertNotIn(forbidden, res_cc.message)
+
+            self.assertEqual(res_def.banner, format_stop_turn_banner("security-audit", "PASS"))
+            self.assertIn("🛑 STOP TURN: Phase evaluation complete.", res_def.banner)
+            self.assertIn("Return to the Command Center (CC) session to report this result.", res_def.message)
+            self.assertNotIn(CC_REPORT_CONTINUATION_NOTICE, res_def.message)
+
+            st_cc = load_state(feat_cc)
+            st_def = load_state(feat_def)
+            self.assertEqual(st_cc.phases["6"].status, "⏭️ bypassed (0 attack surface files detected)")
+            self.assertEqual(st_cc.phases["7"].status, "⏳ ready-for-pr")
+            self.assertEqual(st_cc.activePhase, "pr")
+            self.assertEqual(st_cc.phases["6"].status, st_def.phases["6"].status)
+            self.assertEqual(st_cc.phases["7"].status, st_def.phases["7"].status)
+            self.assertEqual(st_cc.activePhase, st_def.activePhase)
+            self.assertEqual(res_cc.payload, res_def.payload)
+            tg_cc = (feat_cc / "task-graph.md").read_text(encoding="utf-8")
+            tg_def = (feat_def / "task-graph.md").read_text(encoding="utf-8")
+            self.assertEqual(set(st_cc.tickets.keys()), set(st_def.tickets.keys()))
+            for tid in sorted(st_cc.tickets.keys()):
+                cc_sha = st_cc.tickets[tid].commitSha
+                def_sha = st_def.tickets[tid].commitSha
+                self.assertIsNotNone(cc_sha)
+                self.assertIsNotNone(def_sha)
+                assert cc_sha is not None and def_sha is not None
+                tg_cc = tg_cc.replace(cc_sha, f"<SHA_{tid}>").replace(cc_sha[:7], f"<SHA_{tid}>")
+                tg_def = tg_def.replace(def_sha, f"<SHA_{tid}>").replace(def_sha[:7], f"<SHA_{tid}>")
+            self.assertEqual(tg_cc, tg_def)
+
+            # [FROMCC-02]: pr PASS default keeps STOP TURN banner
+            res_pr_def = report_phase(feat_def, "pr", "PASS")
+            self.assertEqual(res_pr_def.banner, format_stop_turn_banner("pr", "PASS"))
+            self.assertNotIn(CC_REPORT_CONTINUATION_NOTICE, res_pr_def.message)
+
+        # [ERR-FROMCC-01]: Invalid inputs and lock fail fast with from_cc=True without mutating state.json
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            feat_dir, _ = self._seed_cleared_p4_repo(repo)
+            state_path = feat_dir / "state.json"
+            state_before = state_path.read_bytes()
+
+            with self.assertRaises(StateValidationError):
+                report_phase(feat_dir, "code-review", "MAYBE", from_cc=True)
+            with self.assertRaises(StateValidationError):
+                report_phase(feat_dir, "code-review", "PASS", bypassed=True, from_cc=True)
+            with self.assertRaises(StateValidationError) as ctx_notrun:
+                report_phase(feat_dir, "code-review", "PASS", reviewer_status="NOT_RUN", from_cc=True)
+            self.assertIn("ERR-REV-NOTRUN", str(ctx_notrun.exception))
+            with self.assertRaises(StateValidationError):
+                report_phase(feat_dir, "security-audit", "PASS", bypass_reason="orphan", from_cc=True)
+            with self.assertRaises(StateConflictError):
+                report_phase(feat_dir, "pr", "PASS", from_cc=True)
+            self.assertEqual(state_path.read_bytes(), state_before)
+
+            lock_path = repo / ".git" / "index.lock"
+            lock_path.write_text("locked", encoding="utf-8")
+            with self.assertRaises(GitLockError):
+                report_phase(feat_dir, "code-review", "PASS", from_cc=True)
+            self.assertEqual(state_path.read_bytes(), state_before)
+            lock_path.unlink()
+
+        # [EDGE-FROMCC-01]: Uniform behavior across code-review FAIL/PASS, security-audit PASS, pr PASS
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            feat_dir, _ = self._seed_cleared_p4_repo(repo)
+            r_fail = report_phase(feat_dir, "code-review", "FAIL", findings="Missing test", from_cc=True)
+            self.assertEqual(r_fail.fix_loop_count, 1)
+            self.assertIn("CODE_REVIEW_RESULT", r_fail.payload)
+            self.assertEqual(r_fail.banner, "")
+            self.assertIn(CC_REPORT_CONTINUATION_NOTICE, r_fail.message)
+            self.assertNotIn("STOP TURN", r_fail.message)
+
+            for phase_name, expected_payload in (
+                ("code-review", "CODE_REVIEW_RESULT"),
+                ("security-audit", "SECURITY_AUDIT_RESULT"),
+                ("pr", "PR_RESULT"),
+            ):
+                res = report_phase(feat_dir, phase_name, "PASS", from_cc=True)
+                self.assertEqual(res.banner, "")
+                self.assertIn(expected_payload, res.payload)
+                self.assertIn(CC_REPORT_CONTINUATION_NOTICE, res.message)
+                self.assertNotIn("STOP TURN", res.message)
+
 
 if __name__ == "__main__":
     unittest.main()

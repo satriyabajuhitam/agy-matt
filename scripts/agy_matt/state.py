@@ -102,6 +102,10 @@ class StateConflictError(StateError, RuntimeError):
     """Raised on concurrent ticket claim/resolve state conflicts."""
 
 
+class GitLockError(StateConflictError):
+    """Raised when an active Git lock (.git/index.lock) blocks state operations."""
+
+
 @dataclass(slots=True)
 class PhaseState:
     """Persisted lifecycle state for a single orchestration phase ('1'..'7')."""
@@ -452,8 +456,17 @@ def _validate_and_build_state(raw: object, source: Path) -> FeatureState:
 
     for req_field in _REQUIRED_TOP_LEVEL_FIELDS:
         if req_field not in root:
+            raw_slug = source.parent.name
+            slug = (
+                raw_slug
+                if raw_slug and raw_slug not in (".", "..") and _FEATURE_SLUG_RE.fullmatch(raw_slug)
+                else "<feature-slug>"
+            )
             raise StateValidationError(
-                f"{source}: missing required top-level field '{req_field}'"
+                f"{source}: missing required top-level field '{req_field}'. "
+                "Do not hand-author state.json; remove the incomplete file and run "
+                f"'.agents/plugins/agy-matt/scripts/agy-matt render --feature {slug}' "
+                "to bootstrap schema v2 state.json automatically."
             )
 
     raw_ver = root.get("schemaVersion")

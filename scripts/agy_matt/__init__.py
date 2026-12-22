@@ -50,6 +50,7 @@ from .dag import (
     validate_dag,
 )
 from .phase import (
+    CC_REPORT_CONTINUATION_NOTICE,
     PhaseTransitionResult,
     ReconciliationSummary,
     format_phase_signal,
@@ -80,9 +81,12 @@ from .spec import (
     run_spec_preflight,
 )
 from .spawner import (
+    DEFAULT_GIT_LOCK_GRACE_SECONDS,
     DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
     DEFAULT_MAX_CONCURRENCY,
     DEFAULT_POLL_INTERVAL_SECONDS,
+    DEFAULT_PREFLIGHT_GIT_LOCK_GRACE_SECONDS,
+    DEFAULT_PREFLIGHT_GIT_LOCK_SLEEP_SECONDS,
     DEFAULT_SAFE_CONCURRENCY,
     DEFAULT_STALL_TIMEOUT_SECONDS,
     ActivityProbeResult,
@@ -106,6 +110,7 @@ from .state import (
     PHASE_KEYS,
     SCHEMA_VERSION,
     FeatureState,
+    GitLockError,
     PathConfinementError,
     PhaseState,
     StateConflictError,
@@ -144,11 +149,15 @@ from .updater import (
 
 __all__ = [
     "CANONICAL_RUNTIME_ASSETS",
+    "CC_REPORT_CONTINUATION_NOTICE",
     "DEFAULT_BASE_URL",
     "DEFAULT_BRANCH",
+    "DEFAULT_GIT_LOCK_GRACE_SECONDS",
     "DEFAULT_HEARTBEAT_INTERVAL_SECONDS",
     "DEFAULT_MAX_CONCURRENCY",
     "DEFAULT_POLL_INTERVAL_SECONDS",
+    "DEFAULT_PREFLIGHT_GIT_LOCK_GRACE_SECONDS",
+    "DEFAULT_PREFLIGHT_GIT_LOCK_SLEEP_SECONDS",
     "DEFAULT_REPO",
     "DEFAULT_SAFE_CONCURRENCY",
     "DEFAULT_STALL_TIMEOUT_SECONDS",
@@ -161,6 +170,7 @@ __all__ = [
     "DagCycleError",
     "DagValidationResult",
     "FeatureState",
+    "GitLockError",
     "PathConfinementError",
     "PhaseState",
     "PhaseTransitionResult",

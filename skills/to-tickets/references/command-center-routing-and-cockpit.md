@@ -19,8 +19,8 @@ Generated deterministically by `.agents/plugins/agy-matt/scripts/agy-matt render
 
 ## Command Center Report-Back Loop & Refresh Protocol
 
-1. **Session Anchor State (`state.json`) ([ANCH-01], [STATE-01], [SYNC-01])**:
-   Persist `.scratch/<feature-slug>/state.json` (`feature`, `createdAt`, `activePhase: "implementation"`, `fixLoopCount: 0`, `reviewedCommits: []`). Micro ticket files stay locked at `Status: resolved` across review phases; macro phase progression updates `activePhase` in `state.json`.
+1. **Session Anchor State (`state.json`) ([ANCH-01], [STATE-01], [SYNC-01], [STATE-BOOT-01])**:
+   **Strict Prohibition**: Never hand-author or manually create `.scratch/<feature-slug>/state.json`. `.agents/plugins/agy-matt/scripts/agy-matt render --feature <feature-slug>` is the sole canonical bootstrapper that initializes schema v2 `state.json` from `.scratch/<feature-slug>/issues/*.md` and projects `task-graph.md`. Micro ticket files stay locked at `Status: resolved` across review phases; macro phase progression updates `activePhase` in `state.json` via `agy-matt report`.
 2. **In-Place Dashboard Refresh ([REACT-01], [REFRESH-01])**:
    On worker completion report, immediately rescan `.scratch/<feature-slug>/issues/` and `.scratch/<feature-slug>/task-graph.md` via `rescan_and_refresh_dashboard` (or `.agents/plugins/agy-matt/scripts/agy-matt render --feature <feature-slug>`), updating resolved commits, active frontier, and stage status in-place.
 3. **Always-Live State Rule, Native Steps Sync & Canonical 3-Bullet Progress Card ([DASH-02], [DASH-03], [SUMM-01], [SUMM-02], [CCSYNC-02])**:
@@ -54,11 +54,11 @@ Generated deterministically by `.agents/plugins/agy-matt/scripts/agy-matt render
   1. Emit the single-line blockquote `> 🛡️ Security Gate: Bypassed (0 attack surface files detected)`.
   2. Persist Phase 6 bypass clearance via the standalone atomic invocation (zero `&&`, `||`, `;`, `|` shell chaining):
      ```bash
-     .agents/plugins/agy-matt/scripts/agy-matt report security-audit PASS --bypassed --bypass-reason "0 attack surface files detected" --active-phase pr --feature <feature-slug>
+     .agents/plugins/agy-matt/scripts/agy-matt report security-audit PASS --bypassed --bypass-reason "0 attack surface files detected" --active-phase pr --feature <feature-slug> --from-cc
      ```
      **Strict Prohibition**: Never edit `activePhase: "pr"` directly in `.scratch/<feature-slug>/state.json` without persisting the Phase 6 bypass through `agy-matt report`.
   3. Only after `agy-matt report` exits `0`, emit the 1-line 4-backtick `/pr` starter command.
-- **Attack-Surface / Override Path**: Emit `> 🛡️ Security Gate: Trigger H Activated ...`, run `.agents/plugins/agy-matt/scripts/agy-matt report security-audit --start --feature <feature-slug>` (or set `activePhase: "security-audit"`), and emit `/security-audit --fix` in a 1-line 4-backtick bash block.
+- **Attack-Surface / Override Path**: Emit `> 🛡️ Security Gate: Trigger H Activated ...`, run `.agents/plugins/agy-matt/scripts/agy-matt report security-audit --start --feature <feature-slug> --from-cc` (or omit `--from-cc` outside Command Center; never edit `activePhase` manually), and emit `/security-audit --fix` in a 1-line 4-backtick bash block.
 
 ### Fallback Verdict Parser & Fix-Loop Circuit Breaker (`[ROUTE-02]`, `[FIX-01]`, `[FIX-02]`)
 - If an inbound report deviates from key-value formatting, run regex fallback for `PASS` / `FAIL` tokens or present 1-click `[Confirm PASS]` / `[Confirm FAIL]` confirmation.
