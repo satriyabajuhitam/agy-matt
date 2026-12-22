@@ -49,9 +49,17 @@ __all__ = [
 
 _SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 _CUSTOM_DOMAIN_TOKEN_SPLIT_RE = re.compile(r"""[\s`"'\(\)\[\]]+""")
-_CUSTOM_DOMAIN_PATH_RE = re.compile(
-    r"^(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.md/?\Z|^docs/(?:[A-Za-z0-9_.-]+/)+\Z"
+_EXCLUDED_INCEPTION_SEGMENTS: frozenset[str] = frozenset(
+    {".scratch", ".worktrees", ".agents", "node_modules", ".git"}
 )
+_CANONICAL_INCEPTION_FILENAMES: frozenset[str] = frozenset(
+    {"GLOSSARY.md", "GLOSSARY-MAP.md", "CONTEXT.md"}
+)
+_PLACEHOLDER_TOKEN_RE = re.compile(r"<[A-Za-z0-9_.-]+>")
+_PLACEHOLDER_SPLIT_RE = re.compile(r"(<[A-Za-z0-9_.-]+>)")
+_PLACEHOLDER_SEGMENT_PATTERN = r"(?![.]{1,2}(?:/|\Z))[A-Za-z0-9._-]+"
+_LITERAL_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+_TEMPLATE_SEGMENT_RE = re.compile(r"^(?:[A-Za-z0-9_.-]|<[A-Za-z0-9_.-]+>)+$")
 _GREENFIELD_CONTRACT_RE = re.compile(
     r"(?i)\b(?:greenfield|new\s+(?:public\s+)?interface\s+contract|vertical\s+slice\s+scaffolding|to\s+be\s+created|scaffold(?:ed)?\s+in\s+ticket)\b"
 )
@@ -2175,6 +2183,78 @@ def _run_git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _has_windows_drive_prefix(path: str) -> bool:
+    return len(path) >= 2 and path[1] == ":" and path[0].isalpha()
+
+
+def _has_excluded_inception_segment(parts: Sequence[str]) -> bool:
+    if any(seg in ("", ".", "..") or seg in _EXCLUDED_INCEPTION_SEGMENTS for seg in parts):
+        return True
+    return any(
+        parts[idx] == "docs" and parts[idx + 1] == "specs"
+        for idx in range(len(parts) - 1)
+    )
+
+
+def _normalize_inception_path(rel_path: str) -> tuple[str, tuple[str, ...]] | None:
+    if not rel_path or "\x00" in rel_path:
+        return None
+    norm = rel_path.replace("\\", "/")
+    if norm.startswith("/") or _has_windows_drive_prefix(norm):
+        return None
+    parts = tuple(norm.split("/"))
+    if _has_excluded_inception_segment(parts):
+        return None
+    return (norm, parts)
+
+
+def _compile_template_segment(segment: str) -> str:
+    pieces: list[str] = []
+    for piece in _PLACEHOLDER_SPLIT_RE.split(segment):
+        if not piece:
+            continue
+        if _PLACEHOLDER_TOKEN_RE.fullmatch(piece):
+            pieces.append(_PLACEHOLDER_SEGMENT_PATTERN)
+        else:
+            pieces.append(re.escape(piece))
+    return "".join(pieces)
+
+
+def _compile_custom_domain_pattern(pattern: str) -> re.Pattern[str] | None:
+    if not pattern or "\x00" in pattern:
+        return None
+    if pattern.startswith(("http://", "https://", "/", "\\")):
+        return None
+    norm = pattern.replace("\\", "/")
+    if norm.startswith("/") or _has_windows_drive_prefix(norm):
+        return None
+    is_dir = norm.endswith("/")
+    body = norm[:-1] if is_dir else norm
+    if not body:
+        return None
+    parts = body.split("/")
+    if _has_excluded_inception_segment(parts):
+        return None
+    if any(_TEMPLATE_SEGMENT_RE.match(seg) is None for seg in parts):
+        return None
+
+    compiled_segments = [_compile_template_segment(seg) for seg in parts]
+    if is_dir:
+        # Require >= 2 segments and a concrete literal segment so tokens like `src/` or `<any-dir>/`
+        # never whitelist arbitrary Markdown files across the repository.
+        if len(parts) < 2:
+            return None
+        if not any(_LITERAL_SEGMENT_RE.match(seg) is not None for seg in parts):
+            return None
+        prefix_re = "/".join(compiled_segments)
+        return re.compile(rf"^{prefix_re}/(?:[^/]+/)*[^/]+\.md\Z")
+
+    if not parts[-1].endswith(".md") or len(parts[-1]) <= 3:
+        return None
+    file_re = "/".join(compiled_segments)
+    return re.compile(rf"^{file_re}\Z")
+
+
 def _extract_custom_domain_paths(repo_root: Path) -> list[str]:
     domain_doc = repo_root / "docs" / "agents" / "domain.md"
     if not domain_doc.is_file():
@@ -2186,24 +2266,40 @@ def _extract_custom_domain_paths(repo_root: Path) -> list[str]:
 
     paths: set[str] = set()
     for token in _CUSTOM_DOMAIN_TOKEN_SPLIT_RE.split(raw):
-        cleaned = token.lstrip("./").rstrip(".,;:")
-        if not cleaned or "<" in cleaned or ">" in cleaned:
+        cleaned = token.rstrip(",;:")
+        while (
+            cleaned.endswith(".")
+            and cleaned not in (".", "..")
+            and not cleaned.endswith(("/.", "/.."))
+        ):
+            cleaned = cleaned[:-1]
+        cleaned = cleaned.replace("\\", "/")
+        if (
+            not cleaned
+            or cleaned.startswith(("http://", "https://", "/"))
+            or _has_windows_drive_prefix(cleaned)
+        ):
             continue
-        if cleaned.startswith(("http://", "https://", "docs/specs/")):
-            continue
-        if _CUSTOM_DOMAIN_PATH_RE.match(cleaned):
+        # Strip only exact `./` prefixes; `lstrip("./")` would turn `../` traversal into a valid path.
+        while cleaned.startswith("./"):
+            cleaned = cleaned[2:]
+        if _compile_custom_domain_pattern(cleaned) is not None:
             paths.add(cleaned)
     return sorted(paths)
 
 
 def _is_inception_doc(rel_path: str, custom_domain_paths: Sequence[str]) -> bool:
-    if rel_path in ("GLOSSARY.md", "GLOSSARY-MAP.md", "CONTEXT.md") or rel_path.startswith("docs/adr/"):
+    normalized = _normalize_inception_path(rel_path)
+    if normalized is None:
+        return False
+    norm, parts = normalized
+    if parts[-1] in _CANONICAL_INCEPTION_FILENAMES:
+        return True
+    if len(parts) >= 3 and parts[-3] == "docs" and parts[-2] == "adr" and parts[-1].endswith(".md"):
         return True
     for custom in custom_domain_paths:
-        if custom.endswith("/"):
-            if rel_path.startswith(custom):
-                return True
-        elif rel_path == custom:
+        compiled = _compile_custom_domain_pattern(custom)
+        if compiled is not None and compiled.match(norm):
             return True
     return False
 

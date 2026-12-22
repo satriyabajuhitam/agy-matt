@@ -72,7 +72,7 @@ Every spec aligns with Tier 1 (`GLOSSARY.md`), Tier 2 (`docs/adr/`), and Tier 3 
    Mechanically enforces:
    - Lowercase kebab-case slug (`^[a-z0-9]+(-[a-z0-9]+)*$`, `[ERR-BRANCH-SLUG]`).
    - Base branch alignment (`main`, `master`, or `feat/<feature-slug>`, preventing nested feature branches `[ERR-BRANCH-NESTED]`).
-   - Working tree cleanliness (`git status --porcelain -uall`), whitelisting only inception docs (`GLOSSARY.md`, `GLOSSARY-MAP.md`, `CONTEXT.md`, `docs/adr/*`, and `docs/agents/domain.md` paths) (`[ERR-BRANCH-DIRTY]`).
+   - Working tree cleanliness (`git status --porcelain -uall`), enforcing the **Multi-Context Inception Whitelist**: canonical nested inception docs (`**/GLOSSARY.md`, `**/GLOSSARY-MAP.md`, `**/CONTEXT.md`, `**/docs/adr/*.md`) plus literal and single-segment `<placeholder>` paths/directory templates (containing at least one concrete literal segment and matching only `.md` files) declared in `docs/agents/domain.md`, while excluding `docs/specs/`, `.scratch/`, `.worktrees/`, `.agents/`, `node_modules/`, and `.git/` (`[ERR-BRANCH-DIRTY]`).
    - Lock contention checks (`.git/index.lock`, `HEAD.lock`, ref locks `[ERR-BRANCH-LOCK]`), idempotent `feat/<feature-slug>` checkout (`[EDGE-BRANCH-EXISTS]`), and committing pending inception docs strictly onto `feat/<feature-slug>` (`[BRANCH-01]`).
 2. **Context & Mode Detection**:
    - Confirm [`docs/agents/issue-tracker.md`](../../docs/agents/issue-tracker.md) exists (advise `/setup-matt-pocock-skills` if missing).
