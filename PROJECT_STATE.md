@@ -28,11 +28,11 @@
 
 ## Active Track
 
-- **Track 72 (`feat/brownfield-resilience-and-cc-ergonomics`)**: Brownfield Workflow Resilience, Multi-Context Preflight & Command Center Ergonomics — [ADR 0067](./docs/adr/0067-brownfield-workflow-resilience-multi-context-preflight-and-cc-ergonomics.md) (`In Progress`).
+*No active track — Track 72 completed and merged to `main` via [PR #70](https://github.com/satriyabajuhitam/agy-matt/pull/70) (`d141353`).*
 
 ---
 
-## Recent Completed Milestones (Tracks 47–71)
+## Recent Completed Milestones (Tracks 47–72)
 
 | Track | Scope | Governing ADR / PR | Status |
 | :--- | :--- | :--- | :--- |
@@ -59,3 +59,4 @@
 | **69** | Security Gate Bypass & PR Clearance (`phase.py` + `cli.py` + Stale-Bypass Trigger H Guard), Native Progress Telemetry (retiring manual milestone blockquotes), `TicketState.conversationId`, Per-Wave CC Sync (`--single-wave`), & 3-Bullet Canonical Progress Card | [ADR 0062](./docs/adr/0062-explicit-security-gate-bypass-and-pr-clearance-contract.md), [ADR 0063](./docs/adr/0063-native-antigravity-progress-telemetry-and-milestone-retirement.md), [ADR 0064](./docs/adr/0064-per-wave-command-center-sync-and-canonical-progress-card.md) ([PR #67](https://github.com/satriyabajuhitam/agy-matt/pull/67), `6/6` tickets) | Completed |
 | **70** | DAG-Aware Native `/swarm` Playbook (`swarm-dag-playbook.md`, Worktree-Commit-Then-Land, Multi-Wave Auto-Chaining, Risk-Gated Lazy `@verifier` Fast Path), Centralized Antigravity Model Mode Guidance & Multi-Phase `/swarm` Fit Matrix, Dual Handoff Output in `/to-tickets`, & Maintenance-Only Spawner Fallback Freeze | [ADR 0065](./docs/adr/0065-dag-aware-native-swarm-orchestration-and-model-mode-guidance.md) ([PR #68](https://github.com/satriyabajuhitam/agy-matt/pull/68), `3/3` tickets) | Completed |
 | **71** | Work-Type Dynamic Model Tiering & In-Place Escalation for Native `/swarm` (`{Neon, Hydrogen}` allowlist excluding `Carbon`/`Sonnet`/`Opus`, `Hydrogen` -> `Neon` via `swarm{action: "model"}`, High-Risk Floor precedence, optional `**Model Tier:**` ticket hints, fresh-tab `Neon` tip, Strict CC Hub `DAG_COMPLETE` report-back, & sharpened `ask-matt` Section 6 contrast) | [ADR 0066](./docs/adr/0066-work-type-dynamic-model-tiering-for-native-swarm.md) ([PR #69](https://github.com/satriyabajuhitam/agy-matt/pull/69), `3/3` tickets) | Completed |
+| **72** | Brownfield Workflow Resilience, Multi-Context Preflight & CC Ergonomics (`GitLockError` transient `.git/index.lock` deferral + idempotent `--watch --single-wave` re-attach in `spawner.py`, Multi-Context Inception Whitelist with `<placeholder>` expansion & excluded subtrees in `spec.py`, CLI-exclusive `state.json` v2 bootstrapping & missing-field recovery hint, Single-File Serial Coalescing + Intermediate Serial Fast Path, & caller-scoped `agy-matt report --from-cc`) | [ADR 0067](./docs/adr/0067-brownfield-workflow-resilience-multi-context-preflight-and-cc-ergonomics.md) ([PR #70](https://github.com/satriyabajuhitam/agy-matt/pull/70), `4/4` tickets) | Completed |
