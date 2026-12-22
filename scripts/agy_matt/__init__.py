@@ -50,6 +50,7 @@ from .dag import (
     validate_dag,
 )
 from .phase import (
+    CC_REPORT_CONTINUATION_NOTICE,
     PhaseTransitionResult,
     ReconciliationSummary,
     format_phase_signal,
@@ -106,6 +107,7 @@ from .state import (
     PHASE_KEYS,
     SCHEMA_VERSION,
     FeatureState,
+    GitLockError,
     PathConfinementError,
     PhaseState,
     StateConflictError,
@@ -144,6 +146,7 @@ from .updater import (
 
 __all__ = [
     "CANONICAL_RUNTIME_ASSETS",
+    "CC_REPORT_CONTINUATION_NOTICE",
     "DEFAULT_BASE_URL",
     "DEFAULT_BRANCH",
     "DEFAULT_HEARTBEAT_INTERVAL_SECONDS",
@@ -161,6 +164,7 @@ __all__ = [
     "DagCycleError",
     "DagValidationResult",
     "FeatureState",
+    "GitLockError",
     "PathConfinementError",
     "PhaseState",
     "PhaseTransitionResult",

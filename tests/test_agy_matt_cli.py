@@ -2791,5 +2791,264 @@ class TestLiveStatusTelemetryAndCCSync(unittest.TestCase):
             self.assertIn(ref_token, cc_ref_text, msg=f"command-center-routing-and-cockpit.md missing {ref_token!r}")
 
 
+class TestBrownfieldRuntimeCli(unittest.TestCase):
+    def _run_cli(self, repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(AGY_MATT_BIN), *args],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+        )
+
+    def _seed_cleared_p4_cli_repo(self, repo: Path, slug: str = "demo-feature") -> Path:
+        feat_dir, sha2 = _seed_feature_workspace(repo, slug=slug, with_git=True, with_initial_state=True)
+        (repo / "src").mkdir(parents=True, exist_ok=True)
+        (repo / "src" / "core.py").write_text("def run() -> int:\n    return 1\n", encoding="utf-8")
+        _git(repo, "add", "src/core.py")
+        _git(repo, "commit", "-m", "feat(01): core [01]")
+        sha1 = _git(repo, "rev-parse", "HEAD").stdout.strip()
+        for tid, sha in (("01", sha1), ("02", sha2)):
+            p_res = self._run_cli(repo, "resolve", tid, sha, "--root", str(repo), "--feature", slug)
+            self.assertEqual(p_res.returncode, 0, msg=p_res.stderr)
+        return feat_dir
+
+    def test_err_and_edge_state_boot_01_and_10_subcommands(self) -> None:
+        """[ERR-STATE-BOOT-01], [EDGE-STATE-BOOT-01] Incomplete v1 state.json recovery hint + clean render bootstrap + 10 subcommands."""
+        from scripts.agy_matt.cli import build_parser
+        from scripts.agy_matt.state import load_state
+
+        parser = build_parser()
+        subparsers_actions = [
+            action for action in parser._actions if isinstance(action, argparse._SubParsersAction)
+        ]
+        self.assertEqual(len(subparsers_actions), 1)
+        subcommands = set(subparsers_actions[0].choices.keys())
+        self.assertEqual(
+            subcommands,
+            {"claim", "resolve", "report", "render", "reconcile", "spec", "status", "spawn", "update", "research"},
+        )
+        self.assertEqual(len(subcommands), 10)
+        self.assertNotIn("init", subcommands)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir) / "ws"
+            feat_dir = repo / ".scratch" / "manual-v1"
+            issues_dir = feat_dir / "issues"
+            issues_dir.mkdir(parents=True)
+            ticket_path = issues_dir / "01-task.md"
+            ticket_content = (
+                "# 01: Task One\n\n"
+                "**Status:** ready-for-agent\n"
+                "**Blocked by:** None\n"
+                "**Seam:** src/task.py#run\n"
+            )
+            ticket_path.write_text(ticket_content, encoding="utf-8")
+            ticket_before = ticket_path.read_bytes()
+
+            state_path = feat_dir / "state.json"
+            incomplete_bytes = (
+                json.dumps(
+                    {
+                        "feature": "manual-v1",
+                        "createdAt": "2026-12-22T00:00:00Z",
+                        "activePhase": "implementation",
+                        "fixLoopCount": 0,
+                        "reviewedCommits": [],
+                    },
+                    indent=2,
+                )
+                + "\n"
+            ).encode("utf-8")
+            state_path.write_bytes(incomplete_bytes)
+
+            # [ERR-STATE-BOOT-01]
+            proc_err = self._run_cli(repo, "render", "--feature", "manual-v1", "--root", str(repo))
+            self.assertEqual(proc_err.returncode, 2, msg=proc_err.stderr)
+            self.assertIn(
+                f"{state_path.resolve()}: missing required top-level field 'schemaVersion'",
+                proc_err.stderr,
+            )
+            self.assertIn(
+                ".agents/plugins/agy-matt/scripts/agy-matt render --feature manual-v1",
+                proc_err.stderr,
+            )
+            self.assertEqual(state_path.read_bytes(), incomplete_bytes)
+
+            # [EDGE-STATE-BOOT-01]
+            state_path.unlink()
+            proc_ok = self._run_cli(repo, "render", "--feature", "manual-v1", "--root", str(repo))
+            self.assertEqual(proc_ok.returncode, 0, msg=proc_ok.stderr)
+            bootstrapped = load_state(feat_dir)
+            self.assertEqual(bootstrapped.schemaVersion, 2)
+            self.assertEqual(bootstrapped.feature, "manual-v1")
+            self.assertTrue((feat_dir / "task-graph.md").is_file())
+            self.assertEqual(ticket_path.read_bytes(), ticket_before)
+
+    def test_fromcc_01_02_err_01_edge_01_cli_and_gitlock_exit_codes(self) -> None:
+        """[FROMCC-01], [FROMCC-02], [ERR-FROMCC-01], [EDGE-FROMCC-01] CLI --from-cc and GitLockError exit code parity."""
+        notice = "ℹ️ Recorded in Command Center context. Continue active CC orchestration."
+
+        # [FROMCC-01] vs [FROMCC-02]
+        with tempfile.TemporaryDirectory() as tmp_cc, tempfile.TemporaryDirectory() as tmp_def:
+            repo_cc = Path(tmp_cc) / "ws"
+            repo_def = Path(tmp_def) / "ws"
+            repo_cc.mkdir()
+            repo_def.mkdir()
+            feat_cc = self._seed_cleared_p4_cli_repo(repo_cc, slug="demo-feature")
+            feat_def = self._seed_cleared_p4_cli_repo(repo_def, slug="demo-feature")
+
+            for repo in (repo_cc, repo_def):
+                self.assertEqual(
+                    self._run_cli(repo, "report", "code-review", "--start", "--root", str(repo), "--feature", "demo-feature").returncode,
+                    0,
+                )
+                self.assertEqual(
+                    self._run_cli(repo, "report", "code-review", "PASS", "--root", str(repo), "--feature", "demo-feature").returncode,
+                    0,
+                )
+
+            p_cc = self._run_cli(
+                repo_cc,
+                "report",
+                "security-audit",
+                "PASS",
+                "--bypassed",
+                "--bypass-reason",
+                "0 attack surface files detected",
+                "--active-phase",
+                "pr",
+                "--feature",
+                "demo-feature",
+                "--from-cc",
+                "--root",
+                str(repo_cc),
+            )
+            self.assertEqual(p_cc.returncode, 0, msg=p_cc.stderr)
+            self.assertIn("SECURITY_AUDIT_RESULT", p_cc.stdout)
+            self.assertIn("verdict: PASS", p_cc.stdout)
+            self.assertIn(notice, p_cc.stdout)
+            for forbidden in ("🛑 STOP TURN", "STOP TURN", "Return to the Command Center"):
+                self.assertNotIn(forbidden, p_cc.stdout)
+
+            p_def = self._run_cli(
+                repo_def,
+                "report",
+                "security-audit",
+                "PASS",
+                "--bypassed",
+                "--feature",
+                "demo-feature",
+                "--root",
+                str(repo_def),
+            )
+            self.assertEqual(p_def.returncode, 0, msg=p_def.stderr)
+            self.assertIn("🛑 STOP TURN: Phase evaluation complete.", p_def.stdout)
+            self.assertIn("Return to the Command Center (CC) session to report this result.", p_def.stdout)
+            self.assertNotIn(notice, p_def.stdout)
+
+            st_cc = json.loads((feat_cc / "state.json").read_text(encoding="utf-8"))
+            st_def = json.loads((feat_def / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(st_cc["phases"]["6"]["status"], "⏭️ bypassed (0 attack surface files detected)")
+            self.assertEqual(st_cc["phases"]["7"]["status"], "⏳ ready-for-pr")
+            self.assertEqual(st_cc["activePhase"], "pr")
+            self.assertEqual(st_cc["phases"]["6"]["status"], st_def["phases"]["6"]["status"])
+            self.assertEqual(st_cc["phases"]["7"]["status"], st_def["phases"]["7"]["status"])
+            self.assertEqual(st_cc["activePhase"], st_def["activePhase"])
+            tg_cc = (feat_cc / "task-graph.md").read_text(encoding="utf-8")
+            tg_def = (feat_def / "task-graph.md").read_text(encoding="utf-8")
+            for tid in ("01", "02"):
+                tg_cc = tg_cc.replace(st_cc["tickets"][tid]["commitSha"][:7], f"<SHA_{tid}>")
+                tg_def = tg_def.replace(st_def["tickets"][tid]["commitSha"][:7], f"<SHA_{tid}>")
+            self.assertEqual(tg_cc, tg_def)
+
+            p_pr_def = self._run_cli(
+                repo_def,
+                "report",
+                "pr",
+                "PASS",
+                "--feature",
+                "demo-feature",
+                "--root",
+                str(repo_def),
+            )
+            self.assertEqual(p_pr_def.returncode, 0, msg=p_pr_def.stderr)
+            self.assertIn("🛑 STOP TURN: Phase evaluation complete.", p_pr_def.stdout)
+            self.assertIn("Return to the Command Center (CC) session to report this result.", p_pr_def.stdout)
+            self.assertNotIn(notice, p_pr_def.stdout)
+
+        # [ERR-FROMCC-01] + standalone reconcile GitLockError exit 1
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir) / "ws"
+            repo.mkdir()
+            feat_dir = self._seed_cleared_p4_cli_repo(repo, slug="demo-feature")
+            state_path = feat_dir / "state.json"
+            state_before = state_path.read_bytes()
+
+            invalid_cases: list[tuple[list[str], int, str | None]] = [
+                (["report", "code-review", "MAYBE", "--from-cc", "--feature", "demo-feature", "--root", str(repo)], 2, None),
+                (["report", "code-review", "PASS", "--bypassed", "--from-cc", "--feature", "demo-feature", "--root", str(repo)], 2, None),
+                (["report", "code-review", "PASS", "--reviewer-status", "NOT_RUN", "--from-cc", "--feature", "demo-feature", "--root", str(repo)], 2, "ERR-REV-NOTRUN"),
+                (["report", "pr", "PASS", "--from-cc", "--feature", "demo-feature", "--root", str(repo)], 1, None),
+                (["report", "security-audit", "--start", "--bypassed", "--from-cc", "--feature", "demo-feature", "--root", str(repo)], 2, None),
+                (["report", "security-audit", "PASS", "--bypass-reason", "orphan", "--from-cc", "--feature", "demo-feature", "--root", str(repo)], 2, None),
+            ]
+            for argv, expected_rc, expected_token in invalid_cases:
+                with self.subTest(argv=argv):
+                    proc = self._run_cli(repo, *argv)
+                    self.assertEqual(proc.returncode, expected_rc, msg=proc.stderr)
+                    if expected_token is not None:
+                        self.assertIn(expected_token, proc.stderr)
+                    combined = proc.stdout + proc.stderr
+                    self.assertNotIn("🛑 STOP TURN", combined)
+                    self.assertNotIn("ℹ️ Recorded in Command Center context.", combined)
+                    self.assertEqual(state_path.read_bytes(), state_before)
+
+            lock_path = repo / ".git" / "index.lock"
+            lock_path.write_text("locked", encoding="utf-8")
+            p_lock = self._run_cli(repo, "report", "code-review", "PASS", "--from-cc", "--feature", "demo-feature", "--root", str(repo))
+            self.assertEqual(p_lock.returncode, 1, msg=p_lock.stderr)
+            self.assertNotIn("🛑 STOP TURN", p_lock.stdout + p_lock.stderr)
+            self.assertNotIn("ℹ️ Recorded in Command Center context.", p_lock.stdout + p_lock.stderr)
+            self.assertTrue(lock_path.exists())
+            self.assertEqual(state_path.read_bytes(), state_before)
+
+            p_rec_lock = self._run_cli(repo, "reconcile", "--feature", "demo-feature", "--root", str(repo))
+            self.assertEqual(p_rec_lock.returncode, 1, msg=p_rec_lock.stderr)
+            self.assertTrue(lock_path.exists())
+            self.assertEqual(state_path.read_bytes(), state_before)
+            lock_path.unlink()
+
+        # [EDGE-FROMCC-01]: --start --from-cc and full code-review/security-audit/pr sequence
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir) / "ws"
+            repo.mkdir()
+            feat_dir = self._seed_cleared_p4_cli_repo(repo, slug="demo-feature")
+
+            p_start = self._run_cli(repo, "report", "code-review", "--start", "--from-cc", "--feature", "demo-feature", "--root", str(repo))
+            self.assertEqual(p_start.returncode, 0, msg=p_start.stderr)
+            self.assertNotIn("STOP TURN", p_start.stdout)
+
+            p_fail = self._run_cli(
+                repo, "report", "code-review", "FAIL", "--findings", "Missing test", "--from-cc", "--feature", "demo-feature", "--root", str(repo)
+            )
+            self.assertEqual(p_fail.returncode, 0, msg=p_fail.stderr)
+            self.assertIn("CODE_REVIEW_RESULT", p_fail.stdout)
+            self.assertIn(notice, p_fail.stdout)
+            self.assertNotIn("STOP TURN", p_fail.stdout)
+            st_fail = json.loads((feat_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(st_fail["phases"]["5"]["fixLoopCount"], 1)
+
+            for phase_name, expected_payload in (
+                ("code-review", "CODE_REVIEW_RESULT"),
+                ("security-audit", "SECURITY_AUDIT_RESULT"),
+                ("pr", "PR_RESULT"),
+            ):
+                proc = self._run_cli(repo, "report", phase_name, "PASS", "--from-cc", "--feature", "demo-feature", "--root", str(repo))
+                self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+                self.assertIn(expected_payload, proc.stdout)
+                self.assertIn(notice, proc.stdout)
+                self.assertNotIn("STOP TURN", proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

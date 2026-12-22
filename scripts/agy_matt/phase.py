@@ -27,6 +27,7 @@ from .dag import (
 from .renderer import ScaffoldEmptyError, write_task_graph
 from .state import (
     FeatureState,
+    GitLockError,
     PathConfinementError,
     PhaseState,
     StateConflictError,
@@ -45,6 +46,8 @@ from .state import (
 )
 
 __all__ = [
+    "CC_REPORT_CONTINUATION_NOTICE",
+    "GitLockError",
     "PhaseTransitionResult",
     "ReconciliationSummary",
     "StateValidationError",
@@ -57,6 +60,10 @@ __all__ = [
     "start_phase",
     "validate_report_inputs",
 ]
+
+CC_REPORT_CONTINUATION_NOTICE: str = (
+    "ℹ️ Recorded in Command Center context. Continue active CC orchestration."
+)
 
 _RESOLVED_STATUSES: frozenset[str] = frozenset(
     {"resolved", "closed", "completed", "done"}
@@ -243,7 +250,7 @@ def _require_no_git_lock(base_dir: Path, repo_dir: Path | str | None, context_la
     git_root = _find_git_root(search_root) or _find_git_root(base_dir.resolve())
     lock_file = _find_git_lock(git_root)
     if lock_file is not None:
-        raise StateConflictError(
+        raise GitLockError(
             f"Active Git lock (.git/index.lock) detected at '{lock_file}' during {context_label}. "
             "Repository state preserved without forcing lock removal."
         )
@@ -750,11 +757,13 @@ def report_phase(
     reviewer_status: str = "",
     repo_dir: Path | str | None = None,
     render: bool = True,
+    from_cc: bool = False,
 ) -> PhaseTransitionResult:
     """
     Atomically record an evaluation phase verdict ('PASS' or 'FAIL') in state.json,
     propagate downstream phase readiness, enforce circuit breaker (fixLoopCount >= 2),
-    unidirectionally re-render task-graph.md, and emit the STOP TURN banner.
+    unidirectionally re-render task-graph.md, and emit the STOP TURN banner (or
+    CC_REPORT_CONTINUATION_NOTICE when from_cc=True).
     """
     phase_key, phase_name = _normalize_eval_phase(phase)
     clean_verdict = validate_report_inputs(
@@ -863,7 +872,8 @@ def report_phase(
         commits=signal_commits,
         reviewer_status=reviewer_status,
     )
-    banner = format_stop_turn_banner(phase_name, clean_verdict)
+    banner = "" if from_cc else format_stop_turn_banner(phase_name, clean_verdict)
+    footer = CC_REPORT_CONTINUATION_NOTICE if from_cc else banner
 
     detail_lines: list[str] = []
     if summary.strip():
@@ -884,7 +894,7 @@ def report_phase(
         f"✅ Phase '{phase_name}' completed with verdict '{clean_verdict}'.\n"
         f"{detail_block}\n"
         f"Active phase in state.json updated to '{state.activePhase}'.\n\n"
-        f"{banner}"
+        f"{footer}"
     )
     return PhaseTransitionResult(
         state=state,
@@ -1051,7 +1061,7 @@ def reconcile_feature(
     git_root = _find_git_root(search_root) or _find_git_root(base_dir.resolve())
     lock_file = _find_git_lock(git_root)
     if lock_file is not None:
-        raise StateConflictError(
+        raise GitLockError(
             f"Active Git lock (.git/index.lock) detected at '{lock_file}' during reconciliation. "
             "Ticket status remains unmutated."
         )

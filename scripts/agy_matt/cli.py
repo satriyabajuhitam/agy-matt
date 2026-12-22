@@ -646,6 +646,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
         reviewer_status=reviewer_status_arg,
         repo_dir=workspace_root,
         render=True,
+        from_cc=bool(getattr(args, "from_cc", False)),
     )
     sys.stdout.write(res.payload + "\n\n" + res.message + "\n")
     return 0
@@ -1050,6 +1051,12 @@ def build_parser() -> argparse.ArgumentParser:
         dest="reviewer_status",
         default="",
         help="Reviewer execution status (COMPLETED, PASS, FAIL, NOT_RUN, SKIPPED)",
+    )
+    p_report.add_argument(
+        "--from-cc",
+        dest="from_cc",
+        action="store_true",
+        help="Record verdict inside Command Center context without emitting STOP TURN",
     )
     _add_legacy_suppressed_flags(p_report)
     _add_workspace_flags(p_report)

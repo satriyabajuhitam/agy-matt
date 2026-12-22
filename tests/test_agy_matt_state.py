@@ -1857,6 +1857,70 @@ class TestFeatureStateStore(unittest.TestCase):
                 self.assertIn("tickets.01.conversationId", str(ctx_load.exception))
                 self.assertEqual(state_path.read_bytes(), corrupt_bytes)
 
+    def test_err_state_boot_01_missing_field_recovery_hint_and_gitlock_hierarchy(self) -> None:
+        """[ERR-STATE-BOOT-01] Missing required top-level fields emit exact recovery hint non-destructively, and GitLockError subclasses StateConflictError."""
+        import scripts.agy_matt as agy_matt_pkg
+        import scripts.agy_matt.phase as phase_mod
+        from scripts.agy_matt.state import GitLockError, _validate_and_build_state
+
+        self.assertTrue(issubclass(GitLockError, StateConflictError))
+        self.assertIs(GitLockError.__bases__[0], StateConflictError)
+        self.assertIs(phase_mod.GitLockError, GitLockError)
+        self.assertIn("GitLockError", phase_mod.__all__)
+        self.assertIs(agy_matt_pkg.GitLockError, GitLockError)
+        self.assertIn("GitLockError", agy_matt_pkg.__all__)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feat_dir = Path(tmpdir) / ".scratch" / "manual-v1"
+            feat_dir.mkdir(parents=True)
+            state_path = feat_dir / "state.json"
+            incomplete_payload = {
+                "feature": "manual-v1",
+                "createdAt": "2026-12-22T00:00:00Z",
+                "activePhase": "implementation",
+                "fixLoopCount": 0,
+                "reviewedCommits": [],
+            }
+            raw_bytes = (json.dumps(incomplete_payload, indent=2) + "\n").encode("utf-8")
+            state_path.write_bytes(raw_bytes)
+
+            with self.assertRaises(StateValidationError) as ctx:
+                load_state(feat_dir)
+
+            msg = str(ctx.exception)
+            expected_msg = (
+                f"{state_path}: missing required top-level field 'schemaVersion'. "
+                "Do not hand-author state.json; remove the incomplete file and run "
+                "'.agents/plugins/agy-matt/scripts/agy-matt render --feature manual-v1' "
+                "to bootstrap schema v2 state.json automatically."
+            )
+            self.assertEqual(msg, expected_msg)
+            self.assertEqual(state_path.read_bytes(), raw_bytes)
+
+            # When schemaVersion is present but phases is missing, hint identifies 'phases'
+            missing_phases = _valid_state_payload()
+            del missing_phases["phases"]
+            mp_bytes = (json.dumps(missing_phases, indent=2) + "\n").encode("utf-8")
+            state_path.write_bytes(mp_bytes)
+            with self.assertRaises(StateValidationError) as ctx_mp:
+                load_state(feat_dir)
+            self.assertEqual(
+                str(ctx_mp.exception),
+                f"{state_path}: missing required top-level field 'phases'. "
+                "Do not hand-author state.json; remove the incomplete file and run "
+                "'.agents/plugins/agy-matt/scripts/agy-matt render --feature manual-v1' "
+                "to bootstrap schema v2 state.json automatically.",
+            )
+            self.assertEqual(state_path.read_bytes(), mp_bytes)
+
+        # Fallback slug when source parent name is empty / '.'
+        with self.assertRaises(StateValidationError) as ctx_fallback:
+            _validate_and_build_state({}, Path("state.json"))
+        self.assertIn(
+            ".agents/plugins/agy-matt/scripts/agy-matt render --feature <feature-slug>",
+            str(ctx_fallback.exception),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
