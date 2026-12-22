@@ -74,7 +74,7 @@ flowchart TD
 4. **Dual-Domain Scoping & Lean Bypass (`[CCBYP-02]`, `[ERR-CCBYP-01]`)**:
    - Inspect changed files against Domain A (`**/api/**`, `**/routes/**`, `**/server-actions/**`, `**/*.action.ts`, `**/middleware.ts`, `**/auth/**`, `'use server'`) and Domain B (`*.sh`, `scripts/**/*.sh`, `scripts/**/*.py` with `subprocess`/`os.system`/`sqlite3`/`tempfile`, `hooks.json`, `hooks/**/*.sh`).
    - **Absence of Web Routes Exemption & Non-Bypassable Overrides**: CLI/plugin repos modifying Domain B automation and runs carrying manual overrides (`audit_required: true`, `--audit`, `--force-audit`, or `--all`) MUST NOT be skipped.
-   - **Lean Bypass Persistence**: Because Step 1.2 already transitioned Phase 6 to `🟡 in-progress`, when zero Domain A or Domain B attack surfaces are touched and `--all` (and all manual overrides `audit_required: true`, `--audit`, `--force-audit`) was omitted, first persist Phase 6 bypass clearance via the standalone atomic command (zero `&&`, `||`, `;`, `|` shell chaining):
+   - **Lean Bypass Persistence**: Because Step 1.2 already transitioned Phase 6 to `🟡 in-progress`, when zero Domain A or Domain B attack surfaces are touched and `--all` (and all manual overrides `audit_required: true`, `--audit`, `--force-audit`) was omitted, first persist Phase 6 bypass clearance via the standalone atomic worker-tab command strictly without `--from-cc` (preserving worker-tab `🛑 STOP TURN` and zero `&&`, `||`, `;`, `|` shell chaining):
      ```bash
      .agents/plugins/agy-matt/scripts/agy-matt report security-audit PASS --bypassed --bypass-reason "0 attack surface files detected" --active-phase pr --feature <feature-slug>
      ```
