@@ -210,3 +210,7 @@ In standalone terminals (or explicit `--native-watch` without `--single-wave`), 
 - **Engine Recovery**:
   - Invokes `recover_malformed_dashboard` to reconstruct DAG projection from issue files.
   - Renders clickable `conversation://<conv-id>` URI to operator so worker tab is never orphaned.
+
+### 5. Command Center Watcher Recovery & Transient Git Lock Deferral
+- **Re-Attach Flow**: If a watcher exits or restarts mid-wave, run `.agents/plugins/agy-matt/scripts/agy-matt status --json --feature <slug>`. If any ticket is `in-progress`, re-attach idempotently via `.agents/plugins/agy-matt/scripts/agy-matt spawn --watch --single-wave --feature <slug>` (`BypassSandbox: true`, `WaitMsBeforeAsync: 5000`) instead of re-spawning or unclaiming an active worker.
+- **Hydration & Lock Deferral**: `--watch --single-wave` hydrates persisted `conversationId`, exits `0` cleanly (`SINGLE_WAVE_COMPLETE` / `DAG_COMPLETE`, even with `0` `in-progress`), and defers transient `.git/index.lock` up to `60s` (`10s` pre-flight wave-spawn retry).
