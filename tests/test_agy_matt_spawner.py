@@ -25,6 +25,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import ParamSpec, TypeVar
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -74,6 +75,21 @@ from scripts.agy_matt.state import (
     load_state,
     save_state,
 )
+
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _wrap_call_spy(
+    fn: Callable[_P, _R],
+    on_call: Callable[[dict[str, object]], None],
+) -> Callable[_P, _R]:
+    def _wrapped(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        on_call(dict(kwargs))
+        return fn(*args, **kwargs)
+
+    return _wrapped
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -2720,11 +2736,10 @@ class TestGitLockDeferralAndWatchReattach(unittest.TestCase):
             tick_times = [0.0, 10.0, 35.0, 40.0, 50.0, 100.0, 105.0]
             lock_ticks = {0, 1, 2, 4, 5}
             probe_times: list[float] = []
-            orig_probe = probe_worker_activity
-
-            def _spy_probe(*args: object, **kwargs: object) -> ActivityProbeResult:
-                probe_times.append(clock.now)
-                return orig_probe(*args, **kwargs)  # type: ignore[arg-type]
+            _spy_probe = _wrap_call_spy(
+                probe_worker_activity,
+                lambda _kw: probe_times.append(clock.now),
+            )
 
             def _fake_reconcile(fdir: Path) -> ReconciliationSummary:
                 nonlocal tick_idx
@@ -2806,12 +2821,8 @@ class TestGitLockDeferralAndWatchReattach(unittest.TestCase):
 
             clock = _FakeClock(1000.0)
             captured_kwargs: dict[str, object] = {}
-            orig_loop = run_multi_wave_loop
             sleep_count = 0
-
-            def _capture_loop(*args: object, **kwargs: object) -> WaveLoopOutcome:
-                captured_kwargs.update(kwargs)
-                return orig_loop(*args, **kwargs)  # type: ignore[arg-type]
+            _capture_loop = _wrap_call_spy(run_multi_wave_loop, captured_kwargs.update)
 
             def _sleep_and_resolve(_sec: float) -> None:
                 nonlocal sleep_count

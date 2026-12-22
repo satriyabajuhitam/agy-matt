@@ -29,7 +29,6 @@ Behavioral contract and runtime integration tests for Ticket 04:
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import re
 import subprocess
@@ -37,11 +36,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from scripts.agy_matt.cli import build_parser
+from scripts.agy_matt.state import load_state
 from scripts.internal.verify_routing import run_routing_evaluation
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -196,11 +195,11 @@ class TestStateBootstrappingContracts(unittest.TestCase):
             self.assertTrue(state_path.is_file(), "render must bootstrap state.json")
             self.assertTrue(graph_path.is_file(), "render must project task-graph.md")
 
-            state: dict[str, Any] = json.loads(state_path.read_text(encoding="utf-8"))
-            self.assertEqual(state.get("schemaVersion"), 2)
-            self.assertEqual(set(state.get("phases", {}).keys()), {"1", "2", "3", "4", "5", "6", "7"})
-            self.assertIn("01", state.get("tickets", {}))
-            self.assertIsInstance(state.get("reviewedCommits"), list)
+            state = load_state(ws / ".scratch" / "boot-demo")
+            self.assertEqual(state.schemaVersion, 2)
+            self.assertEqual(set(state.phases.keys()), {"1", "2", "3", "4", "5", "6", "7"})
+            self.assertIn("01", state.tickets)
+            self.assertIsInstance(state.reviewedCommits, list)
             graph_text = graph_path.read_text(encoding="utf-8")
             self.assertIn("01-task.md", graph_text)
 
@@ -639,15 +638,13 @@ class TestSecurityBypassContracts(unittest.TestCase):
                     )
                     self.assertNotIn("[ERR-EXCL-02]", pr_start.stderr + pr_start.stdout)
 
-                    state: dict[str, Any] = json.loads(
-                        (ws / ".scratch" / slug / "state.json").read_text(encoding="utf-8")
-                    )
+                    state = load_state(ws / ".scratch" / slug)
                     self.assertEqual(
-                        state["phases"]["6"]["status"],
+                        state.phases["6"].status,
                         "⏭️ bypassed (0 attack surface files detected)",
                     )
-                    self.assertEqual(state["phases"]["7"]["status"], "🟡 in-progress")
-                    self.assertEqual(state["activePhase"], "pr")
+                    self.assertEqual(state.phases["7"].status, "🟡 in-progress")
+                    self.assertEqual(state.activePhase, "pr")
 
 
 if __name__ == "__main__":

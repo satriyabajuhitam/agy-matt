@@ -1963,10 +1963,18 @@ class TestStrictPhase6GateAndBypass(unittest.TestCase):
             self.assertEqual(st_cc.phases["7"].status, st_def.phases["7"].status)
             self.assertEqual(st_cc.activePhase, st_def.activePhase)
             self.assertEqual(res_cc.payload, res_def.payload)
-            self.assertEqual(
-                (feat_cc / "task-graph.md").read_text(encoding="utf-8"),
-                (feat_def / "task-graph.md").read_text(encoding="utf-8"),
-            )
+            tg_cc = (feat_cc / "task-graph.md").read_text(encoding="utf-8")
+            tg_def = (feat_def / "task-graph.md").read_text(encoding="utf-8")
+            self.assertEqual(set(st_cc.tickets.keys()), set(st_def.tickets.keys()))
+            for tid in sorted(st_cc.tickets.keys()):
+                cc_sha = st_cc.tickets[tid].commitSha
+                def_sha = st_def.tickets[tid].commitSha
+                self.assertIsNotNone(cc_sha)
+                self.assertIsNotNone(def_sha)
+                assert cc_sha is not None and def_sha is not None
+                tg_cc = tg_cc.replace(cc_sha, f"<SHA_{tid}>").replace(cc_sha[:7], f"<SHA_{tid}>")
+                tg_def = tg_def.replace(def_sha, f"<SHA_{tid}>").replace(def_sha[:7], f"<SHA_{tid}>")
+            self.assertEqual(tg_cc, tg_def)
 
             # [FROMCC-02]: pr PASS default keeps STOP TURN banner
             res_pr_def = report_phase(feat_def, "pr", "PASS")
