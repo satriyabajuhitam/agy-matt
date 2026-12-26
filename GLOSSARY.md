@@ -1002,4 +1002,16 @@ _Avoid_: Five-ticket single-file micro-slicing, redundant full Stage 2 review on
 The explicit caller-context contract (`--from-cc`) on `agy-matt report` distinguishing direct Command Center orchestration calls (which emit a concise continuation confirmation) from isolated evaluation worker tabs (the default mode, preserving the mandatory `🛑 STOP TURN` return banner including worker-tab `/security-audit` Lean Bypass).
 _Avoid_: Auto-suppressing `STOP TURN` on `--bypassed`, misleading `STOP TURN` banners inside Command Center sessions
 
+**Lock-Free Read-Only Git Invariant**:
+The repository safety rule requiring all read-only Git inspections across `agy-matt` (`status`, `log`, `rev-parse`, `symbolic-ref`, `show`, `diff --cached`, `show-ref`, `for-each-ref`) to execute with `--no-optional-locks` and `GIT_OPTIONAL_LOCKS=0`, guaranteeing that background watchers and lifecycle gates never acquire or orphan `.git/index.lock` on slow or cross-OS filesystems such as WSL/NTFS while leaving write Git commands (`clone`, `checkout`, `add`, `commit`) untouched.
+_Avoid_: Default index-refreshing `git status`, blind lockfile auto-deletion, SIGKILL-prone short-timeout polling
+
+**Subagent-Aware Activity Probing**:
+The multi-layer inactivity detection protocol in the maintenance-only tab spawner that extends parent `transcript.jsonl` and state probing with path-confined traversal of spawned child subagent transcripts (up to depth 2 via `invoke_subagent` records), direct O(1) `stat()` inspection of the active ticket's `**Seam:**` file and immediate sibling entries (catching gitignored build outputs), and lazy, rate-limited lock-free `git status` fallback—preventing false stall alarms during long subagent runs while preserving the 600-second true-hang threshold and verbatim `[PROGRESS]` heartbeat contract.
+_Avoid_: Parent-only transcript polling, inflating stall timeouts to hide blind probes, unthrottled 2-second `git status` loops
+
+**Lock Contention Forensics**:
+The non-destructive diagnostic telemetry attached to persistent `[ERR-RECONCILE-FAILED]` lock aborts after the bounded deferral window expires, reporting `.git/index.lock` byte size, age in seconds, and local Git process count without forcibly removing the lockfile—protecting hybrid WSL/Windows workspaces from cross-OS index corruption while giving operators immediate signal to distinguish stale 0-byte locks from active commits.
+_Avoid_: Blind WSL `ps`-based `.git/index.lock` auto-deletion, opaque lock timeout errors
+
 
