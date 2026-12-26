@@ -28,11 +28,11 @@
 
 ## Active Track
 
-- **Track 73 (`spawner-lock-free-subagent-observability`)**: Governed by [ADR 0068](./docs/adr/0068-lock-free-git-probing-subagent-observability-and-wsl-resilience.md) (*Lock-Free Read-Only Git Probing, Subagent-Aware Stall Observability, and WSL Resilience*) — `4/4` tickets implemented on `feat/spawner-lock-free-subagent-observability`, currently in evaluation phases.
+*No active track — Track 73 completed and merged to `main` via [PR #71](https://github.com/satriyabajuhitam/agy-matt/pull/71) (`5ba77b9`).*
 
 ---
 
-## Recent Completed Milestones (Tracks 47–72)
+## Recent Completed Milestones (Tracks 47–73)
 
 | Track | Scope | Governing ADR / PR | Status |
 | :--- | :--- | :--- | :--- |
@@ -60,3 +60,4 @@
 | **70** | DAG-Aware Native `/swarm` Playbook (`swarm-dag-playbook.md`, Worktree-Commit-Then-Land, Multi-Wave Auto-Chaining, Risk-Gated Lazy `@verifier` Fast Path), Centralized Antigravity Model Mode Guidance & Multi-Phase `/swarm` Fit Matrix, Dual Handoff Output in `/to-tickets`, & Maintenance-Only Spawner Fallback Freeze | [ADR 0065](./docs/adr/0065-dag-aware-native-swarm-orchestration-and-model-mode-guidance.md) ([PR #68](https://github.com/satriyabajuhitam/agy-matt/pull/68), `3/3` tickets) | Completed |
 | **71** | Work-Type Dynamic Model Tiering & In-Place Escalation for Native `/swarm` (`{Neon, Hydrogen}` allowlist excluding `Carbon`/`Sonnet`/`Opus`, `Hydrogen` -> `Neon` via `swarm{action: "model"}`, High-Risk Floor precedence, optional `**Model Tier:**` ticket hints, fresh-tab `Neon` tip, Strict CC Hub `DAG_COMPLETE` report-back, & sharpened `ask-matt` Section 6 contrast) | [ADR 0066](./docs/adr/0066-work-type-dynamic-model-tiering-for-native-swarm.md) ([PR #69](https://github.com/satriyabajuhitam/agy-matt/pull/69), `3/3` tickets) | Completed |
 | **72** | Brownfield Workflow Resilience, Multi-Context Preflight & CC Ergonomics (`GitLockError` transient `.git/index.lock` deferral + idempotent `--watch --single-wave` re-attach in `spawner.py`, Multi-Context Inception Whitelist with `<placeholder>` expansion & excluded subtrees in `spec.py`, CLI-exclusive `state.json` v2 bootstrapping & missing-field recovery hint, Single-File Serial Coalescing + Intermediate Serial Fast Path, & caller-scoped `agy-matt report --from-cc`) | [ADR 0067](./docs/adr/0067-brownfield-workflow-resilience-multi-context-preflight-and-cc-ergonomics.md) ([PR #70](https://github.com/satriyabajuhitam/agy-matt/pull/70), `4/4` tickets) | Completed |
+| **73** | Lock-Free Read-Only Git Probing, Subagent-Aware Stall Observability & WSL Resilience (`--no-optional-locks` + `GIT_OPTIONAL_LOCKS=0` across all read-only Git calls in `scripts/agy_matt/` & `adaptive_gate.py`, NUL-delimited `10s`-timeout `15s`-throttled Git activity probe suppressed during `GitLockError`, non-destructive `collect_git_lock_forensics()`, depth-`<= 2` confined child subagent transcript & O(1) seam/sibling probing in `probe_worker_activity()`, opt-in 1-call hands-off serial doc in `implement-spawn/SKILL.md`, & sandbox-native Python verification guidance in `/to-tickets`) | [ADR 0068](./docs/adr/0068-lock-free-git-probing-subagent-observability-and-wsl-resilience.md) ([PR #71](https://github.com/satriyabajuhitam/agy-matt/pull/71), `4/4` tickets) | Completed |
