@@ -70,6 +70,10 @@ def is_monorepo(repo_dir: Path) -> bool:
     return False
 
 
+def _lock_free_git_env() -> Dict[str, str]:
+    return {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
+
+
 def is_schema_modified(repo_dir: Path) -> bool:
     """Check if database schema files (e.g. Prisma) exist and are modified/uncommitted."""
     schema_prisma = repo_dir / "prisma" / "schema.prisma"
@@ -77,14 +81,14 @@ def is_schema_modified(repo_dir: Path) -> bool:
     if not schema_prisma.is_file() and not root_prisma.is_file():
         return False
 
-    # Check git status if in a git repository
     try:
         proc = subprocess.run(
-            ["git", "status", "--porcelain", "--", "prisma/schema.prisma", "schema.prisma"],
+            ["git", "--no-optional-locks", "status", "--porcelain", "--", "prisma/schema.prisma", "schema.prisma"],
             cwd=str(repo_dir),
             capture_output=True,
             text=True,
             timeout=5,
+            env=_lock_free_git_env(),
         )
         if proc.returncode == 0:
             return bool(proc.stdout.strip())
@@ -594,11 +598,12 @@ def _has_dirty_source_files(repo_dir: Path) -> bool:
     """Check if repository has uncommitted modifications to source files outside .scratch/."""
     try:
         proc = subprocess.run(
-            ["git", "status", "--porcelain"],
+            ["git", "--no-optional-locks", "status", "--porcelain"],
             cwd=str(repo_dir),
             capture_output=True,
             text=True,
             timeout=5,
+            env=_lock_free_git_env(),
         )
         if proc.returncode != 0:
             return True
@@ -956,11 +961,12 @@ def check_unsignaled_ticket_commits(
 
     try:
         proc = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
+            ["git", "--no-optional-locks", "rev-parse", "HEAD"],
             cwd=str(target_dir),
             capture_output=True,
             text=True,
             timeout=5,
+            env=_lock_free_git_env(),
         )
         if proc.returncode != 0:
             return {"healed": False, "reason": "No git repository or HEAD commit found"}
@@ -974,11 +980,12 @@ def check_unsignaled_ticket_commits(
     commit_msg = ""
     try:
         msg_proc = subprocess.run(
-            ["git", "log", "-1", "--format=%B"],
+            ["git", "--no-optional-locks", "log", "-1", "--format=%B"],
             cwd=str(target_dir),
             capture_output=True,
             text=True,
             timeout=5,
+            env=_lock_free_git_env(),
         )
         if msg_proc.returncode == 0:
             commit_msg = msg_proc.stdout.strip()
@@ -988,11 +995,12 @@ def check_unsignaled_ticket_commits(
     branch_name = ""
     try:
         branch_proc = subprocess.run(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            ["git", "--no-optional-locks", "rev-parse", "--abbrev-ref", "HEAD"],
             cwd=str(target_dir),
             capture_output=True,
             text=True,
             timeout=5,
+            env=_lock_free_git_env(),
         )
         if branch_proc.returncode == 0:
             branch_name = branch_proc.stdout.strip()

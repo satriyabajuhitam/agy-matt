@@ -86,33 +86,35 @@ sequenceDiagram
 
 ## Native /swarm Multi-Frontier Composition Protocol ([SWARM-COMP-01])
 
-When an unblocked DAG frontier contains multiple orthogonal tickets, the operator may opt into Antigravity's native `swarm` tool as an alternative to separate conversation tabs:
+When an unblocked DAG frontier has multiple orthogonal tickets, operators may use Antigravity's native `swarm` tool instead of separate conversation tabs:
 
 1. **Frontier Size Gating ([EDGE-SWARM-COMP-01])**:
-   - **Frontier Size 1 (Single Ticket)**: The router directs execution to `/implement` (1-turn `invoke_subagent` micro-swarm) rather than incurring multi-agent `/swarm` board overhead.
+   - **Frontier Size 1 (Single Ticket)**: Route to `/implement` (1-turn `invoke_subagent` micro-swarm) instead of incurring `/swarm` board overhead.
    - **Frontier Size >= 2 (Multi-Ticket Frontier)**: Compose a native `/swarm` session spanning orthogonal unblocked tickets.
 
 2. **Swarm Roster Composition & Worktree Isolation ([SWARM-COMP-01])**:
-   - **Parallel `@author` Workers**: Each parallel `@author` worker executes in an isolated Git worktree via `workspace: "share"`, sharing the underlying object store while keeping branches independent.
-   - **Boundary Ownership Contracts**: Each `@author` is assigned its ticket's explicit `Owns` (`**Seam:**`) target and the `Must Not Touch` exclusion list enumerating sibling active-frontier files, preventing concurrent file collision.
-   - **Verifier Scaling Ratio ([EDGE-SWARM-COMP-01])**: Scale verification at 1 `@verifier` per 2–4 `@author` workers. The shared verifier sequentially validates each completed author's worktree branch and test suite using zero-copy `#seq` board pointers before integration.
+   - **Parallel `@author` Workers**: Each executes in an isolated Git worktree (`workspace: "share"`), sharing the object store with independent branches.
+   - **Boundary Ownership Contracts**: Assign each `@author` its `Owns` (`**Seam:**`) target and sibling `Must Not Touch` exclusion list to prevent file collisions.
+   - **Verifier Scaling Ratio ([EDGE-SWARM-COMP-01])**: Scale 1 `@verifier` per 2–4 `@author` workers, sequentially validating completed worktree branches via zero-copy `#seq` board pointers.
 
 3. **Lazy Verifier Activation Invariant ([SWARM-COMP-01], [ERR-SWARM-COMP-01])**:
-   - **Premature Spawning Prohibition ([ERR-SWARM-COMP-01])**: The coordinator is strictly prohibited from calling `swarm{action: "add"}` for `@verifier` simultaneously with `@author` on Turn 1. Spawning `@verifier` prematurely wakes the verifier on an empty working tree and exhausts ~16,000 input tokens.
-   - **Lazy Activation Sequence**: The `@verifier` worker is added or awakened ONLY after at least one `@author` worker has committed code to its worktree branch and posted task completion on the swarm board.
+   - **Premature Spawning Prohibition ([ERR-SWARM-COMP-01])**: Never call `swarm{action: "add"}` for `@verifier` simultaneously with `@author` on Turn 1 (wakes on an empty tree and wastes ~16,000 input tokens).
+   - **Lazy Activation Sequence**: Add or awaken `@verifier` ONLY after at least one `@author` commits code to its worktree branch and posts completion on the swarm board.
 
 ---
 
 ## Per-Wave Command Center Sync & Unified In-Process Auto-Watch
 
 ### Per-Wave Command Center Sync (`ANTIGRAVITY_AGENT=1`)
-Inside Antigravity Command Center sessions (`ANTIGRAVITY_AGENT=1`), `/implement-spawn --frontier --auto` MUST execute per-wave reactive chaining via the single prefix-approvable atomic command:
+Inside Antigravity Command Center sessions (`ANTIGRAVITY_AGENT=1`), `/implement-spawn --frontier --auto` defaults to per-wave reactive chaining (`--single-wave`) via the single prefix-approvable atomic command:
 
 ```bash
 .agents/plugins/agy-matt/scripts/agy-matt spawn --frontier --auto --single-wave --feature <slug>
 ```
 
 Run via `run_command` with `BypassSandbox: true` and `WaitMsBeforeAsync: 5000` (so Antigravity backgrounds the in-process watcher). Once backgrounded, query live state, render the **Canonical CC Progress Card**, and **end your turn** (zero polling).
+
+- **Opt-In 1-Call Hands-Off Serial Mode**: Operators preferring a single hands-off `BypassSandbox: true` invocation across all serial waves may opt into `.agents/plugins/agy-matt/scripts/agy-matt spawn --frontier --auto --feature <slug>` (omitting `--single-wave`) until `DAG_COMPLETE`. Trade-off: `update_steps` and **Canonical CC Progress Card** sync occur once at terminal `DAG_COMPLETE` wakeup rather than per wave (the **Always-Live State Rule** below still applies to every status report).
 
 #### Wave Transition Loop
 1. Each wave exit (`SINGLE_WAVE_COMPLETE`) reactively wakes Command Center.
@@ -165,8 +167,8 @@ In standalone terminals (or explicit `--native-watch` without `--single-wave`), 
 - `--allow-shared-tree`: Explicit opt-in authorizing `concurrency > 1` on a single shared working tree.
 - `--force`: Bypass safe concurrency threshold (>5 parallel worker tabs).
 - `--unclaim <NN>`, `--reset <NN>`: Atomically unclaim a claimed ticket, restoring `Status: ready-for-agent`.
-- `--auto`: Enable **Unified In-Process Auto-Watch** across waves (`.agents/plugins/agy-matt/scripts/agy-matt spawn --frontier --auto --feature <slug>`). Uniformly flushes spawned tab diagnostics and enters in-process `run_multi_wave_loop()` across both Antigravity Command Center (`ANTIGRAVITY_AGENT=1`, run with `WaitMsBeforeAsync: 5000` so Antigravity backgrounds the task and wakes CC on completion) and standalone terminals. Explicit ticket targets (e.g., `spawn 01 --auto`) monitor only the spawned ticket(s) in single-wave mode; standalone `--auto` without `--frontier` or explicit targets fails fast with `[ERR-PARSE-EMPTY]`.
-- `--native-watch`: Alias for Unified In-Process Auto-Watch; spawns target/frontier tabs, flushes worker links, and enters `run_multi_wave_loop()` in-process (`stall_timeout=600s`, `[PROGRESS]` observability) for deterministic Antigravity background task wakeup.
+- `--auto`: Enable **Unified In-Process Auto-Watch** across waves (`.agents/plugins/agy-matt/scripts/agy-matt spawn --frontier --auto --feature <slug>`), flushing worker links and running in-process `run_multi_wave_loop()` (`WaitMsBeforeAsync: 5000` in CC). Explicit targets (e.g., `spawn 01 --auto`) run single-wave; standalone `--auto` without targets fails fast with `[ERR-PARSE-EMPTY]`.
+- `--native-watch`: Alias for Unified In-Process Auto-Watch (`run_multi_wave_loop()`, `stall_timeout=600s`, `[PROGRESS]` observability).
 - `--single-wave`: Opt-in flag limiting watch mode to the initial wave instead of multi-wave auto-chaining.
 - `--watch`, `--watcher`: Run filesystem background watcher to detect worker completion tokens (`.pending_signal_*.json`). When combined with `--frontier` or ticket IDs, spawns tabs first and then watches in-process.
 - `--stall-timeout <sec>`: Inactivity stall threshold in seconds (default: `600s`, emitting `[PROGRESS]` heartbeats).

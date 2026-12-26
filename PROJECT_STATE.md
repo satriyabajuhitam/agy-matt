@@ -11,7 +11,7 @@
 - **Architectural Blueprint**: [`ARCHITECTURE.md`](./ARCHITECTURE.md)
 - **Coding Standards & Glossary**: [`CODING_STANDARDS.md`](./CODING_STANDARDS.md) · [`GLOSSARY.md`](./GLOSSARY.md)
 - **Primary Living Specification**: [`docs/specs/agy-matt/spec.md`](./docs/specs/agy-matt/spec.md)
-- **ADRs (`68` records: `0001`–`0067`, incl. `0050-A`/`0050-B`)**: [`docs/adr/`](./docs/adr/)
+- **ADRs (`69` records: `0001`–`0068`, incl. `0050-A`/`0050-B`)**: [`docs/adr/`](./docs/adr/)
 - **Verification Gate**: `./scripts/verify-plugin-integrity.sh --run-tests` (`verify_integrity.py`, `agy plugin validate --json`, `verify_routing.py`, `verify_research.py`, `mypy --strict`, `unittest discover`, behavioral shell suites)
 
 ### Active Component Inventory
@@ -28,7 +28,7 @@
 
 ## Active Track
 
-*No active track — Track 72 completed and merged to `main` via [PR #70](https://github.com/satriyabajuhitam/agy-matt/pull/70) (`d141353`).*
+- **Track 73 (`spawner-lock-free-subagent-observability`)**: Governed by [ADR 0068](./docs/adr/0068-lock-free-git-probing-subagent-observability-and-wsl-resilience.md) (*Lock-Free Read-Only Git Probing, Subagent-Aware Stall Observability, and WSL Resilience*) — `4/4` tickets implemented on `feat/spawner-lock-free-subagent-observability`, currently in evaluation phases.
 
 ---
 
