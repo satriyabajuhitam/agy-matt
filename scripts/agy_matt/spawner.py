@@ -8,6 +8,7 @@ Progress Observability engine for agy-matt.
 from __future__ import annotations
 
 import argparse
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -18,6 +19,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -72,7 +74,10 @@ __all__ = [
     "DEFAULT_PREFLIGHT_GIT_LOCK_GRACE_SECONDS",
     "DEFAULT_PREFLIGHT_GIT_LOCK_SLEEP_SECONDS",
     "DEFAULT_SAFE_CONCURRENCY",
+    "DEFAULT_SEAM_SIBLING_SCAN_LIMIT",
     "DEFAULT_STALL_TIMEOUT_SECONDS",
+    "DEFAULT_SUBAGENT_MAX_DEPTH",
+    "DEFAULT_TRANSCRIPT_SCAN_MAX_BYTES",
     "ActivityProbeResult",
     "SpawnTabResult",
     "WaveLoopOutcome",
@@ -102,7 +107,11 @@ DEFAULT_PREFLIGHT_GIT_LOCK_GRACE_SECONDS: float = 10.0
 DEFAULT_PREFLIGHT_GIT_LOCK_SLEEP_SECONDS: float = 0.5
 DEFAULT_MAX_CONCURRENCY: int = 5
 DEFAULT_SAFE_CONCURRENCY: int = 1
+DEFAULT_SUBAGENT_MAX_DEPTH: int = 2
+DEFAULT_TRANSCRIPT_SCAN_MAX_BYTES: int = 10 * 1024 * 1024
+DEFAULT_SEAM_SIBLING_SCAN_LIMIT: int = 200
 
+_SUBAGENT_SPAWN_MARKER: str = "Created the following subagent:"
 _CONV_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 _MARKDOWN_LINK_RE = re.compile(r"^\[([^\]]+)\]\(([^)]+)\)")
 _RESOLVED_STATUSES: frozenset[str] = frozenset(
@@ -113,11 +122,13 @@ _NON_SPAWNABLE_STATUSES: frozenset[str] = frozenset(
     {"wontfix", "escalated-to-human", "escalated", "needs-info", "ready-for-human"}
 )
 _SOURCE_PRIORITY: dict[str, int] = {
-    "transcript.jsonl": 6,
-    "execution-state.json": 5,
-    "state.json": 4,
-    "stage1": 3,
-    "ticket": 2,
+    "transcript.jsonl": 8,
+    "subagent_transcript": 7,
+    "execution-state.json": 6,
+    "state.json": 5,
+    "stage1": 4,
+    "ticket": 3,
+    "seam": 2,
     "git": 1,
     "started_at": 0,
 }
@@ -661,6 +672,284 @@ def _collect_git_activity_mtimes(
     return latest
 
 
+def _safe_regular_file_mtime(path: Path) -> float | None:
+    try:
+        st = path.stat()
+    except (PermissionError, OSError):
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    return float(st.st_mtime)
+
+
+def _extract_subagent_ids_from_transcript(
+    transcript_path: Path,
+    *,
+    max_bytes: int = DEFAULT_TRANSCRIPT_SCAN_MAX_BYTES,
+) -> list[str]:
+    if max_bytes <= 0:
+        return []
+    # Guard against blocking open() on FIFOs/devices or non-regular files.
+    if _safe_regular_file_mtime(transcript_path) is None:
+        return []
+    try:
+        with transcript_path.open("rb") as fh:
+            raw = fh.read(max_bytes)
+            file_size: int | None = None
+            if len(raw) == max_bytes:
+                try:
+                    file_size = int(os.fstat(fh.fileno()).st_size)
+                except (OSError, ValueError, AttributeError):
+                    file_size = None
+    except (PermissionError, OSError):
+        return []
+
+    if not raw:
+        return []
+
+    exceeded_cap = (
+        len(raw) == max_bytes and (file_size is None or file_size > max_bytes)
+    )
+    if exceeded_cap and not raw.endswith(b"\n"):
+        # Discard trailing partial line when the bounded head read cuts mid-line.
+        last_nl = raw.rfind(b"\n")
+        raw = raw[:last_nl] if last_nl != -1 else b""
+    if not raw:
+        return []
+
+    text = raw.decode("utf-8", errors="replace")
+    decoder = json.JSONDecoder()
+    child_ids: list[str] = []
+    # Split strictly on '\n' so legal unescaped JSON U+2028/U+2029 chars never split a record.
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if _SUBAGENT_SPAWN_MARKER not in stripped and "\\u" not in stripped:
+            continue
+        try:
+            record: object = json.loads(stripped)
+        except (ValueError, json.JSONDecodeError):
+            continue
+        if not isinstance(record, dict) or record.get("type") != "GENERIC":
+            continue
+        content: object = record.get("content")
+        if not isinstance(content, str):
+            continue
+        search_pos = 0
+        while True:
+            marker_idx = content.find(_SUBAGENT_SPAWN_MARKER, search_pos)
+            if marker_idx == -1:
+                break
+            after_marker = marker_idx + len(_SUBAGENT_SPAWN_MARKER)
+            brace_idx = content.find("{", after_marker)
+            if brace_idx == -1:
+                break
+            try:
+                payload, end_idx = decoder.raw_decode(content, brace_idx)
+            except (ValueError, json.JSONDecodeError):
+                search_pos = after_marker
+                continue
+            if isinstance(payload, dict):
+                raw_cid: object = payload.get("conversationId")
+                if isinstance(raw_cid, str) and raw_cid.strip():
+                    child_ids.append(raw_cid)
+            search_pos = end_idx
+    return child_ids
+
+
+def _collect_subagent_activity_mtime(
+    parent_conversation_id: str | None,
+    parent_transcript_path: Path | None,
+    *,
+    now: float,
+    app_data_dir: Path | str | None,
+    max_depth: int = DEFAULT_SUBAGENT_MAX_DEPTH,
+    max_bytes: int = DEFAULT_TRANSCRIPT_SCAN_MAX_BYTES,
+) -> float | None:
+    if parent_transcript_path is None or max_depth <= 0:
+        return None
+
+    visited_ids: set[str] = set()
+    if isinstance(parent_conversation_id, str) and parent_conversation_id.strip():
+        visited_ids.add(parent_conversation_id.strip())
+    visited_paths: set[Path] = {parent_transcript_path}
+
+    queue: deque[tuple[Path, int]] = deque([(parent_transcript_path, 0)])
+    latest: float | None = None
+
+    while queue:
+        cur_path, depth = queue.popleft()
+        if depth >= max_depth:
+            continue
+        next_depth = depth + 1
+        for child_cid in _extract_subagent_ids_from_transcript(cur_path, max_bytes=max_bytes):
+            norm_cid = child_cid.strip()
+            if not norm_cid or norm_cid in visited_ids:
+                continue
+            child_path = resolve_transcript_path(child_cid, app_data_dir=app_data_dir)
+            if child_path is None or child_path in visited_paths:
+                continue
+            visited_ids.add(norm_cid)
+            visited_paths.add(child_path)
+
+            mtime = _safe_regular_file_mtime(child_path)
+            if mtime is None:
+                continue
+            if mtime <= now + 1.0:
+                clipped = min(mtime, now)
+                if latest is None or clipped > latest:
+                    latest = clipped
+
+            if next_depth < max_depth:
+                queue.append((child_path, next_depth))
+
+    return latest
+
+
+def _resolve_ticket_seam_rel(base_dir: Path, tid: str, ws_root: Path) -> str:
+    seam_rel = ""
+    state: FeatureState | None = None
+    try:
+        state = load_state(base_dir)
+    except (StateError, FileNotFoundError, OSError):
+        state = None
+
+    if state is not None and tid in state.tickets:
+        seam_rel = _get_ticket_seam_file(base_dir, state, tid, ws_root)
+
+    if not seam_rel:
+        ticket_path = _resolve_ticket_file(base_dir, tid)
+        if ticket_path is not None:
+            try:
+                non_fenced = strip_fenced_code_blocks(
+                    ticket_path.read_text(encoding="utf-8")
+                )
+                m = SEAM_LINE_RE.search(non_fenced)
+                if m:
+                    seam_rel = _extract_seam_file_path(m.group(1).strip(), ws_root)
+            except (PermissionError, OSError, UnicodeDecodeError):
+                seam_rel = ""
+
+    return seam_rel
+
+
+def _collect_seam_activity_mtime(
+    base_dir: Path,
+    tid: str,
+    ws_root: Path,
+    *,
+    now: float,
+    sibling_limit: int = DEFAULT_SEAM_SIBLING_SCAN_LIMIT,
+) -> float | None:
+    seam_rel = _resolve_ticket_seam_rel(base_dir, tid, ws_root)
+    if not seam_rel:
+        return None
+
+    try:
+        ws_resolved = ws_root.resolve()
+        seam_path = resolve_confined_path(
+            ws_root,
+            seam_rel,
+            must_exist=False,
+            allow_equal=False,
+        )
+        rel_seam_parts = seam_path.relative_to(ws_resolved).parts
+    except (PathConfinementError, StateError, OSError, RuntimeError, ValueError):
+        return None
+
+    if any(part in (".git", ".scratch") for part in rel_seam_parts):
+        return None
+
+    latest: float | None = None
+
+    def _record(mtime: float | None) -> None:
+        nonlocal latest
+        if mtime is None or mtime > now + 1.0:
+            return
+        clipped = min(mtime, now)
+        if latest is None or clipped > latest:
+            latest = clipped
+
+    # Always stat the seam target independently so sibling caps never hide edits to it.
+    _record(_safe_regular_file_mtime(seam_path))
+
+    if sibling_limit <= 0:
+        return latest
+
+    try:
+        parent_raw = seam_path.parent
+        if not parent_raw.is_dir():
+            return latest
+        parent_resolved = parent_raw.resolve()
+        if not parent_resolved.is_relative_to(ws_resolved):
+            return latest
+        rel_parent_parts = parent_resolved.relative_to(ws_resolved).parts
+    except (PermissionError, OSError, RuntimeError, ValueError):
+        return latest
+
+    if any(part in (".git", ".scratch") for part in rel_parent_parts):
+        return latest
+
+    try:
+        with os.scandir(parent_resolved) as it:
+            entries = sorted(it, key=lambda entry: entry.name)
+    except (PermissionError, OSError):
+        return latest
+
+    scanned_siblings = 0
+    for entry in entries:
+        if scanned_siblings >= sibling_limit:
+            break
+        if entry.name.startswith("."):
+            continue
+        try:
+            is_sym = entry.is_symlink()
+        except (PermissionError, OSError):
+            continue
+
+        if is_sym:
+            try:
+                resolved_entry = Path(entry.path).resolve()
+                if not resolved_entry.is_relative_to(ws_resolved):
+                    continue
+                if any(
+                    part in (".git", ".scratch")
+                    for part in resolved_entry.relative_to(ws_resolved).parts
+                ):
+                    continue
+            except (PermissionError, OSError, RuntimeError, ValueError):
+                continue
+            if resolved_entry == seam_path:
+                continue
+            mtime = _safe_regular_file_mtime(resolved_entry)
+            if mtime is None:
+                continue
+            scanned_siblings += 1
+            _record(mtime)
+            continue
+
+        try:
+            if entry.is_dir(follow_symlinks=False):
+                continue
+        except (PermissionError, OSError):
+            continue
+
+        entry_path = parent_resolved / entry.name
+        if entry_path == seam_path:
+            continue
+        try:
+            st = entry.stat(follow_symlinks=False)
+        except (PermissionError, OSError):
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        scanned_siblings += 1
+        _record(float(st.st_mtime))
+
+    return latest
+
+
 def probe_worker_activity(
     feature_dir: Path | str,
     ticket_id: str,
@@ -673,11 +962,11 @@ def probe_worker_activity(
     include_git: bool = True,
 ) -> ActivityProbeResult:
     """
-    Compute `last_activity_ts` as the freshest valid mtime across `state.json`,
-    `execution-state.json` (also extracting active stage), active ticket file,
-    `stage1-<NN>.md`, Git HEAD/working tree activity (when `include_git=True`),
-    and `transcript.jsonl`.
-    Degrades silently on PermissionError, OSError, and JSONDecodeError.
+    Compute `last_activity_ts` as the freshest valid mtime across `transcript.jsonl`,
+    confined child `subagent_transcript` files (BFS up to depth 2), `execution-state.json`
+    (also extracting active stage), `state.json`, `stage1-<NN>.md`, active ticket file,
+    confined `seam` target & direct siblings, and Git HEAD/working tree activity (when
+    `include_git=True`). Degrades silently on PermissionError, OSError, and JSONDecodeError.
     """
     base_dir = _resolve_feature_base(feature_dir)
     tid = _normalize_ticket_id(ticket_id)
@@ -693,6 +982,18 @@ def probe_worker_activity(
     if app_data_dir is not None:
         excluded_app_dir = Path(app_data_dir).expanduser()
 
+    subagent_mtime = _collect_subagent_activity_mtime(
+        conversation_id,
+        transcript_path,
+        now=now_f,
+        app_data_dir=app_data_dir,
+    )
+    seam_mtime = _collect_seam_activity_mtime(
+        base_dir,
+        tid,
+        ws_root,
+        now=now_f,
+    )
     git_mtime = (
         _collect_git_activity_mtimes(
             ws_root,
@@ -711,8 +1012,10 @@ def probe_worker_activity(
         ),
         ("ticket", _find_ticket_mtime(base_dir, tid)),
         ("stage1", _find_stage1_mtime(base_dir, tid)),
+        ("seam", seam_mtime),
         ("git", git_mtime),
         ("transcript.jsonl", _safe_file_mtime(transcript_path) if transcript_path is not None else None),
+        ("subagent_transcript", subagent_mtime),
     ]
 
     best_ts: float | None = None
@@ -802,7 +1105,7 @@ def _get_ticket_seam_file(
                 m = SEAM_LINE_RE.search(non_fenced)
                 if m:
                     raw_seam = m.group(1).strip()
-        except (PermissionError, OSError):
+        except (PermissionError, OSError, UnicodeDecodeError):
             pass
     return _extract_seam_file_path(raw_seam, ws_root)
 

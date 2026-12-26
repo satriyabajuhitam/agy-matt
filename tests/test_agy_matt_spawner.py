@@ -43,6 +43,7 @@ from scripts.agy_matt import (
     collect_git_lock_forensics as pkg_collect_git_lock_forensics,
     is_worker_quiescent as pkg_is_worker_quiescent,
 )
+from scripts.agy_matt.cli import build_parser as cli_build_parser
 from scripts.agy_matt.phase import (
     ReconciliationSummary,
     reconcile_feature,
@@ -61,6 +62,7 @@ from scripts.agy_matt.spawner import (
     ActivityProbeResult,
     WaveLoopOutcome,
     _execute_wave_spawn,
+    build_spawn_parser,
     collect_git_lock_forensics,
     extract_conversation_id_from_payload,
     format_progress_heartbeat,
@@ -974,7 +976,7 @@ class TestMultiWaveLoop(unittest.TestCase):
             feature_dir = _setup_feature_workspace(
                 root / "git_probe_ws",
                 "git-probe",
-                [("01", "01-git.md", "Git", [], "src/git.py#run", "in-progress")],
+                [("01", "01-git.md", "Git", [], "pkg/git.py#run", "in-progress")],
                 with_git=True,
             )
             exec_state = feature_dir / "execution-state.json"
@@ -3167,7 +3169,7 @@ class TestLockFreeGitProbeAndForensics(unittest.TestCase):
             feat = _setup_feature_workspace(
                 ws,
                 "lockfree-01",
-                [("01", "01-alpha.md", "Alpha", [], "src/alpha.py#run", "in-progress")],
+                [("01", "01-alpha.md", "Alpha", [], "pkg/alpha.py#run", "in-progress")],
                 with_git=True,
             )
             modified = ws / "src" / "alpha.py"
@@ -3249,7 +3251,7 @@ class TestLockFreeGitProbeAndForensics(unittest.TestCase):
             feat = _setup_feature_workspace(
                 ws,
                 "lockfree-02",
-                [("01", "01-alpha.md", "Alpha", [], "src/alpha.py#run", "in-progress")],
+                [("01", "01-alpha.md", "Alpha", [], "pkg/alpha.py#run", "in-progress")],
                 with_git=True,
             )
 
@@ -3533,7 +3535,7 @@ class TestLockFreeGitProbeAndForensics(unittest.TestCase):
             self.assertNotIn("01", seen_throttle_keys_on_t40)
 
             # Direct call omitting include_git defaults to include_git=True
-            dirty_file = ws / "src" / "direct_git.py"
+            dirty_file = ws / "other" / "direct_git.py"
             dirty_file.parent.mkdir(parents=True, exist_ok=True)
             dirty_file.write_text("DIRECT = 1\n", encoding="utf-8")
             direct_now = t0 + 100.0
@@ -3575,7 +3577,7 @@ class TestLockFreeGitProbeAndForensics(unittest.TestCase):
             feat_a = _setup_feature_workspace(
                 ws_a,
                 "unborn-head",
-                [("01", "01-init.md", "Init", [], "src/init.py#run", "in-progress")],
+                [("01", "01-init.md", "Init", [], "pkg/init.py#run", "in-progress")],
                 with_git=False,
             )
             untracked = ws_a / "src" / "unborn_new.py"
@@ -3726,7 +3728,7 @@ class TestLockFreeGitProbeAndForensics(unittest.TestCase):
                 feat_b = _setup_feature_workspace(
                     ws_b,
                     "edge-nongit",
-                    [("01", "01-ng.md", "NoGit", [], "src/ng.py#run", "in-progress")],
+                    [("01", "01-ng.md", "NoGit", [], "pkg/ng.py#run", "in-progress")],
                     with_git=False,
                 )
                 src_file = ws_b / "src" / "work.py"
@@ -4341,6 +4343,1150 @@ class TestLockFreeGitProbeAndForensics(unittest.TestCase):
             self.assertEqual(outcome.status, "DAG_COMPLETE")
             self.assertEqual(lock_tick_throttle_val, [20.0])
             self.assertEqual(git_probe_times, [20.0, 42.0])
+
+
+def _write_transcript_lines(
+    app_data_dir: Path,
+    conv_id: str,
+    lines: list[str],
+    *,
+    mtime: float,
+) -> Path:
+    tpath = app_data_dir / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+    tpath.parent.mkdir(parents=True, exist_ok=True)
+    tpath.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    os.utime(tpath, (mtime, mtime))
+    return tpath
+
+
+def _generic_subagent_line(child_conv_id: str, *, extra: str = "") -> str:
+    payload = json.dumps({"conversationId": child_conv_id})
+    content = f"Created the following subagent:\n{payload}{extra}"
+    return json.dumps({"type": "GENERIC", "content": content})
+
+
+class TestSubagentAndSeamActivityProbing(unittest.TestCase):
+    def test_subprobe_01_child_subagent_transcript_probing_prevents_false_stall(self) -> None:
+        """[SUBPROBE-01] Level-1/Level-2 child transcript activity prevents false STALL_DETECTED while parent transcript is silent > 600s."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            app_data = root / "app_data"
+            now = 1_760_000_000.0
+            feat = _setup_feature_workspace(
+                root / "repo",
+                "subprobe-feat",
+                [("02", "02-worker.md", "Worker", [], "src/worker.py#run", "in-progress")],
+                with_git=False,
+            )
+            ws = root / "repo"
+            for old_f in (feat / "state.json", feat / "issues" / "02-worker.md"):
+                os.utime(old_f, (now - 700.0, now - 700.0))
+
+            exec_state = feat / "execution-state.json"
+            exec_state.write_text(
+                json.dumps({"ticket": "02", "activeStage": "STAGE_2_BUILDER"}),
+                encoding="utf-8",
+            )
+            os.utime(exec_state, (now - 700.0, now - 700.0))
+
+            parent_cid = "parent-worker-uuid"
+            lvl1_cid = "child-lvl1-uuid"
+            lvl2_cid = "child-lvl2-uuid"
+
+            _write_transcript_lines(
+                app_data,
+                parent_cid,
+                [
+                    json.dumps({"type": "USER", "content": "/implement .scratch/subprobe-feat/issues/02-worker.md"}),
+                    _generic_subagent_line(lvl1_cid),
+                ],
+                mtime=now - 700.0,
+            )
+            _write_transcript_lines(
+                app_data,
+                lvl1_cid,
+                [_generic_subagent_line(lvl2_cid)],
+                mtime=now - 500.0,
+            )
+            _write_transcript_lines(
+                app_data,
+                lvl2_cid,
+                [json.dumps({"type": "GENERIC", "content": "working on tests"})],
+                mtime=now - 15.0,
+            )
+
+            probe = probe_worker_activity(
+                feat,
+                "02",
+                parent_cid,
+                started_at=now - 750.0,
+                now=now,
+                app_data_dir=app_data,
+                workspace_root=ws,
+                include_git=False,
+            )
+            self.assertEqual(probe.source, "subagent_transcript")
+            self.assertAlmostEqual(probe.inactivity_seconds, 15.0, places=3)
+
+            # Verify Level-1 fresher activity is also picked up directly
+            os.utime(
+                app_data / "brain" / lvl1_cid / ".system_generated" / "logs" / "transcript.jsonl",
+                (now - 5.0, now - 5.0),
+            )
+            probe_l1 = probe_worker_activity(
+                feat,
+                "02",
+                parent_cid,
+                started_at=now - 750.0,
+                now=now,
+                app_data_dir=app_data,
+                workspace_root=ws,
+                include_git=False,
+            )
+            self.assertEqual(probe_l1.source, "subagent_transcript")
+            self.assertAlmostEqual(probe_l1.inactivity_seconds, 5.0, places=3)
+
+            # Reset L1 to older so L2 (15s ago) drives run_multi_wave_loop()
+            os.utime(
+                app_data / "brain" / lvl1_cid / ".system_generated" / "logs" / "transcript.jsonl",
+                (now - 500.0, now - 500.0),
+            )
+
+            clock = _FakeClock(now - 120.0)
+            tick = 0
+
+            def _fake_reconcile(fdir: Path) -> ReconciliationSummary:
+                nonlocal tick
+                loaded = load_state(fdir)
+                if tick == 0:
+                    clock.now = now
+                else:
+                    clock.now = now + 2.0
+                    loaded.tickets["02"].status = "resolved"
+                    loaded.tickets["02"].commitSha = "a" * 40
+                    save_state(fdir, loaded)
+                    # Mark parent transcript quiescent so pending_quiescence clears cleanly
+                    _write_transcript_lines(
+                        app_data,
+                        parent_cid,
+                        [
+                            json.dumps(
+                                {
+                                    "source": "MODEL",
+                                    "type": "PLANNER_RESPONSE",
+                                    "status": "DONE",
+                                    "tool_calls": [],
+                                }
+                            )
+                        ],
+                        mtime=now - 700.0,
+                    )
+                tick += 1
+                resolved_list = ["02"] if tick > 1 else []
+                return ReconciliationSummary(
+                    feature_dir=fdir,
+                    state=loaded,
+                    reconciled_tickets=resolved_list,
+                    already_resolved=[],
+                    resolved_ticket_ids=set(resolved_list),
+                    unresolved_tickets=[] if resolved_list else ["02"],
+                    verified_commits={"02": "a" * 40} if resolved_list else {},
+                    unblocked_frontier=[],
+                    task_graph_path=None,
+                )
+
+            out_buf = io.StringIO()
+            outcome = run_multi_wave_loop(
+                feat,
+                reconcile_fn=_fake_reconcile,
+                clock_fn=clock,
+                sleep_fn=lambda _s: None,
+                stream=out_buf,
+                app_data_dir=app_data,
+                stall_timeout=float(DEFAULT_STALL_TIMEOUT_SECONDS),
+                heartbeat_interval=60.0,
+                poll_interval=2.0,
+                initial_spawned_conversations={"02": parent_cid},
+                workspace_root=ws,
+            )
+            output = out_buf.getvalue()
+            self.assertEqual(outcome.status, "DAG_COMPLETE")
+            self.assertNotIn("[STALL_DETECTED]", output)
+            self.assertIn("[PROGRESS] Ticket 02 | stage=STAGE_2_BUILDER | last_tool=15s ago | elapsed=2m", output)
+            self.assertNotIn("src=", output)
+
+    def test_seamprobe_01_direct_seam_and_gitignored_sibling_probing_bypasses_git(self) -> None:
+        """[SEAMPROBE-01] Direct O(1) seam & gitignored sibling probing returns source='seam' without invoking git."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            outer = Path(tmpdir)
+            ws = outer / "repo"
+            app_data = outer / "app_data"
+            now = 1_760_000_000.0
+            feat = _setup_feature_workspace(
+                ws,
+                "seamprobe-feat",
+                [
+                    (
+                        "02",
+                        "02-fibo.md",
+                        "Fibo Indicator",
+                        [],
+                        "src/indicators/ind_fibo.mq4#OnCalculate",
+                        "in-progress",
+                    )
+                ],
+                with_git=True,
+            )
+            (ws / ".gitignore").write_text("*.ex4\n", encoding="utf-8")
+            _git(ws, "add", ".gitignore")
+            _git(ws, "commit", "-m", "chore: ignore ex4 binaries")
+
+            ind_dir = ws / "src" / "indicators"
+            ind_dir.mkdir(parents=True, exist_ok=True)
+            seam_file = ind_dir / "ind_fibo.mq4"
+            seam_file.write_text("// mq4 source\n", encoding="utf-8")
+            sibling_ex4 = ind_dir / "ind_fibo.ex4"
+            sibling_ex4.write_bytes(b"EX4BIN")
+
+            parent_cid = "seam-parent-uuid"
+            _write_transcript_lines(
+                app_data,
+                parent_cid,
+                [json.dumps({"type": "USER", "content": "compile"})],
+                mtime=now - 650.0,
+            )
+            for old_f in (feat / "state.json", feat / "issues" / "02-fibo.md", seam_file):
+                os.utime(old_f, (now - 650.0, now - 650.0))
+            os.utime(sibling_ex4, (now - 8.0, now - 8.0))
+
+            git_calls: list[list[str]] = []
+
+            def _spy_subprocess(
+                cmd: list[str],
+                *_args: object,
+                **_kwargs: object,
+            ) -> subprocess.CompletedProcess[str]:
+                git_calls.append(list(cmd))
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with mock.patch("scripts.agy_matt.spawner.subprocess.run", side_effect=_spy_subprocess):
+                probe = probe_worker_activity(
+                    feat,
+                    "02",
+                    parent_cid,
+                    started_at=now - 700.0,
+                    now=now,
+                    app_data_dir=app_data,
+                    workspace_root=ws,
+                    include_git=False,
+                )
+            self.assertEqual(probe.source, "seam")
+            self.assertAlmostEqual(probe.inactivity_seconds, 8.0, places=3)
+            self.assertEqual(git_calls, [])
+
+            # Also verify in-place edit on the seam file itself
+            os.utime(sibling_ex4, (now - 650.0, now - 650.0))
+            os.utime(seam_file, (now - 5.0, now - 5.0))
+            with mock.patch("scripts.agy_matt.spawner.subprocess.run", side_effect=_spy_subprocess):
+                probe_target = probe_worker_activity(
+                    feat,
+                    "02",
+                    parent_cid,
+                    started_at=now - 700.0,
+                    now=now,
+                    app_data_dir=app_data,
+                    workspace_root=ws,
+                    include_git=False,
+                )
+            self.assertEqual(probe_target.source, "seam")
+            self.assertAlmostEqual(probe_target.inactivity_seconds, 5.0, places=3)
+            self.assertEqual(git_calls, [])
+
+            # Inside run_multi_wave_loop(), fresh < 15s seam signal bypasses redundant git status
+            os.utime(seam_file, (now - 650.0, now - 650.0))
+            os.utime(sibling_ex4, (now - 8.0, now - 8.0))
+
+            clock = _FakeClock(now - 120.0)
+            tick = 0
+
+            def _fake_reconcile(fdir: Path) -> ReconciliationSummary:
+                nonlocal tick
+                loaded = load_state(fdir)
+                if tick == 0:
+                    clock.now = now
+                else:
+                    clock.now = now + 2.0
+                    loaded.tickets["02"].status = "resolved"
+                    loaded.tickets["02"].commitSha = "b" * 40
+                    save_state(fdir, loaded)
+                    _write_transcript_lines(
+                        app_data,
+                        parent_cid,
+                        [
+                            json.dumps(
+                                {
+                                    "source": "MODEL",
+                                    "type": "PLANNER_RESPONSE",
+                                    "status": "DONE",
+                                    "tool_calls": [],
+                                }
+                            )
+                        ],
+                        mtime=now - 650.0,
+                    )
+                tick += 1
+                resolved_list = ["02"] if tick > 1 else []
+                return ReconciliationSummary(
+                    feature_dir=fdir,
+                    state=loaded,
+                    reconciled_tickets=resolved_list,
+                    already_resolved=[],
+                    resolved_ticket_ids=set(resolved_list),
+                    unresolved_tickets=[] if resolved_list else ["02"],
+                    verified_commits={"02": "b" * 40} if resolved_list else {},
+                    unblocked_frontier=[],
+                    task_graph_path=None,
+                )
+
+            out_buf = io.StringIO()
+            with mock.patch("scripts.agy_matt.spawner.subprocess.run", side_effect=_spy_subprocess):
+                outcome = run_multi_wave_loop(
+                    feat,
+                    reconcile_fn=_fake_reconcile,
+                    clock_fn=clock,
+                    sleep_fn=lambda _s: None,
+                    stream=out_buf,
+                    app_data_dir=app_data,
+                    stall_timeout=float(DEFAULT_STALL_TIMEOUT_SECONDS),
+                    heartbeat_interval=60.0,
+                    poll_interval=2.0,
+                    initial_spawned_conversations={"02": parent_cid},
+                    workspace_root=ws,
+                )
+            self.assertEqual(outcome.status, "DAG_COMPLETE")
+            self.assertEqual(git_calls, [])
+            self.assertIn("last_tool=8s ago", out_buf.getvalue())
+            self.assertNotIn("[STALL_DETECTED]", out_buf.getvalue())
+
+    def test_subprobe_02_source_priority_tie_breaking_cli_wiring_and_verbatim_heartbeat(self) -> None:
+        """[SUBPROBE-02] Strict _SOURCE_PRIORITY tie ladder, cli.py DEFAULT_STALL_TIMEOUT_SECONDS wiring, exported constants, and verbatim heartbeat."""
+        # 1. Verify exported constants in both spawner.py and scripts/agy_matt/__init__.py
+        expected_constants: dict[str, int] = {
+            "DEFAULT_STALL_TIMEOUT_SECONDS": 600,
+            "DEFAULT_SUBAGENT_MAX_DEPTH": 2,
+            "DEFAULT_TRANSCRIPT_SCAN_MAX_BYTES": 10 * 1024 * 1024,
+            "DEFAULT_SEAM_SIBLING_SCAN_LIMIT": 200,
+        }
+        for const_name, expected_val in expected_constants.items():
+            self.assertIn(const_name, spawner_mod.__all__)
+            self.assertIn(const_name, agy_matt_pkg.__all__)
+            self.assertEqual(getattr(spawner_mod, const_name, None), expected_val)
+            self.assertEqual(getattr(agy_matt_pkg, const_name, None), expected_val)
+
+        # 2. Verify cli.py#build_parser() and build_spawn_parser() share DEFAULT_STALL_TIMEOUT_SECONDS
+        cli_parser = cli_build_parser()
+        cli_args = cli_parser.parse_args(["spawn", "01"])
+        self.assertEqual(cli_args.stall_timeout, DEFAULT_STALL_TIMEOUT_SECONDS)
+        self.assertEqual(cli_args.stall_timeout, 600)
+        spawn_args = build_spawn_parser().parse_args(["01"])
+        self.assertEqual(spawn_args.stall_timeout, DEFAULT_STALL_TIMEOUT_SECONDS)
+
+        # 3. Verify format_progress_heartbeat() stays verbatim without appending src=
+        for src in ("subagent_transcript", "seam"):
+            hb = format_progress_heartbeat(
+                ActivityProbeResult(
+                    ticket_id="02",
+                    stage="STAGE_2_BUILDER",
+                    last_activity_ts=1000.0,
+                    inactivity_seconds=12.0,
+                    elapsed_seconds=180.0,
+                    source=src,
+                    transcript_path=None,
+                )
+            )
+            self.assertEqual(
+                hb,
+                "[PROGRESS] Ticket 02 | stage=STAGE_2_BUILDER | last_tool=12s ago | elapsed=3m",
+            )
+            self.assertNotIn("src=", hb)
+
+        # 4. Pairwise equal-mtime tie breaking down the full priority ladder
+        with tempfile.TemporaryDirectory() as tmpdir:
+            outer = Path(tmpdir)
+            ws = outer / "repo"
+            app_data = outer / "app_data"
+            tie_ts = 1_760_000_000.0
+            now = tie_ts + 20.0
+            old_ts = tie_ts - 500.0
+
+            feat = _setup_feature_workspace(
+                ws,
+                "tie-feat",
+                [("02", "02-tie.md", "Tie Test", [], "src/tie.py#run", "in-progress")],
+                with_git=True,
+            )
+            seam_file = ws / "src" / "tie.py"
+            seam_file.parent.mkdir(parents=True, exist_ok=True)
+            seam_file.write_text("TIE = 1\n", encoding="utf-8")
+
+            exec_state = feat / "execution-state.json"
+            exec_state.write_text(
+                json.dumps({"ticket": "02", "activeStage": "STAGE_2_BUILDER"}),
+                encoding="utf-8",
+            )
+            stage1_file = feat / "stage1-02.md"
+            stage1_file.write_text("# Stage 1\n", encoding="utf-8")
+            ticket_file = feat / "issues" / "02-tie.md"
+            state_file = feat / "state.json"
+
+            parent_cid = "tie-parent-uuid"
+            child_cid = "tie-child-uuid"
+            parent_t = _write_transcript_lines(
+                app_data,
+                parent_cid,
+                [_generic_subagent_line(child_cid)],
+                mtime=tie_ts,
+            )
+            child_t = _write_transcript_lines(
+                app_data,
+                child_cid,
+                [json.dumps({"type": "GENERIC", "content": "child"})],
+                mtime=tie_ts,
+            )
+
+            all_files = (parent_t, child_t, exec_state, state_file, stage1_file, ticket_file, seam_file)
+            for f in all_files:
+                os.utime(f, (tie_ts, tie_ts))
+
+            def _mock_git_at(git_ts: float) -> Callable[..., subprocess.CompletedProcess[str]]:
+                def _runner(
+                    cmd: list[str],
+                    *_args: object,
+                    **_kwargs: object,
+                ) -> subprocess.CompletedProcess[str]:
+                    if "log" in cmd:
+                        return subprocess.CompletedProcess(cmd, 0, stdout=f"{int(git_ts)}\n", stderr="")
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+                return _runner
+
+            ladder: list[tuple[str, Path | None]] = [
+                ("transcript.jsonl", parent_t),
+                ("subagent_transcript", child_t),
+                ("execution-state.json", exec_state),
+                ("state.json", state_file),
+                ("stage1", stage1_file),
+                ("ticket", ticket_file),
+                ("seam", seam_file),
+                ("git", None),
+            ]
+            with mock.patch("scripts.agy_matt.spawner.subprocess.run", side_effect=_mock_git_at(tie_ts)):
+                for expected_source, file_to_age in ladder:
+                    probe = probe_worker_activity(
+                        feat,
+                        "02",
+                        parent_cid,
+                        started_at=tie_ts,
+                        now=now,
+                        app_data_dir=app_data,
+                        workspace_root=ws,
+                        include_git=True,
+                    )
+                    self.assertEqual(probe.source, expected_source)
+                    self.assertAlmostEqual(probe.inactivity_seconds, 20.0, places=3)
+                    if file_to_age is not None:
+                        os.utime(file_to_age, (old_ts, old_ts))
+
+            # Finally, when no source exists at all, started_at wins (priority 0)
+            empty_feat = outer / "empty_feat"
+            empty_feat.mkdir()
+            probe_started = probe_worker_activity(
+                empty_feat,
+                "99",
+                None,
+                started_at=tie_ts,
+                now=now,
+                app_data_dir=app_data,
+                workspace_root=outer / "empty_ws",
+                include_git=False,
+            )
+            self.assertEqual(probe_started.source, "started_at")
+            self.assertAlmostEqual(probe_started.inactivity_seconds, 20.0, places=3)
+
+    def test_err_subprobe_01_traversal_symlinks_decoys_corrupt_cycles_oversized_and_corrupt_state(self) -> None:
+        """[ERR-SUBPROBE-01] Traversal, escaping symlinks, non-GENERIC decoys, corrupt JSONL/UTF-8, PermissionError, cycles, >10MiB cap, and corrupt state.json all degrade safely."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            outer = Path(tmpdir)
+            ws = outer / "repo"
+            app_data = outer / "app_data"
+            now = 1_760_000_000.0
+
+            feat = _setup_feature_workspace(
+                ws,
+                "err-subprobe-feat",
+                [("02", "02-err.md", "Err Test", [], "src/err.py#run", "in-progress")],
+                with_git=False,
+            )
+            for old_f in (feat / "state.json", feat / "issues" / "02-err.md"):
+                os.utime(old_f, (now - 500.0, now - 500.0))
+
+            # Escaping symlink inside brain/ pointing outside brain/
+            outside_dir = outer / "outside_brain"
+            outside_log = outside_dir / ".system_generated" / "logs" / "transcript.jsonl"
+            outside_log.parent.mkdir(parents=True, exist_ok=True)
+            outside_log.write_text('{"type": "GENERIC", "content": "outside"}\n', encoding="utf-8")
+            os.utime(outside_log, (now - 1.0, now - 1.0))
+
+            brain_dir = app_data / "brain"
+            brain_dir.mkdir(parents=True, exist_ok=True)
+            (brain_dir / "escaped-symlink-uuid").symlink_to(outside_dir)
+
+            # Decoy child transcript (referenced only in PLANNER_RESPONSE prose)
+            _write_transcript_lines(
+                app_data,
+                "decoy-uuid",
+                [json.dumps({"type": "GENERIC", "content": "decoy"})],
+                mtime=now - 2.0,
+            )
+
+            # Unreadable child transcript (chmod 000 on its logs dir so both stat & open fail cleanly)
+            unreadable_cid = "unreadable-child-uuid"
+            unreadable_t = _write_transcript_lines(
+                app_data,
+                unreadable_cid,
+                [_generic_subagent_line("after-unreadable-uuid")],
+                mtime=now - 3.0,
+            )
+            _write_transcript_lines(
+                app_data,
+                "after-unreadable-uuid",
+                [json.dumps({"type": "GENERIC", "content": "unreachable"})],
+                mtime=now - 1.0,
+            )
+
+            # Cyclic child pair: parent -> cycle-a -> parent & cycle-a -> cycle-a
+            parent_cid = "err-parent-uuid"
+            cycle_a_cid = "cycle-a-uuid"
+            _write_transcript_lines(
+                app_data,
+                cycle_a_cid,
+                [
+                    _generic_subagent_line(parent_cid),
+                    _generic_subagent_line(cycle_a_cid),
+                ],
+                mtime=now - 40.0,
+            )
+
+            # Parent transcript mixing traversal, escaping symlink, PLANNER_RESPONSE decoy,
+            # corrupt JSONL, bad UTF-8 bytes, unreadable child, and cyclic child
+            parent_t = app_data / "brain" / parent_cid / ".system_generated" / "logs" / "transcript.jsonl"
+            parent_t.parent.mkdir(parents=True, exist_ok=True)
+            raw_parent = (
+                _generic_subagent_line("../../etc/passwd").encode("utf-8")
+                + b"\n"
+                + _generic_subagent_line("escaped-symlink-uuid").encode("utf-8")
+                + b"\n"
+                + json.dumps(
+                    {
+                        "type": "PLANNER_RESPONSE",
+                        "content": 'Created the following subagent:\n{"conversationId": "decoy-uuid"}',
+                    }
+                ).encode("utf-8")
+                + b"\n"
+                + b"{truncated-corrupt-json-line\n"
+                + b"\xff\xfe\xfd invalid utf-8 bytes\n"
+                + _generic_subagent_line(unreadable_cid).encode("utf-8")
+                + b"\n"
+                + _generic_subagent_line(cycle_a_cid).encode("utf-8")
+                + b"\n"
+            )
+            parent_t.write_bytes(raw_parent)
+            os.utime(parent_t, (now - 500.0, now - 500.0))
+
+            # Make unreadable_t unreadable (chmod 000 on file and parent logs dir if non-root)
+            unreadable_logs_dir = unreadable_t.parent
+            os.chmod(unreadable_t, 0)
+            os.chmod(unreadable_logs_dir, 0)
+            try:
+                probe = probe_worker_activity(
+                    feat,
+                    "02",
+                    parent_cid,
+                    started_at=now - 600.0,
+                    now=now,
+                    app_data_dir=app_data,
+                    workspace_root=ws,
+                    include_git=False,
+                )
+            finally:
+                os.chmod(unreadable_logs_dir, stat.S_IRWXU)
+                os.chmod(unreadable_t, stat.S_IRUSR | stat.S_IWUSR)
+
+            # If running as root, chmod 000 doesn't block stat/open; otherwise cycle-a (40s) wins
+            if os.geteuid() != 0:
+                self.assertEqual(probe.source, "subagent_transcript")
+                self.assertAlmostEqual(probe.inactivity_seconds, 40.0, places=3)
+            else:
+                self.assertEqual(probe.source, "subagent_transcript")
+
+            # Also verify explicit PermissionError on child transcript open degrades cleanly
+            os.utime(unreadable_t, (now - 500.0, now - 500.0))
+            real_open = Path.open
+
+            def _deny_child_open(
+                self_path: Path,
+                mode: str = "r",
+                buffering: int = -1,
+                encoding: str | None = None,
+                errors: str | None = None,
+                newline: str | None = None,
+            ) -> object:
+                if self_path == unreadable_t:
+                    raise PermissionError("simulated EACCES")
+                if "b" in mode:
+                    return real_open(self_path, "rb", buffering=buffering)
+                return real_open(
+                    self_path,
+                    "r",
+                    buffering=buffering,
+                    encoding=encoding,
+                    errors=errors,
+                    newline=newline,
+                )
+
+            with mock.patch.object(Path, "open", _deny_child_open):
+                probe_perm = probe_worker_activity(
+                    feat,
+                    "02",
+                    parent_cid,
+                    started_at=now - 600.0,
+                    now=now,
+                    app_data_dir=app_data,
+                    workspace_root=ws,
+                    include_git=False,
+                )
+            self.assertEqual(probe_perm.source, "subagent_transcript")
+            self.assertAlmostEqual(probe_perm.inactivity_seconds, 40.0, places=3)
+
+            # Oversized (> 10 MiB) transcript: child before cap is found; mid-line straddling 10 MiB
+            # and child past 10 MiB cap are ignored
+            big_parent_cid = "oversized-parent-uuid"
+            before_cap_cid = "before-cap-child-uuid"
+            straddle_cid = "straddle-cap-child-uuid"
+            past_cap_cid = "past-cap-child-uuid"
+
+            _write_transcript_lines(
+                app_data,
+                before_cap_cid,
+                [json.dumps({"type": "GENERIC", "content": "before"})],
+                mtime=now - 55.0,
+            )
+            _write_transcript_lines(
+                app_data,
+                straddle_cid,
+                [json.dumps({"type": "GENERIC", "content": "straddle"})],
+                mtime=now - 3.0,
+            )
+            _write_transcript_lines(
+                app_data,
+                past_cap_cid,
+                [json.dumps({"type": "GENERIC", "content": "past"})],
+                mtime=now - 1.0,
+            )
+
+            cap_bytes = 10 * 1024 * 1024
+            before_line = (_generic_subagent_line(before_cap_cid) + "\n").encode("utf-8")
+            straddle_line = (_generic_subagent_line(straddle_cid) + "\n").encode("utf-8")
+            past_line = (_generic_subagent_line(past_cap_cid) + "\n").encode("utf-8")
+            # Place straddle_line so it starts before 10 MiB and ends AFTER 10 MiB (mid-line truncation)
+            pad_len = cap_bytes - len(before_line) - (len(straddle_line) // 2) - 1
+            filler = (b'{"type":"LOG","content":"' + b"x" * (pad_len - 27) + b'"}\n')
+            # Adjust filler length to position straddle_line exactly across cap_bytes
+            delta = (cap_bytes - (len(straddle_line) // 2)) - (len(before_line) + len(filler))
+            if delta > 0:
+                filler = b'{"type":"LOG","content":"' + b"x" * (pad_len - 27 + delta) + b'"}\n'
+
+            big_t = app_data / "brain" / big_parent_cid / ".system_generated" / "logs" / "transcript.jsonl"
+            big_t.parent.mkdir(parents=True, exist_ok=True)
+            big_t.write_bytes(before_line + filler + straddle_line + past_line)
+            os.utime(big_t, (now - 500.0, now - 500.0))
+            self.assertGreater(big_t.stat().st_size, cap_bytes)
+
+            probe_big = probe_worker_activity(
+                feat,
+                "02",
+                big_parent_cid,
+                started_at=now - 600.0,
+                now=now,
+                app_data_dir=app_data,
+                workspace_root=ws,
+                include_git=False,
+            )
+            self.assertEqual(probe_big.source, "subagent_transcript")
+            self.assertAlmostEqual(probe_big.inactivity_seconds, 55.0, places=3)
+
+            # Corrupt state.json falls back cleanly to ticket markdown **Seam:**
+            (feat / "state.json").write_text("{corrupt json!!!", encoding="utf-8")
+            os.utime(feat / "state.json", (now - 500.0, now - 500.0))
+            seam_f = ws / "src" / "err.py"
+            seam_f.parent.mkdir(parents=True, exist_ok=True)
+            seam_f.write_text("FIXED = True\n", encoding="utf-8")
+            os.utime(seam_f, (now - 7.0, now - 7.0))
+
+            probe_corrupt_state = probe_worker_activity(
+                feat,
+                "02",
+                None,
+                started_at=now - 600.0,
+                now=now,
+                app_data_dir=app_data,
+                workspace_root=ws,
+                include_git=False,
+            )
+            self.assertEqual(probe_corrupt_state.source, "seam")
+            self.assertAlmostEqual(probe_corrupt_state.inactivity_seconds, 7.0, places=3)
+
+    def test_edge_subprobe_01_depth_cap_sibling_sort_cap_greenfield_repo_root_and_escaping_seam(self) -> None:
+        """[EDGE-SUBPROBE-01] Depth > 2 ignored, sibling sort+200 cap + seam target always statted, greenfield/repo-root seams work, escaping seams rejected."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            outer = Path(tmpdir)
+            now = 1_760_000_000.0
+
+            # (a) 3-hop chain: parent (0) -> L1 (1) -> L2 (2) -> L3 (3, updated 2s ago)
+            ws_a = outer / "ws_a"
+            app_a = outer / "app_a"
+            feat_a = _setup_feature_workspace(
+                ws_a,
+                "depth-cap",
+                [("01", "01-depth.md", "Depth", [], "src/missing.py#run", "in-progress")],
+                with_git=False,
+            )
+            for old_f in (feat_a / "state.json", feat_a / "issues" / "01-depth.md"):
+                os.utime(old_f, (now - 500.0, now - 500.0))
+
+            _write_transcript_lines(app_a, "p0-uuid", [_generic_subagent_line("l1-uuid")], mtime=now - 500.0)
+            _write_transcript_lines(app_a, "l1-uuid", [_generic_subagent_line("l2-uuid")], mtime=now - 400.0)
+            _write_transcript_lines(app_a, "l2-uuid", [_generic_subagent_line("l3-uuid")], mtime=now - 300.0)
+            _write_transcript_lines(
+                app_a,
+                "l3-uuid",
+                [json.dumps({"type": "GENERIC", "content": "depth 3"})],
+                mtime=now - 2.0,
+            )
+
+            resolved_ids: list[str | None] = []
+            real_resolve = spawner_mod.resolve_transcript_path
+
+            def _spy_resolve(
+                conversation_id: str | None,
+                app_data_dir: Path | str | None = None,
+            ) -> Path | None:
+                resolved_ids.append(conversation_id)
+                return real_resolve(conversation_id, app_data_dir=app_data_dir)
+
+            with mock.patch("scripts.agy_matt.spawner.resolve_transcript_path", side_effect=_spy_resolve):
+                probe_a = probe_worker_activity(
+                    feat_a,
+                    "01",
+                    "p0-uuid",
+                    started_at=now - 600.0,
+                    now=now,
+                    app_data_dir=app_a,
+                    workspace_root=ws_a,
+                    include_git=False,
+                )
+            self.assertEqual(probe_a.source, "subagent_transcript")
+            self.assertAlmostEqual(probe_a.inactivity_seconds, 300.0, places=3)
+            self.assertNotIn("l3-uuid", resolved_ids)
+
+            # (b) 250 siblings + .secret (1s ago) + seam target z_seam.py (4s ago, sorts after s249)
+            ws_b = outer / "ws_b"
+            feat_b = _setup_feature_workspace(
+                ws_b,
+                "sibling-cap",
+                [("01", "01-cap.md", "Cap", [], "pkg/z_seam.py#run", "in-progress")],
+                with_git=False,
+            )
+            for old_f in (feat_b / "state.json", feat_b / "issues" / "01-cap.md"):
+                os.utime(old_f, (now - 500.0, now - 500.0))
+
+            pkg_dir = ws_b / "pkg"
+            pkg_dir.mkdir(parents=True, exist_ok=True)
+            for idx in range(250):
+                sib = pkg_dir / f"s{idx:03d}.txt"
+                sib.write_text("sib\n", encoding="utf-8")
+                os.utime(sib, (now - 400.0, now - 400.0))
+            # s205.txt is past the 200-sibling lexicographical cap
+            os.utime(pkg_dir / "s205.txt", (now - 3.0, now - 3.0))
+            secret_file = pkg_dir / ".secret"
+            secret_file.write_text("hidden\n", encoding="utf-8")
+            os.utime(secret_file, (now - 1.0, now - 1.0))
+            z_seam = pkg_dir / "z_seam.py"
+            z_seam.write_text("SEAM = 1\n", encoding="utf-8")
+            os.utime(z_seam, (now - 4.0, now - 4.0))
+
+            probe_b1 = probe_worker_activity(
+                feat_b,
+                "01",
+                None,
+                started_at=now - 600.0,
+                now=now,
+                workspace_root=ws_b,
+                include_git=False,
+            )
+            self.assertEqual(probe_b1.source, "seam")
+            self.assertAlmostEqual(probe_b1.inactivity_seconds, 4.0, places=3)
+
+            # Verify exact 200-entry boundary: s199 (10s) included, s200 (2s) excluded
+            os.utime(z_seam, (now - 400.0, now - 400.0))
+            os.utime(pkg_dir / "s199.txt", (now - 10.0, now - 10.0))
+            os.utime(pkg_dir / "s200.txt", (now - 2.0, now - 2.0))
+            probe_b2 = probe_worker_activity(
+                feat_b,
+                "01",
+                None,
+                started_at=now - 600.0,
+                now=now,
+                workspace_root=ws_b,
+                include_git=False,
+            )
+            self.assertEqual(probe_b2.source, "seam")
+            self.assertAlmostEqual(probe_b2.inactivity_seconds, 10.0, places=3)
+
+            # (c1) Greenfield not-yet-created seam src/new_mod.py detects updated sibling src/helper.py (6s ago)
+            ws_c = outer / "ws_c"
+            feat_c = _setup_feature_workspace(
+                ws_c,
+                "greenfield-seam",
+                [
+                    ("01", "01-gf.md", "Greenfield", [], "src/new_mod.py#init", "in-progress"),
+                    ("02", "02-root.md", "Root Seam", [], "app.py#main", "in-progress"),
+                ],
+                with_git=True,
+            )
+            for old_f in (
+                feat_c / "state.json",
+                feat_c / "issues" / "01-gf.md",
+                feat_c / "issues" / "02-root.md",
+                ws_c / "README.md",
+            ):
+                os.utime(old_f, (now - 500.0, now - 500.0))
+
+            helper_file = ws_c / "src" / "helper.py"
+            helper_file.parent.mkdir(parents=True, exist_ok=True)
+            helper_file.write_text("HELP = 1\n", encoding="utf-8")
+            os.utime(helper_file, (now - 6.0, now - 6.0))
+
+            probe_gf = probe_worker_activity(
+                feat_c,
+                "01",
+                None,
+                started_at=now - 600.0,
+                now=now,
+                workspace_root=ws_c,
+                include_git=False,
+            )
+            self.assertEqual(probe_gf.source, "seam")
+            self.assertAlmostEqual(probe_gf.inactivity_seconds, 6.0, places=3)
+
+            # (c2) Repo-root seam app.py works safely while skipping .git, .scratch, and dotfiles
+            app_py = ws_c / "app.py"
+            app_py.write_text("APP = 1\n", encoding="utf-8")
+            os.utime(app_py, (now - 7.0, now - 7.0))
+            dot_root = ws_c / ".env.local"
+            dot_root.write_text("SECRET=1\n", encoding="utf-8")
+            os.utime(dot_root, (now - 1.0, now - 1.0))
+            scratch_fresh = feat_c / "scratch_note.md"
+            scratch_fresh.write_text("note\n", encoding="utf-8")
+            os.utime(scratch_fresh, (now - 1.0, now - 1.0))
+
+            probe_root = probe_worker_activity(
+                feat_c,
+                "02",
+                None,
+                started_at=now - 600.0,
+                now=now,
+                workspace_root=ws_c,
+                include_git=False,
+            )
+            self.assertEqual(probe_root.source, "seam")
+            self.assertAlmostEqual(probe_root.inactivity_seconds, 7.0, places=3)
+
+            # (d) Escaping ../../outside.py, escaping symlinked seam, and missing parent dir
+            outside_file = outer / "outside.py"
+            outside_file.write_text("OUTSIDE = 1\n", encoding="utf-8")
+            os.utime(outside_file, (now - 1.0, now - 1.0))
+
+            ws_d = outer / "ws_d"
+            feat_d = _setup_feature_workspace(
+                ws_d,
+                "escape-seam",
+                [
+                    ("01", "01-trav.md", "Traversal", [], "../../outside.py#run", "in-progress"),
+                    ("02", "02-sym.md", "Symlink", [], "src/link_out.py#run", "in-progress"),
+                    ("03", "03-miss.md", "Missing Parent", [], "no_such_dir/mod.py#run", "in-progress"),
+                ],
+                with_git=False,
+            )
+            (ws_d / "src").mkdir(parents=True, exist_ok=True)
+            (ws_d / "src" / "link_out.py").symlink_to(outside_file)
+            for old_f in (
+                feat_d / "state.json",
+                feat_d / "issues" / "01-trav.md",
+                feat_d / "issues" / "02-sym.md",
+                feat_d / "issues" / "03-miss.md",
+            ):
+                os.utime(old_f, (now - 500.0, now - 500.0))
+
+            # Also verify an escaping sibling symlink inside a valid seam's parent dir is ignored
+            (ws_c / "src" / "escape_sib.py").symlink_to(outside_file)
+            probe_gf_sym = probe_worker_activity(
+                feat_c,
+                "01",
+                None,
+                started_at=now - 600.0,
+                now=now,
+                workspace_root=ws_c,
+                include_git=False,
+            )
+            self.assertEqual(probe_gf_sym.source, "seam")
+            self.assertAlmostEqual(probe_gf_sym.inactivity_seconds, 6.0, places=3)
+
+            for tid in ("01", "02", "03"):
+                probe_d = probe_worker_activity(
+                    feat_d,
+                    tid,
+                    None,
+                    started_at=now - 600.0,
+                    now=now,
+                    workspace_root=ws_d,
+                    include_git=False,
+                )
+                self.assertEqual(probe_d.source, "state.json")
+                self.assertAlmostEqual(probe_d.inactivity_seconds, 500.0, places=3)
+
+    def test_subprobe_adversarial_u2028_exact_cap_utf8_split_and_fifo(self) -> None:
+        """Adversarial regression: U+2028/U+2029 in GENERIC JSONL, exact 10 MiB boundary, split UTF-8 at 10 MiB, malformed brace recovery, and non-blocking FIFO child."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            outer = Path(tmpdir)
+            ws = outer / "repo"
+            app_data = outer / "app_data"
+            now = 1_760_000_000.0
+            feat = _setup_feature_workspace(
+                ws,
+                "adv-subprobe",
+                [("01", "01-adv.md", "Adv", [], "src/none.py#run", "in-progress")],
+                with_git=False,
+            )
+            for old_f in (feat / "state.json", feat / "issues" / "01-adv.md"):
+                os.utime(old_f, (now - 500.0, now - 500.0))
+
+            # 1. Unescaped U+2028/U+2029 inside GENERIC JSONL + non-dict JSON lines + malformed brace before valid marker + FIFO child
+            u2028_child = "u2028-child-uuid"
+            after_malformed_child = "after-malformed-uuid"
+            fifo_child = "fifo-child-uuid"
+            _write_transcript_lines(
+                app_data,
+                u2028_child,
+                [json.dumps({"type": "GENERIC", "content": "ok"})],
+                mtime=now - 18.0,
+            )
+            _write_transcript_lines(
+                app_data,
+                after_malformed_child,
+                [json.dumps({"type": "GENERIC", "content": "ok2"})],
+                mtime=now - 12.0,
+            )
+            fifo_path = app_data / "brain" / fifo_child / ".system_generated" / "logs" / "transcript.jsonl"
+            fifo_path.parent.mkdir(parents=True, exist_ok=True)
+            os.mkfifo(fifo_path)
+
+            parent_cid = "adv-parent-uuid"
+            u2028_record = (
+                '{"type":"GENERIC","content":"prefix\u2028mid\u2029Created the following subagent:\\n'
+                '{\\"conversationId\\": \\"' + u2028_child + '\\"}"}'
+            )
+            malformed_then_valid = json.dumps(
+                {
+                    "type": "GENERIC",
+                    "content": (
+                        "Created the following subagent: {not-valid-json "
+                        'Created the following subagent:\n{"conversationId": "   "} '
+                        'Created the following subagent:\n{"conversationId": 123} '
+                        'Created the following subagent:\n{"conversationId": "'
+                        + after_malformed_child
+                        + '"}'
+                    ),
+                }
+            )
+            _write_transcript_lines(
+                app_data,
+                parent_cid,
+                [
+                    "[1, 2, 3]",
+                    "null",
+                    "42",
+                    u2028_record,
+                    _generic_subagent_line(fifo_child),
+                    malformed_then_valid,
+                ],
+                mtime=now - 500.0,
+            )
+
+            probe_u = probe_worker_activity(
+                feat,
+                "01",
+                parent_cid,
+                started_at=now - 600.0,
+                now=now,
+                app_data_dir=app_data,
+                workspace_root=ws,
+                include_git=False,
+            )
+            self.assertEqual(probe_u.source, "subagent_transcript")
+            self.assertAlmostEqual(probe_u.inactivity_seconds, 12.0, places=3)
+
+            # Age after_malformed_child so u2028_child must specifically win
+            os.utime(
+                app_data / "brain" / after_malformed_child / ".system_generated" / "logs" / "transcript.jsonl",
+                (now - 500.0, now - 500.0),
+            )
+            probe_u2 = probe_worker_activity(
+                feat,
+                "01",
+                parent_cid,
+                started_at=now - 600.0,
+                now=now,
+                app_data_dir=app_data,
+                workspace_root=ws,
+                include_git=False,
+            )
+            self.assertEqual(probe_u2.source, "subagent_transcript")
+            self.assertAlmostEqual(probe_u2.inactivity_seconds, 18.0, places=3)
+
+            # 2. Exact 10 MiB file without trailing newline preserves the final line
+            cap_bytes = 10 * 1024 * 1024
+            exact_cid = "exact-10mib-parent"
+            exact_child = "exact-10mib-child"
+            _write_transcript_lines(
+                app_data,
+                exact_child,
+                [json.dumps({"type": "GENERIC", "content": "exact"})],
+                mtime=now - 9.0,
+            )
+            final_line = _generic_subagent_line(exact_child).encode("utf-8")
+            prefix_template = b'{"type":"LOG","content":"'
+            suffix_template = b'"}\n'
+            pad_size = cap_bytes - len(final_line) - len(prefix_template) - len(suffix_template)
+            exact_bytes = prefix_template + (b"a" * pad_size) + suffix_template + final_line
+            self.assertEqual(len(exact_bytes), cap_bytes)
+
+            exact_t = app_data / "brain" / exact_cid / ".system_generated" / "logs" / "transcript.jsonl"
+            exact_t.parent.mkdir(parents=True, exist_ok=True)
+            exact_t.write_bytes(exact_bytes)
+            os.utime(exact_t, (now - 500.0, now - 500.0))
+
+            probe_exact = probe_worker_activity(
+                feat,
+                "01",
+                exact_cid,
+                started_at=now - 600.0,
+                now=now,
+                app_data_dir=app_data,
+                workspace_root=ws,
+                include_git=False,
+            )
+            self.assertEqual(probe_exact.source, "subagent_transcript")
+            self.assertAlmostEqual(probe_exact.inactivity_seconds, 9.0, places=3)
+
+            # 3. >10 MiB file splitting a multi-byte UTF-8 char right across the 10 MiB byte boundary
+            utf8_parent = "utf8-split-parent"
+            utf8_before_child = "utf8-before-child"
+            _write_transcript_lines(
+                app_data,
+                utf8_before_child,
+                [json.dumps({"type": "GENERIC", "content": "before"})],
+                mtime=now - 22.0,
+            )
+            first_rec = (_generic_subagent_line(utf8_before_child) + "\n").encode("utf-8")
+            # Place 'é' (2 bytes: \xc3\xa9) so byte 10MiB-1 is \xc3 and byte 10MiB is \xa9
+            lead_prefix = b'{"type":"LOG","content":"'
+            fill_len = cap_bytes - len(first_rec) - len(lead_prefix) - 1
+            split_bytes = first_rec + lead_prefix + (b"z" * fill_len) + "é".encode("utf-8") + b'"}\n'
+            self.assertEqual(split_bytes[cap_bytes - 1 : cap_bytes + 1], b"\xc3\xa9")
+
+            split_t = app_data / "brain" / utf8_parent / ".system_generated" / "logs" / "transcript.jsonl"
+            split_t.parent.mkdir(parents=True, exist_ok=True)
+            split_t.write_bytes(split_bytes)
+            os.utime(split_t, (now - 500.0, now - 500.0))
+
+            probe_split = probe_worker_activity(
+                feat,
+                "01",
+                utf8_parent,
+                started_at=now - 600.0,
+                now=now,
+                app_data_dir=app_data,
+                workspace_root=ws,
+                include_git=False,
+            )
+            self.assertEqual(probe_split.source, "subagent_transcript")
+            self.assertAlmostEqual(probe_split.inactivity_seconds, 22.0, places=3)
+
+    def test_seamprobe_adversarial_git_scratch_targets_and_corrupt_utf8_ticket(self) -> None:
+        """Adversarial regression: .git/.scratch seams (direct, dir, or symlinked) are excluded and corrupt UTF-8 ticket markdown degrades cleanly."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            outer = Path(tmpdir)
+            ws = outer / "repo"
+            now = 1_760_000_000.0
+            feat = _setup_feature_workspace(
+                ws,
+                "adv-seam",
+                [
+                    ("01", "01-git-file.md", "Git File", [], ".git/HEAD", "in-progress"),
+                    ("02", "02-scratch-file.md", "Scratch File", [], ".scratch/adv-seam/spec.md", "in-progress"),
+                    ("03", "03-scratch-dir.md", "Scratch Dir", [], ".scratch", "in-progress"),
+                    ("04", "04-link-git.md", "Link Git", [], "src/link_git.py", "in-progress"),
+                    ("05", "05-corrupt-utf8.md", "Corrupt UTF8", [], "", "in-progress"),
+                ],
+                with_git=True,
+            )
+            spec_file = feat / "spec.md"
+            spec_file.write_text("# Spec\n", encoding="utf-8")
+            root_fresh = ws / "fresh_root.py"
+            root_fresh.write_text("ROOT = 1\n", encoding="utf-8")
+            (ws / "src").mkdir(parents=True, exist_ok=True)
+            (ws / "src" / "link_git.py").symlink_to(ws / ".git" / "HEAD")
+            # Write corrupt non-UTF-8 bytes into ticket 05 while state.json seam is ""
+            (feat / "issues" / "05-corrupt-utf8.md").write_bytes(b"\xff\xfe\xfd invalid utf8\n")
+
+            for old_f in (
+                feat / "state.json",
+                feat / "issues" / "01-git-file.md",
+                feat / "issues" / "02-scratch-file.md",
+                feat / "issues" / "03-scratch-dir.md",
+                feat / "issues" / "04-link-git.md",
+                feat / "issues" / "05-corrupt-utf8.md",
+            ):
+                os.utime(old_f, (now - 500.0, now - 500.0))
+
+            # Make .git/HEAD, .scratch/adv-seam/spec.md, and repo-root fresh_root.py very recent
+            os.utime(ws / ".git" / "HEAD", (now - 2.0, now - 2.0))
+            os.utime(spec_file, (now - 2.0, now - 2.0))
+            os.utime(root_fresh, (now - 2.0, now - 2.0))
+
+            for tid in ("01", "02", "03", "04", "05"):
+                probe = probe_worker_activity(
+                    feat,
+                    tid,
+                    None,
+                    started_at=now - 600.0,
+                    now=now,
+                    workspace_root=ws,
+                    include_git=False,
+                )
+                self.assertEqual(probe.source, "state.json", f"Ticket {tid} leaked source={probe.source}")
+                self.assertAlmostEqual(probe.inactivity_seconds, 500.0, places=3)
 
 
 if __name__ == "__main__":
