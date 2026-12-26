@@ -17,6 +17,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -48,7 +49,7 @@ from .renderer import (
     write_task_graph,
 )
 from .spec import main as spec_main
-from .spawner import spawn_main
+from .spawner import DEFAULT_STALL_TIMEOUT_SECONDS, spawn_main
 from .state import (
     FeatureState,
     PathConfinementError,
@@ -127,11 +128,12 @@ def _read_spec_title(feature_dir: Path, fallback: str) -> str:
 def _detect_branch(workspace_root: Path) -> str:
     try:
         proc = subprocess.run(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            ["git", "--no-optional-locks", "rev-parse", "--abbrev-ref", "HEAD"],
             cwd=str(workspace_root),
             capture_output=True,
             text=True,
             timeout=5,
+            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
         )
         if proc.returncode == 0:
             br = proc.stdout.strip()
@@ -1103,7 +1105,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_spawn.add_argument("--single-wave", dest="single_wave", action="store_true", help="Exit after first spawned wave resolves")
     p_spawn.add_argument("--auto", action="store_true", help="Enable autonomous reactive auto-chaining")
     p_spawn.add_argument("--native-watch", dest="native_watch", action="store_true", help="Run in-process multi-wave watch loop")
-    p_spawn.add_argument("--stall-timeout", dest="stall_timeout", type=int, default=600, help="Worker stall timeout in seconds (default: 600)")
+    p_spawn.add_argument(
+        "--stall-timeout",
+        dest="stall_timeout",
+        type=int,
+        default=DEFAULT_STALL_TIMEOUT_SECONDS,
+        help=f"Worker stall timeout in seconds (default: {DEFAULT_STALL_TIMEOUT_SECONDS})",
+    )
     _add_workspace_flags(p_spawn)
 
     return parser

@@ -17,6 +17,7 @@ from contextlib import redirect_stderr
 from dataclasses import dataclass, field
 import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -1307,12 +1308,11 @@ class SpecCoverageChecker:
                                 if t_path.is_absolute()
                                 else t_path
                             )
-                            res = subprocess.run(
-                                ["git", "show", f"HEAD~1:{rel_path}"],
-                                cwd=str(effective_root),
-                                capture_output=True,
-                                text=True,
-                                check=False,
+                            res = _run_git(
+                                effective_root,
+                                "show",
+                                f"HEAD~1:{rel_path}",
+                                read_only=True,
                             )
                             if res.returncode == 0 and res.stdout.strip():
                                 git_living_ast = self.parser.parse_string(res.stdout)
@@ -2173,13 +2173,47 @@ def auto_discover_spec_and_issues(
     return None, None
 
 
-def _run_git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+_READ_ONLY_GIT_SUBCOMMANDS: frozenset[str] = frozenset(
+    {
+        "status",
+        "log",
+        "rev-parse",
+        "symbolic-ref",
+        "show",
+        "show-ref",
+        "for-each-ref",
+        "diff",
+    }
+)
+
+
+def _run_git(
+    repo_root: Path,
+    *args: str,
+    read_only: bool | None = None,
+) -> subprocess.CompletedProcess[str]:
+    if read_only is None:
+        is_read_only = bool(args) and (
+            args[0] in _READ_ONLY_GIT_SUBCOMMANDS
+            or args[:2] == ("branch", "--show-current")
+        )
+    else:
+        is_read_only = read_only
+
+    if is_read_only:
+        cmd = ["git", "--no-optional-locks", *args]
+        env: dict[str, str] | None = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
+    else:
+        cmd = ["git", *args]
+        env = None
+
     return subprocess.run(
-        ["git", *args],
+        cmd,
         cwd=str(repo_root),
         capture_output=True,
         text=True,
         check=False,
+        env=env,
     )
 
 

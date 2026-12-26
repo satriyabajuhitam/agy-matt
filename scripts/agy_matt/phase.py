@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -201,6 +202,10 @@ def _ticket_sort_key(tid: str) -> tuple[int, int, str]:
     return (1, 0, tid.lower())
 
 
+def _lock_free_git_env() -> dict[str, str]:
+    return {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
+
+
 def _find_git_root(start_dir: Path) -> Path | None:
     if not start_dir.exists():
         return None
@@ -210,11 +215,12 @@ def _find_git_root(start_dir: Path) -> Path | None:
             return cand
     try:
         proc = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
+            ["git", "--no-optional-locks", "rev-parse", "--show-toplevel"],
             cwd=str(curr),
             capture_output=True,
             text=True,
             timeout=5.0,
+            env=_lock_free_git_env(),
         )
         if proc.returncode == 0 and proc.stdout.strip():
             return Path(proc.stdout.strip()).resolve()
@@ -260,11 +266,12 @@ def _require_no_git_lock(base_dir: Path, repo_dir: Path | str | None, context_la
 def _has_git_head(git_root: Path) -> bool:
     try:
         proc = subprocess.run(
-            ["git", "rev-parse", "--verify", "HEAD^{commit}"],
+            ["git", "--no-optional-locks", "rev-parse", "--verify", "HEAD^{commit}"],
             cwd=str(git_root),
             capture_output=True,
             text=True,
             timeout=5.0,
+            env=_lock_free_git_env(),
         )
         return proc.returncode == 0 and bool(proc.stdout.strip())
     except (OSError, subprocess.SubprocessError):
@@ -276,11 +283,12 @@ def _is_detached_head(git_root: Path) -> bool:
         return False
     try:
         proc = subprocess.run(
-            ["git", "symbolic-ref", "-q", "HEAD"],
+            ["git", "--no-optional-locks", "symbolic-ref", "-q", "HEAD"],
             cwd=str(git_root),
             capture_output=True,
             text=True,
             timeout=5.0,
+            env=_lock_free_git_env(),
         )
         return proc.returncode != 0
     except (OSError, subprocess.SubprocessError):
@@ -290,11 +298,12 @@ def _is_detached_head(git_root: Path) -> bool:
 def _current_git_branch(git_root: Path) -> str:
     try:
         proc = subprocess.run(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            ["git", "--no-optional-locks", "rev-parse", "--abbrev-ref", "HEAD"],
             cwd=str(git_root),
             capture_output=True,
             text=True,
             timeout=5.0,
+            env=_lock_free_git_env(),
         )
         if proc.returncode == 0:
             return proc.stdout.strip()
@@ -310,11 +319,12 @@ def _resolve_base_branch(git_root: Path, explicit_base: str | None = None) -> st
             raise StateValidationError(f"Invalid base branch reference {explicit_base!r}")
         try:
             proc = subprocess.run(
-                ["git", "rev-parse", "--verify", f"{clean_base}^{{commit}}"],
+                ["git", "--no-optional-locks", "rev-parse", "--verify", f"{clean_base}^{{commit}}"],
                 cwd=str(git_root),
                 capture_output=True,
                 text=True,
                 timeout=5.0,
+                env=_lock_free_git_env(),
             )
         except (OSError, subprocess.SubprocessError) as exc:
             raise StateValidationError(
@@ -329,11 +339,12 @@ def _resolve_base_branch(git_root: Path, explicit_base: str | None = None) -> st
     for cand in ("main", "master", "origin/main", "origin/master"):
         try:
             proc = subprocess.run(
-                ["git", "rev-parse", "--verify", f"{cand}^{{commit}}"],
+                ["git", "--no-optional-locks", "rev-parse", "--verify", f"{cand}^{{commit}}"],
                 cwd=str(git_root),
                 capture_output=True,
                 text=True,
                 timeout=5.0,
+                env=_lock_free_git_env(),
             )
             if proc.returncode == 0:
                 return cand
@@ -365,11 +376,12 @@ def _get_scoped_commits(
 
     try:
         proc = subprocess.run(
-            ["git", "log", *rev_args, "--format=%H%x1f%s%x1f%b%x1e"],
+            ["git", "--no-optional-locks", "log", *rev_args, "--format=%H%x1f%s%x1f%b%x1e"],
             cwd=str(git_root),
             capture_output=True,
             text=True,
             timeout=5.0,
+            env=_lock_free_git_env(),
         )
     except (OSError, subprocess.SubprocessError):
         return []

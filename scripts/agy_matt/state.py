@@ -291,16 +291,21 @@ def _validate_iso_timestamp(val: object, source: Path, field_name: str) -> str:
     return text
 
 
+def _lock_free_git_env() -> dict[str, str]:
+    return {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
+
+
 def _is_git_repo(cwd: Path) -> bool:
     if not cwd.is_dir():
         return False
     try:
         res = subprocess.run(
-            ["git", "rev-parse", "--is-inside-work-tree"],
+            ["git", "--no-optional-locks", "rev-parse", "--is-inside-work-tree"],
             cwd=str(cwd),
             capture_output=True,
             text=True,
             timeout=5.0,
+            env=_lock_free_git_env(),
         )
         return res.returncode == 0 and res.stdout.strip().lower() == "true"
     except (OSError, subprocess.SubprocessError):
@@ -330,11 +335,12 @@ def normalize_commit_sha(
         git_ref = clean_ref.lower() if _HEX_SHA_RE.fullmatch(clean_ref) else clean_ref
         try:
             res = subprocess.run(
-                ["git", "rev-parse", "--verify", f"{git_ref}^{{commit}}"],
+                ["git", "--no-optional-locks", "rev-parse", "--verify", f"{git_ref}^{{commit}}"],
                 cwd=str(target_dir),
                 capture_output=True,
                 text=True,
                 timeout=5.0,
+                env=_lock_free_git_env(),
             )
         except (OSError, subprocess.SubprocessError) as exc:
             raise StateValidationError(
@@ -812,11 +818,12 @@ def _detect_git_branch(cwd: Path) -> str:
         return ""
     try:
         res = subprocess.run(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            ["git", "--no-optional-locks", "rev-parse", "--abbrev-ref", "HEAD"],
             cwd=str(cwd),
             capture_output=True,
             text=True,
             timeout=5.0,
+            env=_lock_free_git_env(),
         )
         if res.returncode == 0:
             return res.stdout.strip()
