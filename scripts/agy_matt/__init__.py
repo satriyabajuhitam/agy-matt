@@ -82,6 +82,8 @@ from .spec import (
 )
 from .spawner import (
     DEFAULT_GIT_LOCK_GRACE_SECONDS,
+    DEFAULT_GIT_PROBE_MIN_INTERVAL_SECONDS,
+    DEFAULT_GIT_SUBPROCESS_TIMEOUT_SECONDS,
     DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
     DEFAULT_MAX_CONCURRENCY,
     DEFAULT_POLL_INTERVAL_SECONDS,
@@ -94,6 +96,7 @@ from .spawner import (
     WaveLoopOutcome,
     build_spawn_parser,
     build_worker_prompt,
+    collect_git_lock_forensics,
     enforce_one_way_contract,
     extract_conversation_id_from_payload,
     format_progress_heartbeat,
@@ -153,6 +156,8 @@ __all__ = [
     "DEFAULT_BASE_URL",
     "DEFAULT_BRANCH",
     "DEFAULT_GIT_LOCK_GRACE_SECONDS",
+    "DEFAULT_GIT_PROBE_MIN_INTERVAL_SECONDS",
+    "DEFAULT_GIT_SUBPROCESS_TIMEOUT_SECONDS",
     "DEFAULT_HEARTBEAT_INTERVAL_SECONDS",
     "DEFAULT_MAX_CONCURRENCY",
     "DEFAULT_POLL_INTERVAL_SECONDS",
@@ -204,6 +209,7 @@ __all__ = [
     "build_spawn_parser",
     "build_worker_prompt",
     "claim_ticket",
+    "collect_git_lock_forensics",
     "compute_active_frontier",
     "enforce_one_way_contract",
     "extract_conversation_id_from_payload",

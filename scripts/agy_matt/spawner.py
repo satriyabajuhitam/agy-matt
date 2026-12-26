@@ -34,8 +34,15 @@ from .dag import (
     strip_status_decorations,
     validate_dag,
 )
-from .phase import ReconciliationSummary, _ticket_sort_key, reconcile_feature
+from .phase import (
+    ReconciliationSummary,
+    _find_git_lock,
+    _find_git_root,
+    _ticket_sort_key,
+    reconcile_feature,
+)
 from .renderer import ScaffoldEmptyError, write_task_graph
+from .spec import _parse_porcelain_z
 from .state import (
     FeatureState,
     GitLockError,
@@ -57,6 +64,8 @@ from .state import (
 
 __all__ = [
     "DEFAULT_GIT_LOCK_GRACE_SECONDS",
+    "DEFAULT_GIT_PROBE_MIN_INTERVAL_SECONDS",
+    "DEFAULT_GIT_SUBPROCESS_TIMEOUT_SECONDS",
     "DEFAULT_HEARTBEAT_INTERVAL_SECONDS",
     "DEFAULT_MAX_CONCURRENCY",
     "DEFAULT_POLL_INTERVAL_SECONDS",
@@ -69,6 +78,7 @@ __all__ = [
     "WaveLoopOutcome",
     "build_spawn_parser",
     "build_worker_prompt",
+    "collect_git_lock_forensics",
     "enforce_one_way_contract",
     "extract_conversation_id_from_payload",
     "format_progress_heartbeat",
@@ -86,6 +96,8 @@ DEFAULT_STALL_TIMEOUT_SECONDS: int = 600
 DEFAULT_HEARTBEAT_INTERVAL_SECONDS: float = 60.0
 DEFAULT_POLL_INTERVAL_SECONDS: float = 2.0
 DEFAULT_GIT_LOCK_GRACE_SECONDS: float = 60.0
+DEFAULT_GIT_SUBPROCESS_TIMEOUT_SECONDS: float = 10.0
+DEFAULT_GIT_PROBE_MIN_INTERVAL_SECONDS: float = 15.0
 DEFAULT_PREFLIGHT_GIT_LOCK_GRACE_SECONDS: float = 10.0
 DEFAULT_PREFLIGHT_GIT_LOCK_SLEEP_SECONDS: float = 0.5
 DEFAULT_MAX_CONCURRENCY: int = 5
@@ -439,6 +451,95 @@ def _infer_workspace_root(base_dir: Path, workspace_root: Path | str | None) -> 
     return base_dir
 
 
+def _lock_free_git_env() -> dict[str, str]:
+    return {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
+
+
+def _is_git_executable_name(name: str) -> bool:
+    lower = name.strip().lower()
+    return lower == "git" or lower.startswith("git-")
+
+
+def _count_local_git_pids(proc_dir: Path | None = None) -> int | None:
+    proc_root = Path("/proc") if proc_dir is None else proc_dir
+    try:
+        if not proc_root.is_dir():
+            return None
+        entries = list(proc_root.iterdir())
+    except (FileNotFoundError, PermissionError, OSError):
+        return None
+
+    count = 0
+    for entry in entries:
+        if not (entry.name.isascii() and entry.name.isdigit()):
+            continue
+        exe_name = ""
+        try:
+            comm_text = (
+                (entry / "comm")
+                .read_text(encoding="utf-8", errors="ignore")
+                .replace("\x00", "")
+                .strip()
+            )
+            if comm_text:
+                exe_name = comm_text
+        except (FileNotFoundError, PermissionError, OSError):
+            exe_name = ""
+
+        if not exe_name:
+            try:
+                raw_cmd = (entry / "cmdline").read_bytes()
+                parts = raw_cmd.split(b"\x00")
+                if parts and parts[0]:
+                    argv0 = parts[0].decode("utf-8", errors="ignore").strip()
+                    if argv0:
+                        exe_name = Path(argv0).name
+            except (FileNotFoundError, PermissionError, OSError):
+                continue
+
+        if exe_name and _is_git_executable_name(exe_name):
+            count += 1
+    return count
+
+
+def collect_git_lock_forensics(
+    ws_root: Path,
+    *,
+    now: float | None = None,
+    proc_dir: Path | None = None,
+) -> str:
+    """
+    Collect non-destructive contention telemetry for `.git/index.lock` (size, age,
+    and active local git PID count) without ever deleting or modifying the lockfile.
+    """
+    ref_now = time.time() if now is None else float(now)
+    lock_size: int | None = None
+    lock_age: int | None = None
+    try:
+        git_root = _find_git_root(ws_root)
+        lock_file = _find_git_lock(git_root)
+        if lock_file is not None:
+            st = lock_file.stat()
+            lock_size = int(st.st_size)
+            lock_age = int(max(0.0, ref_now - float(st.st_mtime)))
+    except (FileNotFoundError, PermissionError, OSError, RuntimeError):
+        lock_size = None
+        lock_age = None
+
+    local_git_pids = _count_local_git_pids(proc_dir=proc_dir)
+
+    size_str = f"{lock_size}B" if lock_size is not None else "unavailable"
+    age_str = f"{lock_age}s" if lock_age is not None else "unavailable"
+    pids_str = str(local_git_pids) if local_git_pids is not None else "unavailable"
+    summary = f"lock_forensics(size={size_str}, age={age_str}, local_git_pids={pids_str})"
+    if lock_size == 0 and local_git_pids == 0:
+        summary += (
+            " Advisory: 0-byte .git/index.lock with 0 local git PIDs — "
+            "confirm no host/Windows/IDE Git process is active before removing .git/index.lock."
+        )
+    return summary
+
+
 def _collect_git_activity_mtimes(
     ws_root: Path,
     *,
@@ -453,13 +554,17 @@ def _collect_git_activity_mtimes(
         return None
 
     if has_git:
+        git_env = _lock_free_git_env()
         try:
             res_log = subprocess.run(
-                ["git", "log", "-1", "--format=%ct"],
+                ["git", "--no-optional-locks", "log", "-1", "--format=%ct"],
                 cwd=str(ws_root),
+                env=git_env,
                 capture_output=True,
                 text=True,
-                timeout=2.0,
+                encoding="utf-8",
+                errors="surrogateescape",
+                timeout=DEFAULT_GIT_SUBPROCESS_TIMEOUT_SECONDS,
                 check=False,
             )
             if res_log.returncode == 0 and res_log.stdout.strip().isdigit():
@@ -468,34 +573,57 @@ def _collect_git_activity_mtimes(
                     clipped = min(commit_ts, now)
                     if latest is None or clipped > latest:
                         latest = clipped
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
             pass
 
         try:
+            ws_resolved: Path | None = ws_root.resolve()
+        except (OSError, RuntimeError):
+            ws_resolved = None
+
+        try:
             res_status = subprocess.run(
-                ["git", "status", "--porcelain", "-uall"],
+                ["git", "--no-optional-locks", "status", "--porcelain", "-z", "-uall"],
                 cwd=str(ws_root),
+                env=git_env,
                 capture_output=True,
                 text=True,
-                timeout=2.0,
+                encoding="utf-8",
+                errors="surrogateescape",
+                timeout=DEFAULT_GIT_SUBPROCESS_TIMEOUT_SECONDS,
                 check=False,
             )
             if res_status.returncode == 0:
-                for line in res_status.stdout.splitlines():
-                    if len(line) < 4:
+                for xy, rel_path, _orig_path in _parse_porcelain_z(res_status.stdout):
+                    if xy == "D " or (len(xy) == 2 and xy[1] == "D"):
                         continue
-                    rel_part = line[3:].strip()
-                    if " -> " in rel_part:
-                        rel_part = rel_part.split(" -> ", 1)[1].strip()
-                    if rel_part == ".scratch" or rel_part.startswith(".scratch/"):
+                    if (
+                        not rel_path
+                        or rel_path == ".scratch"
+                        or rel_path.startswith(".scratch/")
+                    ):
                         continue
-                    target = ws_root / rel_part
+                    try:
+                        target = resolve_confined_path(
+                            ws_root,
+                            rel_path,
+                            must_exist=False,
+                            allow_equal=False,
+                        )
+                    except (PathConfinementError, StateError, OSError):
+                        continue
+                    if ws_resolved is not None:
+                        try:
+                            if target.relative_to(ws_resolved).parts[:1] == (".scratch",):
+                                continue
+                        except ValueError:
+                            continue
                     mtime = _safe_file_mtime(target)
                     if mtime is not None and mtime <= now + 1.0:
                         clipped = min(mtime, now)
                         if latest is None or clipped > latest:
                             latest = clipped
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
             pass
         return latest
 
@@ -542,11 +670,13 @@ def probe_worker_activity(
     now: float,
     app_data_dir: Path | str | None = None,
     workspace_root: Path | str | None = None,
+    include_git: bool = True,
 ) -> ActivityProbeResult:
     """
     Compute `last_activity_ts` as the freshest valid mtime across `state.json`,
     `execution-state.json` (also extracting active stage), active ticket file,
-    `stage1-<NN>.md`, Git HEAD/working tree activity, and `transcript.jsonl`.
+    `stage1-<NN>.md`, Git HEAD/working tree activity (when `include_git=True`),
+    and `transcript.jsonl`.
     Degrades silently on PermissionError, OSError, and JSONDecodeError.
     """
     base_dir = _resolve_feature_base(feature_dir)
@@ -563,6 +693,16 @@ def probe_worker_activity(
     if app_data_dir is not None:
         excluded_app_dir = Path(app_data_dir).expanduser()
 
+    git_mtime = (
+        _collect_git_activity_mtimes(
+            ws_root,
+            now=now_f,
+            excluded_dir=excluded_app_dir,
+        )
+        if include_git
+        else None
+    )
+
     raw_candidates: list[tuple[str, float | None]] = [
         ("state.json", _safe_file_mtime(base_dir / "state.json")),
         (
@@ -571,14 +711,7 @@ def probe_worker_activity(
         ),
         ("ticket", _find_ticket_mtime(base_dir, tid)),
         ("stage1", _find_stage1_mtime(base_dir, tid)),
-        (
-            "git",
-            _collect_git_activity_mtimes(
-                ws_root,
-                now=now_f,
-                excluded_dir=excluded_app_dir,
-            ),
-        ),
+        ("git", git_mtime),
         ("transcript.jsonl", _safe_file_mtime(transcript_path) if transcript_path is not None else None),
     ]
 
@@ -868,12 +1001,14 @@ def _monitor_active_tickets(
     spawned_convs: dict[str, str],
     active_started_at: dict[str, float],
     last_heartbeat_at: dict[str, float],
+    last_git_probe_at: dict[str, float],
     *,
     now_mon: float,
     stall_timeout: float,
     heartbeat_interval: float,
     app_data_dir: Path | str | None,
     out: TextIO,
+    allow_git_probe: bool = True,
 ) -> str | None:
     slug = base_dir.name
     for tid in in_progress_tids:
@@ -885,7 +1020,27 @@ def _monitor_active_tickets(
             now=now_mon,
             app_data_dir=app_data_dir,
             workspace_root=ws_root,
+            include_git=False,
         )
+        if (
+            allow_git_probe
+            and probe.inactivity_seconds >= DEFAULT_GIT_PROBE_MIN_INTERVAL_SECONDS
+            and (
+                tid not in last_git_probe_at
+                or (now_mon - last_git_probe_at[tid]) >= DEFAULT_GIT_PROBE_MIN_INTERVAL_SECONDS
+            )
+        ):
+            last_git_probe_at[tid] = now_mon
+            probe = probe_worker_activity(
+                base_dir,
+                tid,
+                spawned_convs.get(tid),
+                started_at=active_started_at[tid],
+                now=now_mon,
+                app_data_dir=app_data_dir,
+                workspace_root=ws_root,
+                include_git=True,
+            )
         if probe.inactivity_seconds >= stall_timeout:
             return (
                 f"[STALL_DETECTED] Worker for ticket {tid} stalled: "
@@ -1031,6 +1186,7 @@ def run_multi_wave_loop(
     waves_completed = 0
     active_started_at: dict[str, float] = {}
     last_heartbeat_at: dict[str, float] = {}
+    last_git_probe_at: dict[str, float] = {}
     pending_quiescence: set[str] = set(spawned_convs.keys())
     tracked_active: set[str] = set(spawned_convs.keys())
     emitted_resolved: set[str] = set()
@@ -1062,9 +1218,10 @@ def run_multi_wave_loop(
                 git_lock_started_at = lock_now
             lock_elapsed = max(0.0, lock_now - git_lock_started_at)
             if lock_elapsed >= git_lock_grace_seconds:
+                forensics = collect_git_lock_forensics(ws_root, now=lock_now)
                 msg = (
                     "🛑 [ERR-RECONCILE-FAILED] Persistent Git lock contention exceeded "
-                    f"grace window ({int(git_lock_grace_seconds)}s): {exc}"
+                    f"grace window ({int(git_lock_grace_seconds)}s): {exc} | {forensics}"
                 )
                 _emit(out, msg)
                 return WaveLoopOutcome(
@@ -1141,11 +1298,13 @@ def run_multi_wave_loop(
                 spawned_convs,
                 active_started_at,
                 last_heartbeat_at,
+                last_git_probe_at,
                 now_mon=lock_now,
                 stall_timeout=stall_timeout,
                 heartbeat_interval=heartbeat_interval,
                 app_data_dir=app_data_dir,
                 out=out,
+                allow_git_probe=False,
             )
             if stall_msg is not None:
                 _emit(out, stall_msg)
@@ -1233,10 +1392,11 @@ def run_multi_wave_loop(
         active_wait_tids = sorted(in_progress_set | pending_quiescence, key=_ticket_sort_key)
         active_wait_set = set(active_wait_tids)
 
-        for tracked_tid in list(active_started_at.keys()):
+        for tracked_tid in list(active_started_at.keys() | last_git_probe_at.keys()):
             if tracked_tid not in active_wait_set:
                 active_started_at.pop(tracked_tid, None)
                 last_heartbeat_at.pop(tracked_tid, None)
+                last_git_probe_at.pop(tracked_tid, None)
 
         if waves_dispatched > waves_completed and not active_wait_tids:
             waves_completed = waves_dispatched
@@ -1351,6 +1511,7 @@ def run_multi_wave_loop(
             for tid in succeeded_tids:
                 active_started_at[tid] = spawn_ts
                 last_heartbeat_at[tid] = spawn_ts
+                last_git_probe_at.pop(tid, None)
                 pending_quiescence.add(tid)
             tracked_active.update(succeeded_tids)
             waves_dispatched += 1
@@ -1402,11 +1563,13 @@ def run_multi_wave_loop(
             spawned_convs,
             active_started_at,
             last_heartbeat_at,
+            last_git_probe_at,
             now_mon=now_mon,
             stall_timeout=stall_timeout,
             heartbeat_interval=heartbeat_interval,
             app_data_dir=app_data_dir,
             out=out,
+            allow_git_probe=True,
         )
         if stall_msg is not None:
             _emit(out, stall_msg)

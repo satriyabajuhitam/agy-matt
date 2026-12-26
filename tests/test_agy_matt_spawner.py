@@ -25,7 +25,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from typing import ParamSpec, TypeVar
+from typing import ParamSpec, TextIO, TypeVar
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -36,8 +36,11 @@ import scripts.agy_matt as agy_matt_pkg
 import scripts.agy_matt.spawner as spawner_mod
 from scripts.agy_matt import (
     DEFAULT_GIT_LOCK_GRACE_SECONDS as pkg_default_git_lock_grace_seconds,
+    DEFAULT_GIT_PROBE_MIN_INTERVAL_SECONDS as pkg_default_git_probe_min_interval_seconds,
+    DEFAULT_GIT_SUBPROCESS_TIMEOUT_SECONDS as pkg_default_git_subprocess_timeout_seconds,
     DEFAULT_PREFLIGHT_GIT_LOCK_GRACE_SECONDS as pkg_default_preflight_git_lock_grace_seconds,
     DEFAULT_PREFLIGHT_GIT_LOCK_SLEEP_SECONDS as pkg_default_preflight_git_lock_sleep_seconds,
+    collect_git_lock_forensics as pkg_collect_git_lock_forensics,
     is_worker_quiescent as pkg_is_worker_quiescent,
 )
 from scripts.agy_matt.phase import (
@@ -48,6 +51,8 @@ from scripts.agy_matt.phase import (
 )
 from scripts.agy_matt.spawner import (
     DEFAULT_GIT_LOCK_GRACE_SECONDS,
+    DEFAULT_GIT_PROBE_MIN_INTERVAL_SECONDS,
+    DEFAULT_GIT_SUBPROCESS_TIMEOUT_SECONDS,
     DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
     DEFAULT_POLL_INTERVAL_SECONDS,
     DEFAULT_PREFLIGHT_GIT_LOCK_GRACE_SECONDS,
@@ -56,6 +61,7 @@ from scripts.agy_matt.spawner import (
     ActivityProbeResult,
     WaveLoopOutcome,
     _execute_wave_spawn,
+    collect_git_lock_forensics,
     extract_conversation_id_from_payload,
     format_progress_heartbeat,
     is_worker_quiescent,
@@ -3138,6 +3144,1203 @@ class TestGitLockDeferralAndWatchReattach(unittest.TestCase):
         self.assertEqual(len(parts), 3)
         body_bytes = len(parts[2].lstrip("\r\n").encode("utf-8"))
         self.assertLessEqual(body_bytes, 20000, msg=f"SKILL.md body {body_bytes} > 20000 bytes")
+
+
+class TestLockFreeGitProbeAndForensics(unittest.TestCase):
+    def test_lockfree_01_spawner_constants_and_read_only_git_flags_and_env(self) -> None:
+        """[LOCKFREE-01-SPAWNER] Exported constants and lock-free flags/env/timeout on git log & git status."""
+        self.assertEqual(DEFAULT_GIT_SUBPROCESS_TIMEOUT_SECONDS, 10.0)
+        self.assertEqual(DEFAULT_GIT_PROBE_MIN_INTERVAL_SECONDS, 15.0)
+        self.assertEqual(pkg_default_git_subprocess_timeout_seconds, 10.0)
+        self.assertEqual(pkg_default_git_probe_min_interval_seconds, 15.0)
+        self.assertIs(pkg_collect_git_lock_forensics, collect_git_lock_forensics)
+        for name in (
+            "DEFAULT_GIT_SUBPROCESS_TIMEOUT_SECONDS",
+            "DEFAULT_GIT_PROBE_MIN_INTERVAL_SECONDS",
+            "collect_git_lock_forensics",
+        ):
+            self.assertIn(name, spawner_mod.__all__)
+            self.assertIn(name, agy_matt_pkg.__all__)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            feat = _setup_feature_workspace(
+                ws,
+                "lockfree-01",
+                [("01", "01-alpha.md", "Alpha", [], "src/alpha.py#run", "in-progress")],
+                with_git=True,
+            )
+            modified = ws / "src" / "alpha.py"
+            modified.parent.mkdir(parents=True, exist_ok=True)
+            modified.write_text("VALUE = 1\n", encoding="utf-8")
+
+            captured_calls: list[tuple[list[str], dict[str, str] | None, float | None]] = []
+            real_run = subprocess.run
+
+            def _capture_run(
+                args: list[str],
+                *,
+                cwd: str | None = None,
+                env: Mapping[str, str] | None = None,
+                capture_output: bool = False,
+                text: bool = False,
+                encoding: str | None = None,
+                errors: str | None = None,
+                timeout: float | None = None,
+                check: bool = False,
+            ) -> subprocess.CompletedProcess[str]:
+                env_copy = dict(env) if env is not None else None
+                captured_calls.append((list(args), env_copy, timeout))
+                return real_run(
+                    args,
+                    cwd=cwd,
+                    env=env,
+                    capture_output=capture_output,
+                    text=text,
+                    encoding=encoding,
+                    errors=errors,
+                    timeout=timeout,
+                    check=check,
+                )
+
+            now = os.stat(modified).st_mtime + 4.0
+            for old_f in (feat / "state.json", feat / "issues" / "01-alpha.md"):
+                os.utime(old_f, (now - 300.0, now - 300.0))
+
+            prior_env = os.environ.pop("GIT_OPTIONAL_LOCKS", None)
+            try:
+                with mock.patch("scripts.agy_matt.spawner.subprocess.run", side_effect=_capture_run):
+                    probe = probe_worker_activity(
+                        feat,
+                        "01",
+                        started_at=now - 100.0,
+                        now=now,
+                        workspace_root=ws,
+                        include_git=True,
+                    )
+                self.assertNotIn("GIT_OPTIONAL_LOCKS", os.environ)
+            finally:
+                if prior_env is not None:
+                    os.environ["GIT_OPTIONAL_LOCKS"] = prior_env
+
+            self.assertEqual(probe.source, "git")
+            self.assertAlmostEqual(probe.inactivity_seconds, 4.0, places=2)
+            self.assertFalse((ws / ".git" / "index.lock").exists())
+
+            self.assertEqual(len(captured_calls), 2)
+            cmds = [c[0] for c in captured_calls]
+            self.assertEqual(cmds[0], ["git", "--no-optional-locks", "log", "-1", "--format=%ct"])
+            self.assertEqual(
+                cmds[1],
+                ["git", "--no-optional-locks", "status", "--porcelain", "-z", "-uall"],
+            )
+            for _cmd, call_env, call_timeout in captured_calls:
+                self.assertIsNotNone(call_env)
+                assert call_env is not None
+                self.assertEqual(call_env.get("GIT_OPTIONAL_LOCKS"), "0")
+                self.assertEqual(call_timeout, 10.0)
+
+    def test_lockfree_02_porcelain_z_handles_spaced_quoted_non_ascii_rename_copy_untracked_deleted(
+        self,
+    ) -> None:
+        """[LOCKFREE-02] NUL-delimited git status stats spaced/quoted/non-ASCII/rename/copy/untracked and skips deleted."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            feat = _setup_feature_workspace(
+                ws,
+                "lockfree-02",
+                [("01", "01-alpha.md", "Alpha", [], "src/alpha.py#run", "in-progress")],
+                with_git=True,
+            )
+
+            # Commit baseline files so we can exercise modified, renamed, copied, untracked, and deleted entries
+            quoted_rel = 'src/my file "quoted" café.py'
+            old_rename_rel = "old name.py"
+            new_rename_rel = "new name.py"
+            orig_copy_rel = "src orig.py"
+            dest_copy_rel = "copy name.py"
+            gone_rel = "gone.py"
+            staged_gone_rel = "staged_gone.py"
+            untracked_rel = "nested/new.py"
+
+            for rel, body in (
+                (quoted_rel, "v = 1\n"),
+                (old_rename_rel, "rename_payload = 1\n" * 10),
+                (orig_copy_rel, "copy_payload = 2\n" * 10),
+                (gone_rel, "bye = 1\n"),
+                (staged_gone_rel, "bye2 = 1\n"),
+            ):
+                p = ws / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(body, encoding="utf-8")
+            _git(ws, "add", ".")
+            _git(ws, "commit", "-m", "chore: seed special filenames")
+
+            # Mutate files in working tree / index
+            (ws / quoted_rel).write_text("v = 2\n", encoding="utf-8")
+            _git(ws, "mv", old_rename_rel, new_rename_rel)
+            (ws / gone_rel).unlink()
+            _git(ws, "rm", staged_gone_rel)
+            untracked_path = ws / untracked_rel
+            untracked_path.parent.mkdir(parents=True, exist_ok=True)
+            untracked_path.write_text("new_file = True\n", encoding="utf-8")
+
+            now = 1_750_000_000.0
+            for old_f in (
+                feat / "state.json",
+                feat / "issues" / "01-alpha.md",
+                ws / new_rename_rel,
+                untracked_path,
+            ):
+                os.utime(old_f, (now - 300.0, now - 300.0))
+            # Make spaced/quoted/non-ASCII file the freshest real working-tree signal (5s before now)
+            os.utime(ws / quoted_rel, (now - 5.0, now - 5.0))
+
+            probe_real = probe_worker_activity(
+                feat,
+                "01",
+                started_at=now - 200.0,
+                now=now,
+                workspace_root=ws,
+                include_git=True,
+            )
+            self.assertEqual(probe_real.source, "git")
+            self.assertAlmostEqual(probe_real.inactivity_seconds, 5.0, places=2)
+
+            # Explicitly test RM (rename+modify), C  (copy where orig_path has newer mtime that MUST be ignored),
+            # ?? untracked, and D / D deleted via NUL-delimited porcelain -z payload
+            (ws / dest_copy_rel).write_text("copy_payload = 2\n" * 10, encoding="utf-8")
+            os.utime(ws / dest_copy_rel, (now - 7.0, now - 7.0))
+            # Put a much fresher mtime on orig_copy_rel to prove orig_path is discarded and NOT stat'd
+            os.utime(ws / orig_copy_rel, (now - 1.0, now - 1.0))
+            os.utime(ws / new_rename_rel, (now - 12.0, now - 12.0))
+            os.utime(untracked_path, (now - 15.0, now - 15.0))
+
+            porcelain_z = (
+                f"RM {new_rename_rel}\0{old_rename_rel}\0"
+                f"C  {dest_copy_rel}\0{orig_copy_rel}\0"
+                f"?? {untracked_rel}\0"
+                f" D {gone_rel}\0"
+                f"D  {staged_gone_rel}\0"
+            )
+
+            def _mock_git_run(
+                cmd: list[str],
+                *_args: object,
+                **_kwargs: object,
+            ) -> subprocess.CompletedProcess[str]:
+                if "log" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=f"{int(now - 500)}\n", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout=porcelain_z, stderr="")
+
+            with mock.patch("scripts.agy_matt.spawner.subprocess.run", side_effect=_mock_git_run):
+                probe_copy = probe_worker_activity(
+                    feat,
+                    "01",
+                    started_at=now - 200.0,
+                    now=now,
+                    workspace_root=ws,
+                    include_git=True,
+                )
+            self.assertEqual(probe_copy.source, "git")
+            self.assertAlmostEqual(probe_copy.inactivity_seconds, 7.0, places=2)
+
+    def test_lockfree_03_multi_wave_throttling_eviction_and_direct_include_git_default(self) -> None:
+        """[LOCKFREE-03] 15s lazy throttle skips t=0s/t=24s, runs t=20s/t=36s, evicts on resolve, and defaults include_git=True."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            feat = _setup_feature_workspace(
+                ws,
+                "lockfree-throttle",
+                [
+                    ("01", "01-alpha.md", "Alpha", [], "src/alpha.py#run", "in-progress"),
+                    ("02", "02-beta.md", "Beta", [], "src/beta.py#run", "in-progress"),
+                ],
+                with_git=True,
+            )
+            app_data = ws / "antigravity"
+            cid1 = "11111111-1111-1111-1111-111111111111"
+            cid2 = "22222222-2222-2222-2222-222222222222"
+            t1 = resolve_transcript_path(cid1, app_data_dir=app_data)
+            t2 = resolve_transcript_path(cid2, app_data_dir=app_data)
+            assert t1 is not None and t2 is not None
+            t1.parent.mkdir(parents=True, exist_ok=True)
+            t2.parent.mkdir(parents=True, exist_ok=True)
+            t1.write_text('{"source":"MODEL","type":"PLANNER_RESPONSE","status":"RUNNING"}\n', encoding="utf-8")
+            t2.write_text('{"source":"MODEL","type":"PLANNER_RESPONSE","status":"RUNNING"}\n', encoding="utf-8")
+
+            t0 = 1_750_000_000.0
+            for path_f in (
+                feat / "state.json",
+                feat / "issues" / "01-alpha.md",
+                feat / "issues" / "02-beta.md",
+                t1,
+                t2,
+            ):
+                os.utime(path_f, (t0, t0))
+
+            clock = _FakeClock(t0)
+            tick_offsets = [0.0, 20.0, 24.0, 36.0, 40.0, 42.0]
+            tick_idx = 0
+            git_probe_offsets_t1: list[float] = []
+            seen_throttle_keys_on_t40: set[str] = set()
+
+            real_probe = spawner_mod.probe_worker_activity
+            real_monitor = spawner_mod._monitor_active_tickets
+
+            def _spy_probe(
+                feature_dir: Path | str,
+                ticket_id: str,
+                conversation_id: str | None = None,
+                *,
+                started_at: float,
+                now: float,
+                app_data_dir: Path | str | None = None,
+                workspace_root: Path | str | None = None,
+                include_git: bool = True,
+            ) -> ActivityProbeResult:
+                if ticket_id == "01" and include_git:
+                    git_probe_offsets_t1.append(round(now - t0, 3))
+                return real_probe(
+                    feature_dir,
+                    ticket_id,
+                    conversation_id,
+                    started_at=started_at,
+                    now=now,
+                    app_data_dir=app_data_dir,
+                    workspace_root=workspace_root,
+                    include_git=include_git,
+                )
+
+            def _spy_monitor(
+                base_dir: Path,
+                ws_root: Path,
+                in_progress_tids: list[str],
+                spawned_convs: dict[str, str],
+                active_started_at: dict[str, float],
+                last_heartbeat_at: dict[str, float],
+                last_git_probe_at: dict[str, float],
+                *,
+                now_mon: float,
+                stall_timeout: float,
+                heartbeat_interval: float,
+                app_data_dir: Path | str | None,
+                out: TextIO,
+                allow_git_probe: bool = True,
+            ) -> str | None:
+                if round(clock.now - t0, 3) == 40.0:
+                    seen_throttle_keys_on_t40.update(last_git_probe_at.keys())
+                return real_monitor(
+                    base_dir,
+                    ws_root,
+                    in_progress_tids,
+                    spawned_convs,
+                    active_started_at,
+                    last_heartbeat_at,
+                    last_git_probe_at,
+                    now_mon=now_mon,
+                    stall_timeout=stall_timeout,
+                    heartbeat_interval=heartbeat_interval,
+                    app_data_dir=app_data_dir,
+                    out=out,
+                    allow_git_probe=allow_git_probe,
+                )
+
+            def _fake_reconcile(fdir: Path) -> ReconciliationSummary:
+                nonlocal tick_idx
+                offset = tick_offsets[min(tick_idx, len(tick_offsets) - 1)]
+                clock.now = t0 + offset
+                idx = tick_idx
+                tick_idx += 1
+                loaded = load_state(fdir)
+                # Keep ticket 02 transcript fresh so only ticket 01 drives git probes
+                os.utime(t2, (clock.now, clock.now))
+                if idx == 4:
+                    # Resolve ticket 01 and mark quiescent at t=40s while ticket 02 stays active
+                    loaded.tickets["01"].status = "resolved"
+                    loaded.tickets["01"].commitSha = "a" * 40
+                    save_state(fdir, loaded)
+                    os.utime(fdir / "state.json", (t0, t0))
+                    t1.write_text(
+                        json.dumps(
+                            {
+                                "source": "MODEL",
+                                "type": "PLANNER_RESPONSE",
+                                "status": "DONE",
+                                "tool_calls": [],
+                            }
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                elif idx >= 5:
+                    loaded.tickets["02"].status = "resolved"
+                    loaded.tickets["02"].commitSha = "b" * 40
+                    save_state(fdir, loaded)
+                    t2.write_text(
+                        json.dumps(
+                            {
+                                "source": "MODEL",
+                                "type": "PLANNER_RESPONSE",
+                                "status": "DONE",
+                                "tool_calls": [],
+                            }
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                resolved_list = [
+                    tid for tid, t in loaded.tickets.items() if t.status == "resolved"
+                ]
+                return ReconciliationSummary(
+                    feature_dir=fdir,
+                    state=loaded,
+                    reconciled_tickets=resolved_list,
+                    already_resolved=[],
+                    resolved_ticket_ids=set(resolved_list),
+                    unresolved_tickets=[
+                        tid for tid in loaded.tickets if tid not in resolved_list
+                    ],
+                    verified_commits={tid: loaded.tickets[tid].commitSha or "" for tid in resolved_list},
+                    unblocked_frontier=[],
+                    task_graph_path=None,
+                )
+
+            out = io.StringIO()
+            with (
+                mock.patch("scripts.agy_matt.spawner.probe_worker_activity", side_effect=_spy_probe),
+                mock.patch("scripts.agy_matt.spawner._monitor_active_tickets", side_effect=_spy_monitor),
+            ):
+                outcome = run_multi_wave_loop(
+                    feat,
+                    reconcile_fn=_fake_reconcile,
+                    clock_fn=clock,
+                    sleep_fn=lambda _s: None,
+                    stream=out,
+                    app_data_dir=app_data,
+                    stall_timeout=600.0,
+                    heartbeat_interval=120.0,
+                    poll_interval=2.0,
+                    allow_shared_tree=True,
+                    max_concurrency=2,
+                    initial_spawned_conversations={"01": cid1, "02": cid2},
+                    workspace_root=ws,
+                )
+
+            self.assertEqual(outcome.status, "DAG_COMPLETE")
+            self.assertEqual(outcome.exit_code, 0)
+            self.assertEqual(git_probe_offsets_t1, [20.0, 36.0])
+            self.assertNotIn("01", seen_throttle_keys_on_t40)
+
+            # Direct call omitting include_git defaults to include_git=True
+            dirty_file = ws / "src" / "direct_git.py"
+            dirty_file.parent.mkdir(parents=True, exist_ok=True)
+            dirty_file.write_text("DIRECT = 1\n", encoding="utf-8")
+            direct_now = t0 + 100.0
+            os.utime(dirty_file, (direct_now - 3.0, direct_now - 3.0))
+            for old_f in (feat / "state.json", feat / "issues" / "01-alpha.md"):
+                os.utime(old_f, (direct_now - 90.0, direct_now - 90.0))
+
+            direct_probe = probe_worker_activity(
+                feat,
+                "01",
+                started_at=direct_now - 100.0,
+                now=direct_now,
+                workspace_root=ws,
+            )
+            self.assertEqual(direct_probe.source, "git")
+            self.assertAlmostEqual(direct_probe.inactivity_seconds, 3.0, places=2)
+
+            # Explicit include_git=False must never invoke _collect_git_activity_mtimes
+            with mock.patch(
+                "scripts.agy_matt.spawner._collect_git_activity_mtimes",
+                side_effect=AssertionError("git probe must not run when include_git=False"),
+            ):
+                cheap_probe = probe_worker_activity(
+                    feat,
+                    "01",
+                    started_at=direct_now - 100.0,
+                    now=direct_now,
+                    workspace_root=ws,
+                    include_git=False,
+                )
+            self.assertNotEqual(cheap_probe.source, "git")
+
+    def test_err_lockfree_01_spawner_unborn_head_and_timeout_respects_cooldown(self) -> None:
+        """[ERR-LOCKFREE-01-SPAWNER] Unborn HEAD degrades silently to git status; timed-out probe still records 15s cooldown."""
+        # (a) Unborn HEAD (git init without commits -> git log -1 exits 128) + untracked file
+        with tempfile.TemporaryDirectory() as tmpdir_a:
+            ws_a = Path(tmpdir_a)
+            _git(ws_a, "init", "-b", "main")
+            feat_a = _setup_feature_workspace(
+                ws_a,
+                "unborn-head",
+                [("01", "01-init.md", "Init", [], "src/init.py#run", "in-progress")],
+                with_git=False,
+            )
+            untracked = ws_a / "src" / "unborn_new.py"
+            untracked.parent.mkdir(parents=True, exist_ok=True)
+            untracked.write_text("UNBORN = True\n", encoding="utf-8")
+            now_a = 1_750_000_000.0
+            for old_f in (feat_a / "state.json", feat_a / "issues" / "01-init.md"):
+                os.utime(old_f, (now_a - 200.0, now_a - 200.0))
+            os.utime(untracked, (now_a - 6.0, now_a - 6.0))
+
+            probe_a = probe_worker_activity(
+                feat_a,
+                "01",
+                started_at=now_a - 150.0,
+                now=now_a,
+                workspace_root=ws_a,
+                include_git=True,
+            )
+            self.assertEqual(probe_a.source, "git")
+            self.assertAlmostEqual(probe_a.inactivity_seconds, 6.0, places=2)
+
+        # (b) git status TimeoutExpired at t=20s still records last_git_probe_at["01"] = 20.0 -> t=24s skips retry storm
+        with tempfile.TemporaryDirectory() as tmpdir_b:
+            ws_b = Path(tmpdir_b)
+            feat_b = _setup_feature_workspace(
+                ws_b,
+                "timeout-cooldown",
+                [("01", "01-slow.md", "Slow", [], "src/slow.py#run", "in-progress")],
+                with_git=True,
+            )
+            t0 = 1_750_000_000.0
+            for old_f in (feat_b / "state.json", feat_b / "issues" / "01-slow.md"):
+                os.utime(old_f, (t0, t0))
+
+            clock = _FakeClock(t0)
+            tick_offsets = [20.0, 24.0, 26.0]
+            tick_idx = 0
+            git_status_call_offsets: list[float] = []
+
+            def _timeout_git_run(
+                cmd: list[str],
+                *_args: object,
+                **_kwargs: object,
+            ) -> subprocess.CompletedProcess[str]:
+                if "status" in cmd:
+                    git_status_call_offsets.append(round(clock.now - t0, 3))
+                    raise subprocess.TimeoutExpired(cmd=cmd, timeout=10.0)
+                return subprocess.CompletedProcess(cmd, 128, stdout="", stderr="unborn")
+
+            def _fake_reconcile(fdir: Path) -> ReconciliationSummary:
+                nonlocal tick_idx
+                offset = tick_offsets[min(tick_idx, len(tick_offsets) - 1)]
+                clock.now = t0 + offset
+                idx = tick_idx
+                tick_idx += 1
+                loaded = load_state(fdir)
+                if idx >= 2:
+                    loaded.tickets["01"].status = "resolved"
+                    loaded.tickets["01"].commitSha = "c" * 40
+                    save_state(fdir, loaded)
+                resolved_list = ["01"] if idx >= 2 else []
+                return ReconciliationSummary(
+                    feature_dir=fdir,
+                    state=loaded,
+                    reconciled_tickets=resolved_list,
+                    already_resolved=[],
+                    resolved_ticket_ids=set(resolved_list),
+                    unresolved_tickets=[] if idx >= 2 else ["01"],
+                    verified_commits={"01": "c" * 40} if idx >= 2 else {},
+                    unblocked_frontier=[],
+                    task_graph_path=None,
+                )
+
+            out_b = io.StringIO()
+            with mock.patch("scripts.agy_matt.spawner.subprocess.run", side_effect=_timeout_git_run):
+                outcome_b = run_multi_wave_loop(
+                    feat_b,
+                    reconcile_fn=_fake_reconcile,
+                    clock_fn=clock,
+                    sleep_fn=lambda _s: None,
+                    stream=out_b,
+                    stall_timeout=600.0,
+                    heartbeat_interval=120.0,
+                    poll_interval=2.0,
+                    workspace_root=ws_b,
+                )
+
+            self.assertEqual(outcome_b.status, "DAG_COMPLETE")
+            self.assertEqual(outcome_b.exit_code, 0)
+            self.assertEqual(git_status_call_offsets, [20.0])
+
+    def test_edge_lockfree_01_spawner_scratch_exclusion_symlink_escape_and_non_git_fallback(
+        self,
+    ) -> None:
+        """[EDGE-LOCKFREE-01-SPAWNER] .scratch ignored, escaping symlink rejected, non-Git fallback preserves os.environ."""
+        prior_env = os.environ.pop("GIT_OPTIONAL_LOCKS", None)
+        try:
+            # (a) Git workspace with only .scratch/ and escaping symlink in git status -z
+            with tempfile.TemporaryDirectory() as tmpdir_a:
+                outer = Path(tmpdir_a)
+                outside_secret = outer / "outside_fresh.txt"
+                outside_secret.write_text("fresh outside\n", encoding="utf-8")
+
+                ws_a = outer / "repo"
+                feat_a = _setup_feature_workspace(
+                    ws_a,
+                    "edge-confinement",
+                    [("01", "01-sec.md", "Sec", [], "src/sec.py#run", "in-progress")],
+                    with_git=True,
+                )
+                scratch_temp = feat_a / "temp.txt"
+                scratch_temp.write_text("scratch noise\n", encoding="utf-8")
+                escape_link = ws_a / "escape_link.txt"
+                escape_link.symlink_to(outside_secret)
+
+                now_a = 1_750_000_000.0
+                for old_f in (feat_a / "state.json", feat_a / "issues" / "01-sec.md"):
+                    os.utime(old_f, (now_a - 200.0, now_a - 200.0))
+                os.utime(scratch_temp, (now_a - 2.0, now_a - 2.0))
+                os.utime(outside_secret, (now_a - 1.0, now_a - 1.0))
+
+                porcelain_z = f"?? .scratch/edge-confinement/temp.txt\0?? escape_link.txt\0"
+
+                def _mock_git_a(
+                    cmd: list[str],
+                    *_args: object,
+                    **_kwargs: object,
+                ) -> subprocess.CompletedProcess[str]:
+                    if "log" in cmd:
+                        return subprocess.CompletedProcess(cmd, 0, stdout=f"{int(now_a - 500)}\n", stderr="")
+                    return subprocess.CompletedProcess(cmd, 0, stdout=porcelain_z, stderr="")
+
+                with mock.patch("scripts.agy_matt.spawner.subprocess.run", side_effect=_mock_git_a):
+                    probe_a = probe_worker_activity(
+                        feat_a,
+                        "01",
+                        started_at=now_a - 300.0,
+                        now=now_a,
+                        workspace_root=ws_a,
+                        include_git=True,
+                    )
+                self.assertNotEqual(probe_a.source, "git")
+                self.assertAlmostEqual(probe_a.inactivity_seconds, 200.0, places=2)
+
+            # (b) Non-Git workspace falls back to bounded directory walk without mutating os.environ
+            with tempfile.TemporaryDirectory() as tmpdir_b:
+                ws_b = Path(tmpdir_b)
+                feat_b = _setup_feature_workspace(
+                    ws_b,
+                    "edge-nongit",
+                    [("01", "01-ng.md", "NoGit", [], "src/ng.py#run", "in-progress")],
+                    with_git=False,
+                )
+                src_file = ws_b / "src" / "work.py"
+                src_file.parent.mkdir(parents=True, exist_ok=True)
+                src_file.write_text("WORK = 1\n", encoding="utf-8")
+                scratch_noise = feat_b / "noise.txt"
+                scratch_noise.write_text("noise\n", encoding="utf-8")
+
+                now_b = 1_750_000_000.0
+                for old_f in (feat_b / "state.json", feat_b / "issues" / "01-ng.md"):
+                    os.utime(old_f, (now_b - 250.0, now_b - 250.0))
+                os.utime(src_file, (now_b - 8.0, now_b - 8.0))
+                os.utime(scratch_noise, (now_b - 1.0, now_b - 1.0))
+
+                probe_b = probe_worker_activity(
+                    feat_b,
+                    "01",
+                    started_at=now_b - 300.0,
+                    now=now_b,
+                    workspace_root=ws_b,
+                    include_git=True,
+                )
+                self.assertEqual(probe_b.source, "git")
+                self.assertAlmostEqual(probe_b.inactivity_seconds, 8.0, places=2)
+                self.assertNotIn("GIT_OPTIONAL_LOCKS", os.environ)
+        finally:
+            if prior_env is not None:
+                os.environ["GIT_OPTIONAL_LOCKS"] = prior_env
+
+    def test_forensics_01_grace_timeout_emits_lock_forensics_and_advisory_without_deleting_lock(
+        self,
+    ) -> None:
+        """[FORENSICS-01] Grace-window timeout appends lock_forensics(size=0B, age=65s, local_git_pids=0) + advisory without unlinking lock."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            outer = Path(tmpdir)
+            ws = outer / "repo"
+            mock_proc = outer / "mock_proc"
+            mock_proc.mkdir(parents=True)
+            (mock_proc / "999").mkdir()
+            (mock_proc / "999" / "comm").write_text("python3\n", encoding="utf-8")
+
+            feat = _setup_feature_workspace(
+                ws,
+                "forensics-01",
+                [("01", "01-alpha.md", "Alpha", [], "src/alpha.py#run", "in-progress")],
+                with_git=True,
+            )
+            lock_file = ws / ".git" / "index.lock"
+            lock_file.write_bytes(b"")
+
+            t0 = 1_750_000_000.0
+            # At t0 + 60.0 (grace timeout), lock mtime at t0 - 5.0 yields age=65s
+            os.utime(lock_file, (t0 - 5.0, t0 - 5.0))
+            clock = _FakeClock(t0)
+
+            real_forensics = collect_git_lock_forensics
+
+            def _bound_forensics(
+                ws_root: Path,
+                *,
+                now: float | None = None,
+                proc_dir: Path | None = None,
+            ) -> str:
+                return real_forensics(ws_root, now=now, proc_dir=mock_proc)
+
+            out = io.StringIO()
+            with mock.patch(
+                "scripts.agy_matt.spawner.collect_git_lock_forensics",
+                side_effect=_bound_forensics,
+            ):
+                outcome = run_multi_wave_loop(
+                    feat,
+                    reconcile_fn=lambda _fdir: (_ for _ in ()).throw(
+                        GitLockError("Active Git lock (.git/index.lock)")
+                    ),
+                    clock_fn=clock,
+                    sleep_fn=lambda _s: clock.advance(20.0),
+                    stream=out,
+                    git_lock_grace_seconds=60.0,
+                    workspace_root=ws,
+                )
+
+            self.assertEqual(outcome.status, "ERROR")
+            self.assertEqual(outcome.exit_code, 1)
+            self.assertIn("🛑 [ERR-RECONCILE-FAILED]", outcome.diagnostic)
+            self.assertIn(
+                "Persistent Git lock contention exceeded grace window (60s):",
+                outcome.diagnostic,
+            )
+            self.assertIn(
+                "| lock_forensics(size=0B, age=65s, local_git_pids=0)",
+                outcome.diagnostic,
+            )
+            self.assertIn(
+                "Advisory: 0-byte .git/index.lock with 0 local git PIDs — "
+                "confirm no host/Windows/IDE Git process is active before removing .git/index.lock.",
+                outcome.diagnostic,
+            )
+            self.assertTrue(lock_file.exists())
+            self.assertEqual(lock_file.stat().st_size, 0)
+
+    def test_forensics_02_lock_wait_suppresses_git_probe_without_mutating_throttle_map(
+        self,
+    ) -> None:
+        """[FORENSICS-02] except GitLockError deferral passes allow_git_probe=False, runs zero git subprocesses, and never mutates last_git_probe_at."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            feat = _setup_feature_workspace(
+                ws,
+                "forensics-02",
+                [("01", "01-alpha.md", "Alpha", [], "src/alpha.py#run", "in-progress")],
+                with_git=True,
+            )
+            app_data = ws / "antigravity"
+            cid = "33333333-3333-3333-3333-333333333333"
+            transcript = resolve_transcript_path(cid, app_data_dir=app_data)
+            assert transcript is not None
+            transcript.parent.mkdir(parents=True, exist_ok=True)
+            transcript.write_text('{"source":"MODEL","type":"PLANNER_RESPONSE","status":"RUNNING"}\n', encoding="utf-8")
+            (feat / "execution-state.json").write_text(
+                json.dumps({"ticketId": "01", "activeStage": "STAGE_2_BUILDER"}) + "\n",
+                encoding="utf-8",
+            )
+
+            t0 = 1_750_000_000.0
+            for path_f in (
+                feat / "state.json",
+                feat / "execution-state.json",
+                feat / "issues" / "01-alpha.md",
+                transcript,
+            ):
+                os.utime(path_f, (t0, t0))
+
+            clock = _FakeClock(t0)
+            tick_offsets = [0.0, 20.0, 40.0, 45.0]
+            tick_idx = 0
+            throttle_snapshots_during_lock: list[dict[str, float]] = []
+            probed_stages: list[str] = []
+
+            real_probe = spawner_mod.probe_worker_activity
+            real_monitor = spawner_mod._monitor_active_tickets
+
+            def _spy_probe(
+                feature_dir: Path | str,
+                ticket_id: str,
+                conversation_id: str | None = None,
+                *,
+                started_at: float,
+                now: float,
+                app_data_dir: Path | str | None = None,
+                workspace_root: Path | str | None = None,
+                include_git: bool = True,
+            ) -> ActivityProbeResult:
+                res = real_probe(
+                    feature_dir,
+                    ticket_id,
+                    conversation_id,
+                    started_at=started_at,
+                    now=now,
+                    app_data_dir=app_data_dir,
+                    workspace_root=workspace_root,
+                    include_git=include_git,
+                )
+                probed_stages.append(res.stage)
+                return res
+
+            def _spy_monitor(
+                base_dir: Path,
+                ws_root: Path,
+                in_progress_tids: list[str],
+                spawned_convs: dict[str, str],
+                active_started_at: dict[str, float],
+                last_heartbeat_at: dict[str, float],
+                last_git_probe_at: dict[str, float],
+                *,
+                now_mon: float,
+                stall_timeout: float,
+                heartbeat_interval: float,
+                app_data_dir: Path | str | None,
+                out: TextIO,
+                allow_git_probe: bool = True,
+            ) -> str | None:
+                res = real_monitor(
+                    base_dir,
+                    ws_root,
+                    in_progress_tids,
+                    spawned_convs,
+                    active_started_at,
+                    last_heartbeat_at,
+                    last_git_probe_at,
+                    now_mon=now_mon,
+                    stall_timeout=stall_timeout,
+                    heartbeat_interval=heartbeat_interval,
+                    app_data_dir=app_data_dir,
+                    out=out,
+                    allow_git_probe=allow_git_probe,
+                )
+                if not allow_git_probe:
+                    throttle_snapshots_during_lock.append(dict(last_git_probe_at))
+                return res
+
+            def _fake_reconcile(fdir: Path) -> ReconciliationSummary:
+                nonlocal tick_idx
+                offset = tick_offsets[min(tick_idx, len(tick_offsets) - 1)]
+                clock.now = t0 + offset
+                idx = tick_idx
+                tick_idx += 1
+                if idx < 3:
+                    raise GitLockError("Transient .git/index.lock held")
+                loaded = load_state(fdir)
+                loaded.tickets["01"].status = "resolved"
+                loaded.tickets["01"].commitSha = "d" * 40
+                save_state(fdir, loaded)
+                transcript.write_text(
+                    json.dumps(
+                        {
+                            "source": "MODEL",
+                            "type": "PLANNER_RESPONSE",
+                            "status": "DONE",
+                            "tool_calls": [],
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                return ReconciliationSummary(
+                    feature_dir=fdir,
+                    state=loaded,
+                    reconciled_tickets=["01"],
+                    already_resolved=[],
+                    resolved_ticket_ids={"01"},
+                    unresolved_tickets=[],
+                    verified_commits={"01": "d" * 40},
+                    unblocked_frontier=[],
+                    task_graph_path=None,
+                )
+
+            out = io.StringIO()
+            with (
+                mock.patch(
+                    "scripts.agy_matt.spawner.subprocess.run",
+                    side_effect=AssertionError("git subprocess must NOT run during GitLockError deferral"),
+                ),
+                mock.patch("scripts.agy_matt.spawner.probe_worker_activity", side_effect=_spy_probe),
+                mock.patch("scripts.agy_matt.spawner._monitor_active_tickets", side_effect=_spy_monitor),
+            ):
+                outcome = run_multi_wave_loop(
+                    feat,
+                    reconcile_fn=_fake_reconcile,
+                    clock_fn=clock,
+                    sleep_fn=lambda _s: None,
+                    stream=out,
+                    app_data_dir=app_data,
+                    stall_timeout=600.0,
+                    heartbeat_interval=30.0,
+                    poll_interval=2.0,
+                    git_lock_grace_seconds=60.0,
+                    initial_spawned_conversations={"01": cid},
+                    workspace_root=ws,
+                )
+
+            self.assertEqual(outcome.status, "DAG_COMPLETE")
+            self.assertEqual(outcome.exit_code, 0)
+            self.assertEqual(len(throttle_snapshots_during_lock), 3)
+            for snap in throttle_snapshots_during_lock:
+                self.assertEqual(snap, {})
+            self.assertTrue(all(s == "STAGE_2_BUILDER" for s in probed_stages))
+
+    def test_err_forensics_01_unavailable_degradation_and_rejects_clean_stale_lock_flag(
+        self,
+    ) -> None:
+        """[ERR-FORENSICS-01] Nonexistent proc_dir, PermissionError, vanished lock / non-Git degrade cleanly; --clean-stale-lock rejected."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            outer = Path(tmpdir)
+            ws = outer / "repo"
+            ws.mkdir()
+            _init_git_repo(ws)
+            lock_file = ws / ".git" / "index.lock"
+            lock_file.write_bytes(b"")
+            now = 1_750_000_000.0
+            os.utime(lock_file, (now - 12.0, now - 12.0))
+
+            # (a) Nonexistent proc_dir -> local_git_pids=unavailable, no 0-byte advisory
+            res_nonexistent = collect_git_lock_forensics(ws, now=now, proc_dir=outer / "no_such_proc")
+            self.assertEqual(
+                res_nonexistent,
+                "lock_forensics(size=0B, age=12s, local_git_pids=unavailable)",
+            )
+            self.assertNotIn("Advisory:", res_nonexistent)
+
+            # (b) PermissionError listing proc_dir + vanished lockfile -> all unavailable, no advisory
+            lock_file.unlink()
+            locked_proc = outer / "locked_proc"
+            locked_proc.mkdir()
+            os.chmod(locked_proc, 0)
+            try:
+                res_perm = collect_git_lock_forensics(ws, now=now, proc_dir=locked_proc)
+            finally:
+                os.chmod(locked_proc, stat.S_IRWXU)
+            self.assertEqual(
+                res_perm,
+                "lock_forensics(size=unavailable, age=unavailable, local_git_pids=unavailable)",
+            )
+            self.assertNotIn("Advisory:", res_perm)
+
+            # (c) Non-Git workspace -> size=unavailable, age=unavailable, no advisory
+            non_git_ws = outer / "plain_dir"
+            non_git_ws.mkdir()
+            empty_proc = outer / "empty_proc"
+            empty_proc.mkdir()
+            res_nongit = collect_git_lock_forensics(non_git_ws, now=now, proc_dir=empty_proc)
+            self.assertEqual(
+                res_nongit,
+                "lock_forensics(size=unavailable, age=unavailable, local_git_pids=0)",
+            )
+            self.assertNotIn("Advisory:", res_nongit)
+
+        # (d) build_spawn_parser() rejects --clean-stale-lock
+        parser = spawner_mod.build_spawn_parser()
+        stderr_buf = io.StringIO()
+        with contextlib.redirect_stderr(stderr_buf), self.assertRaises(SystemExit) as exit_ctx:
+            parser.parse_args(["--clean-stale-lock"])
+        self.assertEqual(exit_ctx.exception.code, 2)
+        self.assertIn("--clean-stale-lock", stderr_buf.getvalue())
+
+    def test_edge_forensics_01_proc_cmdline_fallback_non_git_exclusion_and_worktree_lock(
+        self,
+    ) -> None:
+        """[EDGE-FORENSICS-01] comm + cmdline fallback counts git/git-*, excludes digit/python3, and resolves worktree gitdir lock."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            outer = Path(tmpdir)
+            now = 1_750_000_000.0
+
+            # (a) Standard repo with 0-byte lock + 2 active git PIDs (1 via comm, 1 via cmdline fallback)
+            ws_main = outer / "main_repo"
+            ws_main.mkdir()
+            _init_git_repo(ws_main)
+            main_lock = ws_main / ".git" / "index.lock"
+            main_lock.write_bytes(b"")
+            os.utime(main_lock, (now - 30.0, now - 30.0))
+
+            proc_a = outer / "proc_a"
+            proc_a.mkdir()
+            # PID 100: comm="git"
+            (proc_a / "100").mkdir()
+            (proc_a / "100" / "comm").write_text("git\n", encoding="utf-8")
+            # PID 101: comm missing/unreadable -> cmdline fallback to /usr/bin/git-receive-pack
+            (proc_a / "101").mkdir()
+            (proc_a / "101" / "cmdline").write_bytes(b"/usr/bin/git-receive-pack\x00repo\x00")
+            # PID 102: comm="digit" (must NOT match)
+            (proc_a / "102").mkdir()
+            (proc_a / "102" / "comm").write_text("digit\n", encoding="utf-8")
+            # PID 103: comm="python3" with git-like args (must NOT match)
+            (proc_a / "103").mkdir()
+            (proc_a / "103" / "comm").write_text("python3\n", encoding="utf-8")
+            (proc_a / "103" / "cmdline").write_bytes(b"python3\x00agy-matt\x00status\x00")
+            # Non-numeric proc entry (ignored)
+            (proc_a / "self").mkdir()
+            (proc_a / "self" / "comm").write_text("git\n", encoding="utf-8")
+
+            res_a = collect_git_lock_forensics(ws_main, now=now, proc_dir=proc_a)
+            self.assertEqual(
+                res_a,
+                "lock_forensics(size=0B, age=30s, local_git_pids=2)",
+            )
+            self.assertNotIn("Advisory:", res_a)
+
+            # (b) Git worktree .git file with gitdir: pointing to 128-byte index.lock and 0 git PIDs
+            wt_gitdir = outer / "wt_gitdir"
+            wt_gitdir.mkdir()
+            wt_lock = wt_gitdir / "index.lock"
+            wt_lock.write_bytes(b"x" * 128)
+            os.utime(wt_lock, (now - 45.0, now - 45.0))
+
+            wt_ws = outer / "worktree_ws"
+            wt_ws.mkdir()
+            (wt_ws / ".git").write_text(f"gitdir: {wt_gitdir}\n", encoding="utf-8")
+
+            proc_empty = outer / "proc_empty"
+            proc_empty.mkdir()
+
+            res_b = collect_git_lock_forensics(wt_ws, now=now, proc_dir=proc_empty)
+            self.assertEqual(
+                res_b,
+                "lock_forensics(size=128B, age=45s, local_git_pids=0)",
+            )
+            self.assertNotIn("Advisory:", res_b)
+
+    def test_edge_lockfree_02_non_utf8_filename_and_composite_deleted_status_survive(
+        self,
+    ) -> None:
+        """[EDGE-LOCKFREE-02] Non-UTF-8 raw filename bytes and RD/MD worktree-deleted statuses never crash git probing."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            feat = _setup_feature_workspace(
+                ws,
+                "lockfree-nonutf8",
+                [("01", "01-raw.md", "Raw", [], "src/raw.py#run", "in-progress")],
+                with_git=True,
+            )
+            now = 1_750_000_000.0
+            for old_f in (feat / "state.json", feat / "issues" / "01-raw.md"):
+                os.utime(old_f, (now - 300.0, now - 300.0))
+
+            raw_path = os.path.join(os.fsencode(ws), b"bad_\xff_file.py")
+            with open(raw_path, "wb") as fh:
+                fh.write(b"RAW = 1\n")
+            os.utime(raw_path, (now - 4.0, now - 4.0))
+
+            probe = probe_worker_activity(
+                feat,
+                "01",
+                started_at=now - 200.0,
+                now=now,
+                workspace_root=ws,
+                include_git=True,
+            )
+            self.assertEqual(probe.source, "git")
+            self.assertAlmostEqual(probe.inactivity_seconds, 4.0, places=2)
+
+            # RD (renamed in index, deleted in worktree) must discard orig_path and skip deleted dest
+            orig_f = ws / "orig_fresh.py"
+            orig_f.write_text("ORIG = 1\n", encoding="utf-8")
+            os.utime(orig_f, (now - 1.0, now - 1.0))
+            porcelain_z = "RD gone_dest.py\0orig_fresh.py\0MD also_gone.py\0"
+
+            def _mock_git(
+                cmd: list[str],
+                *_args: object,
+                **_kwargs: object,
+            ) -> subprocess.CompletedProcess[str]:
+                if "log" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=f"{int(now - 500)}\n", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout=porcelain_z, stderr="")
+
+            with mock.patch("scripts.agy_matt.spawner.subprocess.run", side_effect=_mock_git):
+                probe_del = probe_worker_activity(
+                    feat,
+                    "01",
+                    started_at=now - 200.0,
+                    now=now,
+                    workspace_root=ws,
+                    include_git=True,
+                )
+            self.assertEqual(probe_del.source, "state.json")
+            self.assertAlmostEqual(probe_del.inactivity_seconds, 300.0, places=2)
+
+    def test_edge_forensics_02_unicode_pid_exclusion_unreadable_comm_fallback_and_lock_preserves_prior_throttle(
+        self,
+    ) -> None:
+        """[EDGE-FORENSICS-02] Unicode-digit proc dirs ignored; unreadable/empty comm falls back to cmdline; lock-wait preserves pre-existing throttle timestamp."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            outer = Path(tmpdir)
+            now = 1_750_000_000.0
+            ws = outer / "repo"
+            ws.mkdir()
+            _init_git_repo(ws)
+            lock_file = ws / ".git" / "index.lock"
+            lock_file.write_bytes(b"")
+            os.utime(lock_file, (now - 20.0, now - 20.0))
+
+            proc = outer / "proc"
+            proc.mkdir()
+            # Unicode superscript digit "\u00b2" MUST NOT be treated as a Linux PID
+            uni_dir = proc / "\u00b2"
+            uni_dir.mkdir()
+            (uni_dir / "comm").write_text("git\n", encoding="utf-8")
+            # Unrelated executables containing "git" prefix/substring MUST NOT match
+            for pid_str, comm_val in (("201", "gitk"), ("202", "gitea"), ("203", "my-git")):
+                d = proc / pid_str
+                d.mkdir()
+                (d / "comm").write_text(comm_val + "\n", encoding="utf-8")
+            # Empty comm -> falls back to cmdline (/usr/lib/git-core/git-upload-pack)
+            empty_comm = proc / "204"
+            empty_comm.mkdir()
+            (empty_comm / "comm").write_text("   \n", encoding="utf-8")
+            (empty_comm / "cmdline").write_bytes(b"/usr/lib/git-core/git-upload-pack\x00repo\x00")
+            # Unreadable comm (chmod 000) -> falls back to cmdline (GIT uppercase)
+            unreadable_comm = proc / "205"
+            unreadable_comm.mkdir()
+            comm_file = unreadable_comm / "comm"
+            comm_file.write_text("ignored\n", encoding="utf-8")
+            (unreadable_comm / "cmdline").write_bytes(b"/usr/bin/GIT\x00status\x00")
+            os.chmod(comm_file, 0)
+            try:
+                res = collect_git_lock_forensics(ws, now=now, proc_dir=proc)
+            finally:
+                os.chmod(comm_file, stat.S_IRUSR | stat.S_IWUSR)
+            self.assertEqual(res, "lock_forensics(size=0B, age=20s, local_git_pids=2)")
+            self.assertNotIn("Advisory:", res)
+
+            # Relative gitdir worktree pointer resolves lock accurately
+            rel_wt_gd = outer / "rel_wt_gitdir"
+            rel_wt_gd.mkdir()
+            rel_lock = rel_wt_gd / "index.lock"
+            rel_lock.write_bytes(b"")
+            os.utime(rel_lock, (now - 10.0, now - 10.0))
+            rel_wt = outer / "rel_worktree"
+            rel_wt.mkdir()
+            (rel_wt / ".git").write_text("gitdir: ../rel_wt_gitdir\n", encoding="utf-8")
+            empty_proc = outer / "empty_proc"
+            empty_proc.mkdir()
+            res_rel = collect_git_lock_forensics(rel_wt, now=now, proc_dir=empty_proc)
+            self.assertIn("lock_forensics(size=0B, age=10s, local_git_pids=0)", res_rel)
+            self.assertIn("Advisory: 0-byte .git/index.lock with 0 local git PIDs", res_rel)
+
+            # Pre-populated last_git_probe_at["01"] must NOT be overwritten during GitLockError ticks
+            feat = _setup_feature_workspace(
+                ws,
+                "lock-preserve-throttle",
+                [("01", "01-alpha.md", "Alpha", [], "src/alpha.py#run", "in-progress")],
+                with_git=False,
+            )
+            t0 = 1_750_000_000.0
+            for old_f in (feat / "state.json", feat / "issues" / "01-alpha.md"):
+                os.utime(old_f, (t0, t0))
+            clock = _FakeClock(t0)
+            tick_offsets = [20.0, 40.0, 42.0, 44.0]
+            tick_idx = 0
+            git_probe_times: list[float] = []
+            lock_tick_throttle_val: list[float | None] = []
+            real_monitor = spawner_mod._monitor_active_tickets
+
+            def _spy_mon(
+                base_dir: Path,
+                ws_root: Path,
+                in_progress_tids: list[str],
+                spawned_convs: dict[str, str],
+                active_started_at: dict[str, float],
+                last_heartbeat_at: dict[str, float],
+                last_git_probe_at: dict[str, float],
+                *,
+                now_mon: float,
+                stall_timeout: float,
+                heartbeat_interval: float,
+                app_data_dir: Path | str | None,
+                out: TextIO,
+                allow_git_probe: bool = True,
+            ) -> str | None:
+                res_m = real_monitor(
+                    base_dir,
+                    ws_root,
+                    in_progress_tids,
+                    spawned_convs,
+                    active_started_at,
+                    last_heartbeat_at,
+                    last_git_probe_at,
+                    now_mon=now_mon,
+                    stall_timeout=stall_timeout,
+                    heartbeat_interval=heartbeat_interval,
+                    app_data_dir=app_data_dir,
+                    out=out,
+                    allow_git_probe=allow_git_probe,
+                )
+                if not allow_git_probe:
+                    val = last_git_probe_at.get("01")
+                    lock_tick_throttle_val.append(None if val is None else round(val - t0, 3))
+                return res_m
+
+            def _mock_git_run(
+                cmd: list[str],
+                *_args: object,
+                **_kwargs: object,
+            ) -> subprocess.CompletedProcess[str]:
+                if "status" in cmd:
+                    git_probe_times.append(round(clock.now - t0, 3))
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            def _fake_reconcile(fdir: Path) -> ReconciliationSummary:
+                nonlocal tick_idx
+                offset = tick_offsets[min(tick_idx, len(tick_offsets) - 1)]
+                clock.now = t0 + offset
+                idx = tick_idx
+                tick_idx += 1
+                if idx == 1:
+                    raise GitLockError("Transient lock at t=40s")
+                loaded = load_state(fdir)
+                if idx >= 3:
+                    loaded.tickets["01"].status = "resolved"
+                    loaded.tickets["01"].commitSha = "e" * 40
+                    save_state(fdir, loaded)
+                resolved_list = ["01"] if idx >= 3 else []
+                return ReconciliationSummary(
+                    feature_dir=fdir,
+                    state=loaded,
+                    reconciled_tickets=resolved_list,
+                    already_resolved=[],
+                    resolved_ticket_ids=set(resolved_list),
+                    unresolved_tickets=[] if idx >= 3 else ["01"],
+                    verified_commits={"01": "e" * 40} if idx >= 3 else {},
+                    unblocked_frontier=[],
+                    task_graph_path=None,
+                )
+
+            out_buf = io.StringIO()
+            with (
+                mock.patch("scripts.agy_matt.spawner.subprocess.run", side_effect=_mock_git_run),
+                mock.patch("scripts.agy_matt.spawner._monitor_active_tickets", side_effect=_spy_mon),
+            ):
+                outcome = run_multi_wave_loop(
+                    feat,
+                    reconcile_fn=_fake_reconcile,
+                    clock_fn=clock,
+                    sleep_fn=lambda _s: None,
+                    stream=out_buf,
+                    stall_timeout=600.0,
+                    heartbeat_interval=120.0,
+                    poll_interval=2.0,
+                    git_lock_grace_seconds=60.0,
+                    workspace_root=ws,
+                )
+            self.assertEqual(outcome.status, "DAG_COMPLETE")
+            self.assertEqual(lock_tick_throttle_val, [20.0])
+            self.assertEqual(git_probe_times, [20.0, 42.0])
 
 
 if __name__ == "__main__":
